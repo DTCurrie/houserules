@@ -75,8 +75,22 @@ const INSTALL_COMMANDS: ReadonlyArray<readonly [string, string]> = [
   ['package-lock.json', 'npm ci --offline'],
   ['yarn.lock', 'yarn install --frozen-lockfile --offline'],
 ];
-/** A rename entry's old and new paths follow its counts as two more NUL-separated fields. */
-const RENAME_PATH_FIELDS = 2;
+/** A patch header naming the old path of a rename or copy. */
+const SOURCE_HEADER = /^(?:rename|copy) from (.+)$/gm;
+/** The single-letter escapes git's C-style path quoting writes, and the bytes they stand for. */
+const C_ESCAPES: Readonly<Record<string, number>> = {
+  a: 0x07,
+  b: 0x08,
+  f: 0x0c,
+  n: 0x0a,
+  r: 0x0d,
+  t: 0x09,
+  v: 0x0b,
+  '"': 0x22,
+  '\\': 0x5c,
+};
+const OCTAL_ESCAPE = /^[0-7]{3}/;
+const OCTAL_RADIX = 8;
 /** A finding or a refusal. */
 const EXIT_FINDING = 1;
 /** A usage error or a failed git call. */
@@ -283,23 +297,43 @@ function patch(args: string[], cwd: string): string {
   );
 }
 
-/** Every path a patch touches, both sides of a rename included. */
+/** Every path a patch touches, both sides of a rename or copy included. */
 function patchPaths(patchPath: string, cwd: string): string[] {
-  if (readFileSync(patchPath).length === 0) return [];
-  const fields = splitNul(
+  const bytes = readFileSync(patchPath);
+  if (bytes.length === 0) return [];
+  const targets = splitNul(
     gitBytes(['apply', '--numstat', '-z', patchPath], cwd),
+  ).map((entry) => entry.split('\t')[2] ?? '');
+  // `git apply --numstat` prints only a rename's new path, so each old path comes from its header.
+  const sources = [...bytes.toString('utf8').matchAll(SOURCE_HEADER)].map(
+    (match) => unquotePath(match[1] ?? ''),
   );
-  const paths: string[] = [];
-  for (let index = 0; index < fields.length; index += 1) {
-    const [, , path = ''] = (fields[index] ?? '').split('\t');
-    if (path !== '') {
-      paths.push(path);
+  return [...new Set([...targets, ...sources])].filter((path) => path !== '');
+}
+
+/** A path from a patch header, with git's C-style quoting undone when the path is quoted. */
+function unquotePath(path: string): string {
+  if (path.length < 2 || !path.startsWith('"') || !path.endsWith('"'))
+    return path;
+  const chars = Array.from(path.slice(1, -1));
+  const bytes: number[] = [];
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index] ?? '';
+    if (char !== '\\') {
+      bytes.push(...Buffer.from(char, 'utf8'));
       continue;
     }
-    paths.push(fields[index + 1] ?? '', fields[index + 2] ?? '');
-    index += RENAME_PATH_FIELDS;
+    const octal = OCTAL_ESCAPE.exec(chars.slice(index + 1).join(''))?.[0];
+    if (octal !== undefined) {
+      bytes.push(Number.parseInt(octal, OCTAL_RADIX));
+      index += octal.length;
+      continue;
+    }
+    const escaped = C_ESCAPES[chars[index + 1] ?? ''];
+    if (escaped !== undefined) bytes.push(escaped);
+    index += 1;
   }
-  return paths.filter((path) => path !== '');
+  return Buffer.from(bytes).toString('utf8');
 }
 
 /** A literal path as a `git apply --include` pattern, so `*`, `?`, `[`, and `\` match themselves. */

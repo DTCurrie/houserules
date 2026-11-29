@@ -57,6 +57,12 @@ function write(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
+/** `git mv` inside a worktree, creating the destination's directory first. */
+function moveFile(root: string, from: string, to: string): void {
+  mkdirSync(dirname(join(root, to)), { recursive: true });
+  git(root, 'mv', from, to);
+}
+
 function read(path: string): string {
   return readFileSync(path, 'utf8');
 }
@@ -414,6 +420,25 @@ describe('phase-worktree check', () => {
   });
 });
 
+describe('phase-worktree check, given a rename', () => {
+  it('tags the old path of a rename out of a root outside the domain as outside-domain', () => {
+    const main = mainRepo({ 'old/moved.txt': 'moved body\n' });
+    const root = createWorktree(main);
+    moveFile(root, 'old/moved.txt', 'src/moved.txt');
+
+    const result = phaseWorktree(
+      ['check', patchOf(root), '--domain', 'src'],
+      main,
+    );
+
+    expect(result).toEqual({
+      status: 1,
+      stdout: 'outside-domain old/moved.txt\n',
+      stderr: '',
+    });
+  });
+});
+
 describe('phase-worktree apply', () => {
   it('lands two disjoint patches unstaged, with git diff --cached empty', () => {
     const main = mainRepo({ 'b.txt': 'b\n' });
@@ -468,6 +493,30 @@ describe('phase-worktree apply', () => {
 
     expect(result.stdout).toBe('apply: 0 patches applied, nothing to do\n');
     expect(mainState(main)).toEqual(before);
+  });
+
+  it('lands a rename, leaving the old path gone and the new one in place', () => {
+    const main = mainRepo({ 'old/moved.txt': 'moved body\n' });
+    const root = createWorktree(main);
+    moveFile(root, 'old/moved.txt', 'src/moved.txt');
+
+    const result = phaseWorktree(['apply', patchOf(root)], main);
+
+    expect(result.stdout).toBe('apply: 1 patches applied\n');
+    expect(existsSync(join(main, 'old/moved.txt'))).toBe(false);
+    expect(read(join(main, 'src/moved.txt'))).toBe('moved body\n');
+  });
+
+  it('lands a rename whose old name git writes quoted', () => {
+    const main = mainRepo({ 'say "hi".txt': 'quoted body\n' });
+    const root = createWorktree(main);
+    moveFile(root, 'say "hi".txt', 'src/hi.txt');
+
+    const result = phaseWorktree(['apply', patchOf(root)], main);
+
+    expect(result.stdout).toBe('apply: 1 patches applied\n');
+    expect(existsSync(join(main, 'say "hi".txt'))).toBe(false);
+    expect(read(join(main, 'src/hi.txt'))).toBe('quoted body\n');
   });
 });
 

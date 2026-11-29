@@ -11,10 +11,6 @@ CHANGELOG.md
 # Its acceptance is that regenerating produces a byte-identical file, so a formatter pass over
 # it would silently break reproducibility the next time the generator changes.
 packages/plugin-accessibility/payload/reference/wcag22.md
-# A gitignored checkout of an older commit, built and deleted around one eval run.
-scripts/eval/fixtures/plan-stop-rule/repo/
-# A byte copy of the built manual-mode notice, pinned by the fixture's test.
-scripts/eval/fixtures/manual-mode/arms/notice-on/overlay/
 # The internal package's fixtures and suites are measured inputs. Formatting them changes
 # what a benchmark or evaluation reads.
 packages/internal/fixtures/

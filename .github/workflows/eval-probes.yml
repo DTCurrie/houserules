@@ -2,7 +2,7 @@ name: Eval probes
 
 # A manual measurement, never a check. Mode `eval` runs a committed fixture's arms, one job per
 # arm and sample on a fresh runner, and prints one table of validity, cost, and wall time. Mode
-# `bench` runs a free timing bench under `scripts/bench` with no secret and no approval.
+# `bench` runs a free timing bench under `packages/internal/src/benchmarks` with no secret and no approval.
 on:
   workflow_dispatch:
     inputs:
@@ -12,9 +12,9 @@ on:
         options: [eval, bench]
         default: eval
       fixture:
-        description: Fixture directory under scripts/eval/fixtures
+        description: Fixture directory under packages/internal/evaluations/suites
         type: string
-        default: scripts/eval/fixtures/effort-stage-a
+        default: packages/internal/evaluations/suites/effort-stage-a
       arms:
         description: Comma list of the fixture's arms
         type: string
@@ -48,9 +48,9 @@ on:
         type: boolean
         default: false
       bench:
-        description: Bench script under scripts/bench
+        description: Bench script under packages/internal/src/benchmarks
         type: string
-        default: scripts/bench/verify-jobs.mjs
+        default: packages/internal/src/benchmarks/verify-jobs.mjs
       bench-args:
         description: Arguments for the bench, split on whitespace
         type: string
@@ -89,7 +89,7 @@ jobs:
           MARGIN: ${{ inputs.margin }}
           TOTAL_CAP: ${{ inputs.total-cap }}
         run: |
-          matrix=$(node scripts/eval/actions-plan.mjs matrix --fixture="$FIXTURE" --arms="$ARMS" --samples="$SAMPLES" --per-run="$PER_RUN" --margin="$MARGIN" --total="$TOTAL_CAP")
+          matrix=$(node packages/internal/src/evaluations/actions-plan.mjs matrix --fixture="$FIXTURE" --arms="$ARMS" --samples="$SAMPLES" --per-run="$PER_RUN" --margin="$MARGIN" --total="$TOTAL_CAP")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   arm:
@@ -120,7 +120,7 @@ jobs:
       - run: pnpm build
       - name: Build the plan-stop-rule repo
         if: inputs.fixture == 'plan-stop-rule'
-        run: node scripts/eval/fixtures/plan-stop-rule/make-repo.mjs
+        run: node packages/internal/evaluations/suites/plan-stop-rule/make-repo.mjs
       - name: Install Claude Code
         if: inputs.paid
         run: npm install --global @anthropic-ai/claude-code@2.1.330
@@ -155,7 +155,7 @@ jobs:
           fi
           start=$(date +%s.%N)
           status=0
-          node scripts/eval/run.mjs "${args[@]}" || status=$?
+          node packages/internal/src/evaluations/run.mjs "${args[@]}" || status=$?
           end=$(date +%s.%N)
           wall=$(node -e 'console.log((process.argv[2] - process.argv[1]).toFixed(1))' "$start" "$end")
           echo "exit=$status" >> "$GITHUB_OUTPUT"
@@ -172,7 +172,7 @@ jobs:
           mode=dry-run
           if [ "$PAID" = "true" ]; then mode=paid; fi
           mkdir -p "$RUNNER_TEMP/result"
-          node scripts/eval/actions-report.mjs record --out="$RUNNER_TEMP/eval-out" --arm="$ARM" --sample="$SAMPLE" --mode="$mode" --exit="$RUN_EXIT" --wall="$RUN_WALL" --image="$ImageOS $ImageVersion" --file="$RUNNER_TEMP/result/result.json"
+          node packages/internal/src/evaluations/actions-report.mjs record --out="$RUNNER_TEMP/eval-out" --arm="$ARM" --sample="$SAMPLE" --mode="$mode" --exit="$RUN_EXIT" --wall="$RUN_WALL" --image="$ImageOS $ImageVersion" --file="$RUNNER_TEMP/result/result.json"
       - name: Upload result record
         if: steps.run.outputs.exit != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -184,7 +184,7 @@ jobs:
         if: inputs.upload-transcripts && inputs.paid
         env:
           EVAL_SCRUB_KEY: ${{ secrets.EVAL_ANTHROPIC_API_KEY }}
-        run: node scripts/eval/scrub.mjs "$RUNNER_TEMP/eval-out"
+        run: node packages/internal/src/evaluations/scrub.mjs "$RUNNER_TEMP/eval-out"
       - name: Archive transcripts
         if: inputs.upload-transcripts && inputs.paid
         run: tar -czf "$RUNNER_TEMP/transcripts.tar.gz" -C "$RUNNER_TEMP/eval-out" .
@@ -239,7 +239,7 @@ jobs:
           pattern: result-*
           path: ${{ runner.temp }}/results
       - name: Summary table
-        run: node scripts/eval/actions-report.mjs table "$RUNNER_TEMP/results" >> "$GITHUB_STEP_SUMMARY"
+        run: node packages/internal/src/evaluations/actions-report.mjs table "$RUNNER_TEMP/results" >> "$GITHUB_STEP_SUMMARY"
 
   bench:
     if: inputs.mode == 'bench'
@@ -258,7 +258,7 @@ jobs:
         env:
           BENCH: ${{ inputs.bench }}
         run: |
-          path=$(node scripts/eval/actions-plan.mjs bench --path="$BENCH")
+          path=$(node packages/internal/src/evaluations/actions-plan.mjs bench --path="$BENCH")
           echo "path=$path" >> "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

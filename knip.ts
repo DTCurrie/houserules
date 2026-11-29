@@ -12,26 +12,7 @@ const config: KnipConfig = {
         // Dev-facing probe documented in CLAUDE.md, invoked by hand as
         // `node scripts/probe-plugin.mjs <pkg>`. Nothing in the workspace imports it.
         'scripts/probe-plugin.mjs',
-        // The health-pass audit kit, documented in scripts/health-kit/README.md and invoked
-        // by hand as `node scripts/health-kit/<script>.mjs`. Nothing in the workspace
-        // imports it.
-        'scripts/health-kit/**/*.mjs',
-        // The benchmark harness, documented in scripts/bench/README.md and invoked by hand as
-        // `node scripts/bench/run.mjs`. Nothing in the workspace imports it.
-        'scripts/bench/run.mjs',
-        // Field extractors, piped over ssh to another machine as single self-contained files.
-        // Nothing in the workspace imports them.
-        'scripts/bench/field-stop-runs.mjs',
-        'scripts/bench/field-repro.mjs',
-        'scripts/bench/verify-jobs.mjs',
-        // The bench and eval suites, run by `test:scripts` as files of their own. Its command
-        // names three globs, and knip reads only the first as test entries.
-        'scripts/bench/__tests__/*.test.mjs',
-        'scripts/eval/__tests__/*.test.mjs',
       ],
-      // The eval's fixture repo, copied into a scratch directory for each paid session and never
-      // imported from this workspace.
-      ignore: ['scripts/eval/fixtures/**'],
     },
     'packages/cli': {
       entry: [
@@ -81,6 +62,27 @@ const config: KnipConfig = {
       ignore: ['**/*'],
     },
     'packages/internal': {
+      // A custom `entry` array replaces knip's defaults, so the typed module and its test are
+      // restated beside the moved scripts.
+      entry: [
+        'src/lib/repo-root.ts',
+        'src/lib/__tests__/repo-root.test.ts',
+        // The health-pass audit kit, documented in health-check/README.md and invoked by hand
+        // as `node packages/internal/src/health-check/<script>.mjs`. Nothing imports it.
+        'src/health-check/**/*.mjs',
+        // The benchmark harness, documented in benchmarks/README.md and invoked by hand as
+        // `node packages/internal/src/benchmarks/run.mjs`. Nothing imports it.
+        'src/benchmarks/run.mjs',
+        // Field extractors, piped over ssh to another machine as single self-contained files.
+        // Nothing in the workspace imports them.
+        'src/benchmarks/field-stop-runs.mjs',
+        'src/benchmarks/field-repro.mjs',
+        'src/benchmarks/verify-jobs.mjs',
+        // The lib, bench, and eval suites, run by the root `test:scripts` as files of their own.
+        'src/lib/__tests__/*.test.mjs',
+        'src/benchmarks/__tests__/*.test.mjs',
+        'src/evaluations/__tests__/*.test.mjs',
+      ],
       // Suites and fixtures are measured inputs, loaded by path at run time, never imported.
       ignore: ['fixtures/**', 'benchmarks/**', 'evaluations/**'],
     },

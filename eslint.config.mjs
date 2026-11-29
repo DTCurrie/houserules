@@ -10,9 +10,6 @@ const baseConfig = ts.config(
       '**/payload-dist/',
       '**/coverage/',
       '**/.wireit/',
-      // Eval fixtures' stub repos and gitignored checkouts. Their code is the eval's input,
-      // and stubs keep unused parameters on purpose.
-      'scripts/eval/fixtures/*/repo/',
       // The internal package's fixtures and suites are what its benchmarks and evaluations
       // measure, so a lint pass must not judge or rewrite them.
       'packages/internal/fixtures/',
