@@ -21,8 +21,9 @@ import {
   renderTaskWorkerBase,
   renderTaskWorkerVariant,
 } from '../orchestrate.js';
-import type { Answers, Ctx } from '@houserules/api';
+import type { Action, Answers, Ctx } from '@houserules/api';
 import { payloadPath } from '../../paths.js';
+import { prettierGuardActions } from '../prettier-guard.js';
 
 const SOURCE = readFileSync(payloadPath('agents', 'task-worker.md'), 'utf8');
 const SOURCE_BODY = SOURCE.slice(SOURCE.indexOf('\n---', 4));
@@ -687,6 +688,14 @@ describe('renderTaskWorkerBase, given a server pattern', () => {
   });
 });
 
+/** The agent files a plan writes, leaving out the self-gitignore and every other write. */
+function agentWrites(actions: Action[]) {
+  return actions.filter(
+    (a): a is Extract<Action, { kind: 'write' }> =>
+      a.kind === 'write' && a.dest.startsWith('.claude/agents/'),
+  );
+}
+
 describe('orchestrate plan(), variant selection', () => {
   const ctx = {} as Ctx;
 
@@ -696,7 +705,7 @@ describe('orchestrate plan(), variant selection', () => {
       baseAnswers({ moduleOptions: { orchestrate: [] } }),
     );
 
-    expect(actions.filter((a) => a.kind === 'write')).toEqual([]);
+    expect(agentWrites(actions)).toEqual([]);
   });
 
   it('ignores a retired effort value left in a saved selection', () => {
@@ -705,7 +714,7 @@ describe('orchestrate plan(), variant selection', () => {
       baseAnswers({ moduleOptions: { orchestrate: ['low', 'xhigh'] } }),
     );
 
-    expect(actions.filter((a) => a.kind === 'write')).toEqual([]);
+    expect(agentWrites(actions)).toEqual([]);
   });
 
   it('produces only research when resolved to the module’s declared defaults', () => {
@@ -714,7 +723,7 @@ describe('orchestrate plan(), variant selection', () => {
       baseAnswers({ moduleOptions: { orchestrate: options.defaults } }),
     );
 
-    const writes = actions.filter((a) => a.kind === 'write');
+    const writes = agentWrites(actions);
     expect(writes.map((a) => a.dest)).toEqual([
       '.claude/agents/task-worker-research.md',
     ]);
@@ -726,7 +735,7 @@ describe('orchestrate plan(), variant selection', () => {
       baseAnswers({ moduleOptions: { orchestrate: ['research'] } }),
     );
 
-    const writes = actions.filter((a) => a.kind === 'write');
+    const writes = agentWrites(actions);
     expect(writes.map((a) => a.dest)).toEqual([
       '.claude/agents/task-worker-research.md',
     ]);
@@ -768,6 +777,41 @@ describe('orchestrate plan(), diff-size', () => {
     );
 
     expect(dests).toContain('.claude/scripts/diff-size.mjs');
+  });
+});
+
+describe('orchestrate plan(), phase-worktree', () => {
+  it('installs phase-worktree.mjs under .claude/scripts', () => {
+    const dests = plan({} as Ctx, baseAnswers()).map((action) =>
+      'dest' in action ? action.dest : '',
+    );
+
+    expect(dests).toContain('.claude/scripts/phase-worktree.mjs');
+  });
+
+  it('ignores every phase worktree through a self-gitignore in .claude/worktrees', () => {
+    const ignore = plan({} as Ctx, baseAnswers()).find(
+      (action) =>
+        action.kind === 'write' &&
+        action.dest === '.claude/worktrees/.gitignore',
+    );
+
+    expect(ignore && 'content' in ignore ? ignore.content : '').toMatch(
+      /\n\*\n!\.gitignore\n$/,
+    );
+  });
+
+  it('puts .claude/worktrees/ in the prettierignore block a prettier repo gets', () => {
+    const ctx = { prettier: true, root: tmpdir() } as unknown as Ctx;
+
+    const guard = prettierGuardActions(
+      ctx,
+      plan({} as Ctx, baseAnswers()),
+    ).find((action) => action.kind === 'region');
+
+    expect(guard && 'body' in guard ? guard.body.split('\n') : []).toContain(
+      '.claude/worktrees/',
+    );
   });
 });
 

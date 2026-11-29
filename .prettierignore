@@ -38,4 +38,5 @@ packages/internal/evaluations/
 .claude/skills/
 .claude/state/
 .claude/templates/
+.claude/worktrees/
 # houserules:prettierignore end

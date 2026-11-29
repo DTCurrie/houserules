@@ -161,6 +161,26 @@ describe('diff-size', () => {
     expect(result.stdout).toBe(line(2, 1));
   });
 
+  it('counts only the edits made after a seeded tree id given as the base', () => {
+    const dir = repo({ 'a.txt': numbered(3) });
+    write(join(dir, 'a.txt'), numbered(5));
+    write(join(dir, 'seeded.txt'), numbered(4));
+    git(dir, 'add', '-A');
+    const seededTree = spawnSync('git', ['write-tree'], {
+      cwd: dir,
+      encoding: 'utf8',
+    }).stdout.trim();
+    write(join(dir, 'a.txt'), numbered(6));
+    write(join(dir, 'fresh.txt'), numbered(1));
+
+    const result = diffSize(['--base', seededTree], dir);
+
+    expect(
+      result.stdout,
+      `HEAD as the base would also count the seeded lines`,
+    ).toBe(line(2, 2));
+  });
+
   describe('limits', () => {
     it('exits 0 with the tree exactly at the line limit', () => {
       const dir = repo({ 'a.txt': '' });

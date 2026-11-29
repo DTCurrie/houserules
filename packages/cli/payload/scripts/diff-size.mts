@@ -4,7 +4,9 @@
  *
  * Usage: diff-size.mjs --base <ref> [--lines <n>] [--files <n>] [--paths <root,root>]
  *
- * `--base` is required. `--lines` defaults to 600 and `--files` to 50, and each must be a
+ * `--base` is required, and names a commit or a tree id. A tree id is how a phase worktree
+ * counts only its own edits, since `phase-worktree.mjs create` records the seeded index as one.
+ * `--lines` defaults to 600 and `--files` to 50, and each must be a
  * positive integer. `--paths` takes a comma-separated list of path roots, relative to the
  * repository root, and counts only changes under them. A root nothing changed under counts 0.
  * Without it the whole tree counts. Lines are added plus deleted from `git diff --numstat -z -M <base>`, which
@@ -172,7 +174,8 @@ function run(args: string[], cwd: string): RunResult {
   }
   const root = top.stdout.trim();
   const resolved = git(
-    ['rev-parse', '--verify', '--quiet', `${options.base}^{commit}`],
+    // `^{tree}` accepts a commit, which peels to its tree, and a bare tree id alike.
+    ['rev-parse', '--verify', '--quiet', `${options.base}^{tree}`],
     root,
   );
   if (resolved.status !== 0) {

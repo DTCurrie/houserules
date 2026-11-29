@@ -12,7 +12,7 @@ import type {
 } from '@houserules/api';
 import type { Ctx } from '../detect.js';
 import { payloadPath } from '../paths.js';
-import { agent, script, skill } from './copy-actions.js';
+import { agent, script, selfGitignoreAction, skill } from './copy-actions.js';
 
 // The skill() builder copies SKILL.md alone, so the orchestrate skill's supporting
 // reference files need their own copy actions or the SKILL.md pointers dangle installed.
@@ -154,10 +154,12 @@ function phaseOrchestratorAgent(extraTools: string[]): Action {
  * slice in waves, and reviews the returned report rather than the diff. Cost is
  * O(slices x report), and no worker accumulates another slice's context.
  *
- * Its scripts only read: `plan-lint.mjs` checks a workspace, `wave-ceiling.mjs` sizes a wave,
+ * Most of its scripts only read: `plan-lint.mjs` checks a workspace, `wave-ceiling.mjs` sizes a wave,
  * `removal-check.mjs` lists deletions no `--allow` path covers, `diff-size.mjs` counts a phase's
  * changed lines and files against limits, and `closeout.mjs` prints a closeout's checklist and `Closes` lines and checks a report's
- * `Source:` paths. It requires `plans`, which scaffolds the workspaces it drives.
+ * `Source:` paths. `phase-worktree.mjs` is the one that writes: it creates a phase's worktree
+ * under `.claude/worktrees/` and applies its patch to the main working tree, unstaged. It requires
+ * `plans`, which scaffolds the workspaces it drives.
  */
 export function plan(ctx: Ctx, answers: Answers): Action[] {
   const chosenVariants = (answers.moduleOptions[id] ?? []).filter(
@@ -211,6 +213,22 @@ export function plan(ctx: Ctx, answers: Answers): Action[] {
       id,
       'diff-size.mjs',
       "print a phase's changed lines and touched files against a base ref, and exit 1 past either limit",
+    ),
+    script(
+      id,
+      'phase-worktree.mjs',
+      "create, patch, check, apply, and remove a phase's own git worktree under .claude/worktrees, never staging or committing in the main checkout",
+    ),
+    // Each phase worktree is a full source copy. Ignoring the directory keeps it out of git
+    // status, and a hash-tracked write here puts `.claude/worktrees/` in the prettierignore block.
+    selfGitignoreAction(
+      id,
+      '.claude/worktrees/.gitignore',
+      [
+        '# Phase worktrees made by `.claude/scripts/phase-worktree.mjs`, one per running phase.',
+        '# Each is a full source copy, removed once its patch is applied, never committed.',
+      ],
+      'phase worktrees are scratch copies; self-gitignored (repo .gitignore untouched)',
     ),
     script(
       id,
