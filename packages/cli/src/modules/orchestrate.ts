@@ -25,6 +25,7 @@ const ORCHESTRATE_REFERENCES = [
   'milestone.md',
   'direct-dispatch.md',
   'manual-mode.md',
+  'worktree-phases.md',
 ] as const;
 
 export const id = 'orchestrate';

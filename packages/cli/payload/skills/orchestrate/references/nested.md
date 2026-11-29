@@ -22,7 +22,11 @@ Seam: none | <paths the layer above wrote, comma-separated>
 Workers: <n, optional: the wave ceiling for this orchestrator>
 Share: <n, optional: the test workers each of its task-workers may start>
 Ruling: <on a resume only: the answer to the last NEEDS_RULING, verbatim>
+Root: <a worktree phase only: the worktree root every write and every tree-reading command uses>
 ```
+
+A phase whose sub-plan carries the `worktree` signal gets the `Root:` line and its own worktree.
+`worktree-phases.md` carries what the dispatcher runs before the spawn and at `DONE`.
 
 ## The report, coming up
 
@@ -143,7 +147,7 @@ the sub-plan you already opened for the `Signals` and `mcp__` checks:
 files, runs nested`, or ending `runs here`.
 
 A small phase is held out and run here after the orchestrators in flight return, as a `flat`
-phase is.
+phase is. A `worktree` phase is never held out for size.
 
 A phase run here may still hand work down. Dispatch a `task-worker` for a slice that is mechanical
 and has a narrow acceptance, with the model and effort from the table under "Dispatch details:

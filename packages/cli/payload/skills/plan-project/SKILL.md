@@ -178,7 +178,7 @@ line below. A list such as `After: 2, 3` names the phases that must be `DONE` fi
 # Phase N: <name>
 
 **Status:** TODO · **Part of:** [PLAN.md](PLAN.md) · **Roadmap:** [ROADMAP.md](ROADMAP.md)
-**Signals:** <optional, comma-separated: `wide` for a big footprint, `ui` for user-facing surfaces, `live` for checks against a running server, `flat` for a phase that runs in the dispatcher's own context, else omit the line>
+**Signals:** <optional, comma-separated: `wide` for a big footprint, `ui` for user-facing surfaces, `live` for checks against a running server, `flat` for a phase that runs in the dispatcher's own context, `worktree` for a nested phase in its own git worktree, else omit the line>
 **Domain:** <optional: comma-separated path roots this phase may write, each in backticks, never a glob. Omit the line for `all`>
 **Closes:** <optional: comma-separated issues this phase resolves, each `#` plus digits, as `#12, #15`. A duplicate closed by comment is not listed>
 **Budget:** <optional: `<lines> lines, <files> files`, as `900 lines, 70 files`. Omit the line for the default 600 and 50>
@@ -239,7 +239,8 @@ another phase's edits would disturb mid-reading. It runs alone, and the main con
 `DONE`, as `/orchestrate` specifies. `plan-lint` errors unless `After` orders it against every other
 phase. `flat` runs the phase in the dispatcher's own context, as `/orchestrate` specifies in
 `references/nested.md` "A phase that cannot nest". Set `flat` on a closeout phase and on any phase
-whose Domain is only the plan workspace. `plan-lint` warns when one lacks it. A plan that ends in a
+whose Domain is only the plan workspace. `plan-lint` warns when one lacks it. `worktree` runs the
+phase nested in its own git worktree, and `plan-lint` errors when it is paired with `flat`. A plan that ends in a
 closeout writes that phase from `references/closeout.md` and dispatches it to the `closeout-worker`
 agent where installed. Omit the line when none applies. Name an MCP tool a step needs by its
 callable name, `mcp__<server>__<tool>`, so `/orchestrate` can check it against its agents' `tools:`

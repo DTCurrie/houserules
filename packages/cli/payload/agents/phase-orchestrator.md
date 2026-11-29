@@ -26,7 +26,10 @@ phase of your own plan. A finding there names that label. `Workers:` is the wave
 absent it you run `node .claude/scripts/wave-ceiling.mjs` yourself. `Share:` is the share
 `references/slicing.md` "Wave ceiling" prefixes onto each acceptance command, and absent it you
 read `share` from that same call. `Ruling:` arrives on a resume,
-and you continue where you stopped.
+and you continue where you stopped. `Root:` arrives for a worktree phase. Every path you and your
+workers write resolves under it, every acceptance command and git call runs from it, and each
+worker brief carries it unchanged. Read and write the plan workspace, and run `.claude/scripts/`,
+in the main checkout by absolute path, even when the worktree holds a copy. `references/worktree-phases.md` carries the rest.
 
 ## When you return
 

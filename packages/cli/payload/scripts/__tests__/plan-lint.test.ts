@@ -1625,11 +1625,28 @@ describe('checkSignals', () => {
     expect(checkSignals('p.md', '**Signals:** flat\n').findings).toEqual([]);
   });
 
-  it('lists flat among the valid signals in the unknown-signal message', () => {
+  it('lists flat and worktree among the valid signals in the unknown-signal message', () => {
     const findings = checkSignals('p.md', '**Signals:** wdie\n').findings;
     expect(findings[0]?.msg).toBe(
-      'unknown signal `wdie`, use wide, ui, live, owner, flat, or none',
+      'unknown signal `wdie`, use wide, ui, live, owner, flat, worktree, or none',
     );
+  });
+
+  it('accepts worktree beside another signal', () => {
+    expect(
+      checkSignals('p.md', '**Signals:** worktree, wide\n').findings,
+    ).toEqual([]);
+  });
+
+  it('errors when a phase carries both worktree and flat', () => {
+    const findings = checkSignals(
+      'p.md',
+      '**Signals:** flat, worktree\n',
+    ).findings;
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.rule).toBe('plan-lint/worktree-flat-pair');
+    expect(findings[0]?.level).toBe('error');
   });
 });
 

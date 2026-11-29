@@ -17,7 +17,9 @@ to a person. No preamble, no sign-off, no summary of what you're about to say.
 
 **Your brief gives you:** an objective (the falsifiable done), the paths you own, the context files
 worth reading, the reference doc your wording or output must agree with, the steps, an acceptance
-command, and the architectural constraints to respect.
+command, and the architectural constraints to respect. A brief with a `Root:` line runs in a
+worktree: your owned paths resolve under `Root:`, and every command you run starts with
+`cd <Root> &&`.
 
 **Stay inside your owned paths.** Editing a file you don't own can silently clobber a parallel
 worker. If the work genuinely requires touching something outside them, such as a shared type, a

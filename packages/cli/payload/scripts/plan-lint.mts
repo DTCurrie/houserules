@@ -185,22 +185,46 @@ export function checkBudget(file: string, markdown: string): Report {
 }
 
 /** The `**Signals:**` values a phase may carry. `none` reads as no signal. */
-const KNOWN_SIGNALS = new Set(['wide', 'ui', 'live', 'owner', 'flat']);
+const KNOWN_SIGNALS = new Set([
+  'wide',
+  'ui',
+  'live',
+  'owner',
+  'flat',
+  'worktree',
+]);
 
 /** The `**Signals:**` value for a phase the dispatcher runs in its own context, never beside another phase. */
 const FLAT_SIGNAL = 'flat';
 
-/** Warns on each `**Signals:**` value outside `wide`, `ui`, `live`, `owner`, `flat`. */
+/** The `**Signals:**` value for a phase that runs nested in its own git worktree. */
+const WORKTREE_SIGNAL = 'worktree';
+
+/**
+ * Warns on each `**Signals:**` value outside `wide`, `ui`, `live`, `owner`, `flat`,
+ * `worktree`. Errors when a phase carries both `worktree` and `flat`, since a flat phase runs
+ * in the dispatcher's own checkout and never gets a worktree.
+ */
 export function checkSignals(file: string, markdown: string): Report {
   const report = emptyReport();
-  for (const signal of parseSignals(markdown)) {
+  const signals = parseSignals(markdown);
+  for (const signal of signals) {
     if (signal === 'none' || KNOWN_SIGNALS.has(signal)) continue;
     report.findings.push({
       rule: 'plan-lint/unknown-signal',
       level: 'warn',
       file,
       line: null,
-      msg: `unknown signal \`${signal}\`, use wide, ui, live, owner, flat, or none`,
+      msg: `unknown signal \`${signal}\`, use wide, ui, live, owner, flat, worktree, or none`,
+    });
+  }
+  if (signals.includes(WORKTREE_SIGNAL) && signals.includes(FLAT_SIGNAL)) {
+    report.findings.push({
+      rule: 'plan-lint/worktree-flat-pair',
+      level: 'error',
+      file,
+      line: null,
+      msg: "phase carries both `worktree` and `flat`, drop one: a flat phase runs in the dispatcher's own checkout",
     });
   }
   return report;

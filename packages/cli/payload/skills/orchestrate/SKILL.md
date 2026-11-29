@@ -349,7 +349,7 @@ worker is the same case, edits on disk, marked failed.
 
 ## Notes
 
-- **Worktree isolation** is for waves that cannot be made disjoint. Default to not using it, and read
-  `references/slicing.md` first.
+- **A phase with the `worktree` signal** runs in its own checkout, per
+  `references/worktree-phases.md`.
 - **Design decisions belong in `/plan-project`**, where the user is in the loop.
 - **Never schedule a step added mid-run** before the check in `references/slicing.md`.
