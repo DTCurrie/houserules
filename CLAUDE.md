@@ -11,8 +11,8 @@ Interactive installer for portable Claude Code context discipline. Read
 
 ## Workspace
 
-A pnpm workspace of eighteen packages. Per-package conventions live in each package's own
-CLAUDE.md (`cli`, `api`, `payload`, `test`), loaded when you touch that package.
+A pnpm workspace of nineteen packages. Per-package conventions live in each package's own
+CLAUDE.md (`cli`, `api`, `payload`, `test`, `internal`), loaded when you touch that package.
 
 - `packages/cli` is `@houserules/cli`, the installer. It ships the binary **`houserules`**.
 - `packages/create` is `@houserules/create`, the initializer `npm create @houserules`
@@ -24,6 +24,8 @@ CLAUDE.md (`cli`, `api`, `payload`, `test`), loaded when you touch that package.
 - Thirteen first-party plugins, each `packages/plugin-<name>`. Six hold modules that moved
   out of the core.
 - `packages/test` is `@houserules/test`, the shared testing modules, imported via `#test/*`.
+- `packages/internal` is `@houserules/internal`, the repo's own benchmarks, evaluations, and
+  health check. Private, never published, and run as TypeScript with no build step.
 - The workspace root owns repo-wide concerns only: `prettier`, `eslint`, changesets, the
   workflows, `CLAUDE.md`, and the gitignored `.claude/`.
 

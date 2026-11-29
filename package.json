@@ -249,6 +249,7 @@
       "dependencies": [
         "./packages/api:check",
         "./packages/cli:check",
+        "./packages/internal:check",
         "./packages/payload:check",
         "./packages/plugin-accessibility:check",
         "./packages/plugin-backlog:check",
@@ -267,10 +268,11 @@
       ]
     },
     "test:all": {
-      "//": "Seventeen entries: sixteen packages plus the root scripts suite, not eighteen. @houserules/test ships no test script, and naming a script that does not exist is a wireit error, not a no-op the way `pnpm -r test` skipped them.",
+      "//": "Eighteen entries: seventeen packages plus the root scripts suite, not nineteen. @houserules/test ships no test script, and naming a script that does not exist is a wireit error, not a no-op the way `pnpm -r test` skipped them.",
       "dependencies": [
         "./packages/api:test",
         "./packages/cli:test",
+        "./packages/internal:test",
         "./packages/payload:test",
         "./packages/plugin-accessibility:test",
         "./packages/plugin-backlog:test",

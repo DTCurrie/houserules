@@ -1,0 +1,41 @@
+{
+  "name": "@houserules/internal",
+  "private": true,
+  "description": "The repo's own benchmarks, evaluations, and health check. Private, never published.",
+  "type": "module",
+  "scripts": {
+    "check": "wireit",
+    "test": "wireit"
+  },
+  "wireit": {
+    "check": {
+      "command": "tsc -p tsconfig.json",
+      "files": [
+        "src/**/*.ts",
+        "vitest.config.ts",
+        "tsconfig.json",
+        "package.json"
+      ],
+      "output": []
+    },
+    "test": {
+      "command": "vitest run",
+      "files": [
+        "src/**/*.ts",
+        "vitest.config.ts",
+        "tsconfig.json",
+        "package.json"
+      ],
+      "output": []
+    }
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:",
+    "wireit": "catalog:"
+  }
+}

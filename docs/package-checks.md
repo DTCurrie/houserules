@@ -29,9 +29,11 @@ any package's tsconfig, wireit block, or scripts.
   source ships no orphan, replacing the old `rm -rf` prefixes. The CLI's `build` also runs
   `publint` after assembling `payload-dist/`.
 - Root `pnpm build|test|check` are wireit aggregators that depend on each package's script
-  by path, replacing `pnpm -r`. The three lists differ on purpose: `build` names all
-  eighteen packages, the per-package typecheck behind `check` seventeen, and `test` sixteen. The thin `houserules` package has
-  no source, so it carries only `build`, and `@houserules/test` ships no `test` script. Naming
+  by path, replacing `pnpm -r`. The three lists differ on purpose: `build` names
+  eighteen of the nineteen packages, the per-package typecheck behind `check` eighteen, and
+  `test` seventeen. The thin `houserules` package has no source, so it carries only `build`,
+  `@houserules/test` ships no `test` script, and the private `@houserules/internal` runs
+  TypeScript directly, so it has no `build`. Naming
   a script that does not exist is a wireit error rather than the no-op `pnpm -r` gave you.
   Root `test` is the one exception to "the command is `wireit`". It runs
   `scripts/capped-wireit.mjs`, which sets `WIREIT_PARALLEL` to a quarter of the cores, never

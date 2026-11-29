@@ -15,6 +15,11 @@ packages/plugin-accessibility/payload/reference/wcag22.md
 scripts/eval/fixtures/plan-stop-rule/repo/
 # A byte copy of the built manual-mode notice, pinned by the fixture's test.
 scripts/eval/fixtures/manual-mode/arms/notice-on/overlay/
+# The internal package's fixtures and suites are measured inputs. Formatting them changes
+# what a benchmark or evaluation reads.
+packages/internal/fixtures/
+packages/internal/benchmarks/
+packages/internal/evaluations/
 
 # houserules:prettierignore start
 # Installed by houserules and tracked by content hash. Formatting these rewrites

@@ -80,6 +80,10 @@ const config: KnipConfig = {
       // `libs` fixture is deliberately unresolvable as source. Excluded rather than declared.
       ignore: ['**/*'],
     },
+    'packages/internal': {
+      // Suites and fixtures are measured inputs, loaded by path at run time, never imported.
+      ignore: ['fixtures/**', 'benchmarks/**', 'evaluations/**'],
+    },
     'packages/payload': {
       // The six shared payload libs. Every consumer is in another package's payload/ and
       // reaches them by package name, so nothing in this workspace imports the sources.
