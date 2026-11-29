@@ -166,6 +166,40 @@ export function parseSignals(markdown: string): string[] {
     .filter((signal) => signal !== '');
 }
 
+const FILE_EXTENSION = /\.[A-Za-z0-9]+$/;
+
+/**
+ * Reads the files a sub-plan's `## Steps` section names: each backticked token with no glob
+ * character or whitespace whose last path segment has a file extension, such as `src/a.ts` or
+ * `pnpm-lock.yaml`. A leading `./` is dropped and fenced code is skipped. Returns an empty
+ * array when the section is missing.
+ */
+export function parseStepFiles(markdown: string): string[] {
+  const files = new Set<string>();
+  let inSteps = false;
+  let inFence = false;
+  for (const line of markdown.split('\n')) {
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (/^##\s/.test(line)) {
+      inSteps = /^##\s+Steps\s*$/.test(line);
+      continue;
+    }
+    if (!inSteps) continue;
+    for (const match of line.matchAll(/`([^`]+)`/g)) {
+      const token = (match[1] ?? '').trim().replace(/^\.\//, '');
+      const lastSegment = token.split('/').pop() ?? '';
+      if (/\s/.test(token) || GLOB_CHARS.test(token)) continue;
+      if (!FILE_EXTENSION.test(lastSegment)) continue;
+      files.add(token);
+    }
+  }
+  return [...files];
+}
+
 /** Warns on a `**Budget:**` line whose value is not `<n> lines, <n> files` with two positive integers. */
 export function checkBudget(file: string, markdown: string): Report {
   const report = emptyReport();
@@ -306,6 +340,14 @@ function ancestorsOf(
   return seen;
 }
 
+/** The step files both phases name, in the first phase's order. */
+function sharedStepFiles(
+  firstFiles: string[],
+  secondFiles: string[],
+): string[] {
+  return firstFiles.filter((file) => secondFiles.includes(file));
+}
+
 /** True when two roots are equal or one is a whole-segment prefix of the other. */
 function rootsOverlap(firstRoot: string, secondRoot: string): boolean {
   return (
@@ -348,12 +390,19 @@ function reportInvalidDomainRoots(
  * is missing or has no `**Domain:**` line. An empty array is a `**Domain:**` line with no
  * backticked root, which is an error. `subplanSignals` maps each sub-plan filename to its
  * parsed signals, and a filename missing from it carries none.
+ *
+ * Two concurrent phases that both carry `worktree` run in separate checkouts, so overlapping
+ * roots are not an error. A missing `**Domain:**` line, a glob root, and the `live` signal still
+ * are. Instead, each file both phases name in `## Steps` is a warning, since the second patch to
+ * land will conflict. `subplanStepFiles` maps each sub-plan filename to the files `parseStepFiles`
+ * read from it, and a filename missing from it names none.
  */
 export function checkPhaseSchedule(
   roadmapFile: string,
   roadmapMarkdown: string,
   subplanDomains: Record<string, string[] | null>,
   subplanSignals: Record<string, string[]>,
+  subplanStepFiles: Record<string, string[]>,
 ): Report {
   const report = emptyReport();
   const phases = parseRoadmapPhases(roadmapMarkdown);
@@ -474,6 +523,25 @@ export function checkPhaseSchedule(
         );
         continue;
       }
+      if (
+        [first, second].every((phase) =>
+          subplanSignals[phase.subplan]?.includes(WORKTREE_SIGNAL),
+        )
+      ) {
+        for (const file of sharedStepFiles(
+          subplanStepFiles[first.subplan] ?? [],
+          subplanStepFiles[second.subplan] ?? [],
+        )) {
+          report.findings.push({
+            rule: 'plan-lint/worktree-shared-file',
+            level: 'warn',
+            file: roadmapFile,
+            line: null,
+            msg: `phases ${first.number} and ${second.number} both carry worktree and name \`${file}\` in Steps, the second patch to land may fail check and take one stale-patch retry`,
+          });
+        }
+        continue;
+      }
       for (const firstRoot of firstRoots) {
         for (const secondRoot of secondRoots) {
           if (!rootsOverlap(firstRoot, secondRoot)) continue;
@@ -566,6 +634,8 @@ export interface MemberPhase {
   domain: string[] | null;
   /** Parsed by `parseSignals` from the sub-plan. */
   signals: string[];
+  /** Parsed by `parseStepFiles` from the sub-plan. */
+  stepFiles: string[];
 }
 
 /** Each member's phases, keyed by the member name the `## Members` table uses. */
@@ -1157,7 +1227,8 @@ function itemPairDomainProblems(
 
 /**
  * Errors on two items of one step whose `Domain` roots overlap, on an item with no `Domain` line
- * in a step that holds another item, and on any item `Domain` root with a glob character.
+ * in a step that holds another item, and on any item `Domain` root with a glob character. Two
+ * items that both carry `worktree` may overlap, and warn once per file both name in `## Steps`.
  */
 export function checkMilestoneItemDomains(
   file: string,
@@ -1191,6 +1262,24 @@ export function checkMilestoneItemDomains(
     items.forEach((first, index) => {
       for (const second of items.slice(index + 1)) {
         if (first.key === second.key) continue;
+        if (
+          first.phase.signals.includes(WORKTREE_SIGNAL) &&
+          second.phase.signals.includes(WORKTREE_SIGNAL)
+        ) {
+          for (const sharedFile of sharedStepFiles(
+            first.phase.stepFiles,
+            second.phase.stepFiles,
+          )) {
+            report.findings.push({
+              rule: 'milestone/item-shared-file',
+              level: 'warn',
+              file,
+              line: step.line,
+              msg: `items \`${first.key}\` and \`${second.key}\` both carry worktree and name \`${sharedFile}\` in Steps, the second patch to land may fail check and take one stale-patch retry`,
+            });
+          }
+          continue;
+        }
         itemPairDomainProblems(first, second).forEach((msg) =>
           fail(step.line, msg),
         );
@@ -1820,6 +1909,7 @@ interface SubplanFacts {
   status: string | null;
   domain: string[] | null;
   signals: string[];
+  stepFiles: string[];
 }
 
 /** One plan workspace's findings, and its ROADMAP phases in the shape the milestone checks read. */
@@ -1864,6 +1954,7 @@ function lintPhaseFile(
       status,
       domain: parseDomain(markdown),
       signals: parseSignals(markdown),
+      stepFiles: parseStepFiles(markdown),
     },
   };
 }
@@ -1885,6 +1976,7 @@ function memberPhasesOf(
     status: phase.status,
     domain: facts[phase.subplan]?.domain ?? null,
     signals: facts[phase.subplan]?.signals ?? [],
+    stepFiles: facts[phase.subplan]?.stepFiles ?? [],
   }));
 }
 
@@ -1917,6 +2009,7 @@ function lintRoadmap(
       roadmapMarkdown,
       factFieldBySubplan(facts, (fact) => fact.domain),
       factFieldBySubplan(facts, (fact) => fact.signals),
+      factFieldBySubplan(facts, (fact) => fact.stepFiles),
     ).findings,
   ];
 }

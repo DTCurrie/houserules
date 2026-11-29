@@ -274,7 +274,8 @@ milestone, with no work inserted. Promotion keeps every existing plan intact:
 7. If the owner says go while a phase is `IN PROGRESS`, place that phase in the first step, set that
    step `IN PROGRESS`, and log both in the `## Log`. Never flip the phase to `BLOCKED`, since it is
    not blocked and the next session would stop on it. Never edit an `After` marker to silence lint.
-   Two `IN PROGRESS` phases whose `Domain` roots overlap cannot share that step, and neither can wait
+   Two `IN PROGRESS` phases whose `Domain` roots overlap cannot share that step, unless both carry
+   `worktree`, and neither can wait
    in a `TODO` one. Stop, name both, and leave the choice of which runs first to the owner.
 8. Run `plan-lint` on the milestone, as section 4 says. Fix every error the promotion caused. An
    error that step 1's output already held is reported to the owner in the handoff, not fixed by the

@@ -256,6 +256,7 @@ function phase(
     status: 'TODO',
     domain: [`packages/${slug}`],
     signals: [],
+    stepFiles: [],
     ...overrides,
   };
 }
@@ -685,6 +686,94 @@ describe('checkMilestoneItemDomains', () => {
         plansWithDomains(['packages/*'], ['web']),
       ),
     ).toEqual([['milestone/item-domain-overlap', 'error']]);
+  });
+});
+
+describe('checkMilestoneItemDomains with the worktree signal', () => {
+  const pairStep = milestoneOf(`## Steps
+
+### Step: one · Status: TODO
+
+- Items: \`backend/signup\`, \`web/signup\`
+`);
+
+  const plans = (
+    backend: Partial<MemberPhase>,
+    web: Partial<MemberPhase>,
+  ): MemberPlans => ({
+    backend: [phase(1, 'signup', { domain: ['packages/api'], ...backend })],
+    web: [phase(1, 'signup', { domain: ['packages/api/routes'], ...web })],
+  });
+
+  it('passes overlapping roots when both items carry worktree', () => {
+    expect(
+      rulesOf(
+        checkMilestoneItemDomains,
+        pairStep,
+        plans({ signals: ['worktree'] }, { signals: ['worktree'] }),
+      ),
+    ).toEqual([]);
+  });
+
+  it('still errors on overlapping roots when only one item carries worktree', () => {
+    expect(
+      rulesOf(
+        checkMilestoneItemDomains,
+        pairStep,
+        plans({ signals: ['worktree'] }, {}),
+      ),
+    ).toEqual([['milestone/item-domain-overlap', 'error']]);
+  });
+
+  it('still errors on a missing Domain when both items carry worktree', () => {
+    expect(
+      rulesOf(
+        checkMilestoneItemDomains,
+        pairStep,
+        plans(
+          { signals: ['worktree'] },
+          { signals: ['worktree'], domain: null },
+        ),
+      ),
+    ).toEqual([['milestone/item-domain-overlap', 'error']]);
+  });
+
+  it('warns once per file both worktree items name in Steps', () => {
+    const report = checkMilestoneItemDomains(
+      FILE,
+      pairStep,
+      plans(
+        { signals: ['worktree'], stepFiles: ['a.ts', 'pnpm-lock.yaml'] },
+        { signals: ['worktree'], stepFiles: ['pnpm-lock.yaml', 'b.ts'] },
+      ),
+    );
+
+    expect(
+      report.findings.map((finding) => [
+        finding.rule,
+        finding.level,
+        finding.msg,
+      ]),
+    ).toEqual([
+      [
+        'milestone/item-shared-file',
+        'warn',
+        'items `backend/signup` and `web/signup` both carry worktree and name `pnpm-lock.yaml` in Steps, the second patch to land may fail check and take one stale-patch retry',
+      ],
+    ]);
+  });
+
+  it('does not warn when worktree items name different files', () => {
+    expect(
+      rulesOf(
+        checkMilestoneItemDomains,
+        pairStep,
+        plans(
+          { signals: ['worktree'], stepFiles: ['a.ts'] },
+          { signals: ['worktree'], stepFiles: ['b.ts'] },
+        ),
+      ),
+    ).toEqual([]);
   });
 });
 

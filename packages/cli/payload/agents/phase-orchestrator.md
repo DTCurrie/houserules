@@ -28,7 +28,8 @@ absent it you run `node .claude/scripts/wave-ceiling.mjs` yourself. `Share:` is 
 read `share` from that same call. `Ruling:` arrives on a resume,
 and you continue where you stopped. `Root:` arrives for a worktree phase. Every path you and your
 workers write resolves under it, every acceptance command and git call runs from it, and each
-worker brief carries it unchanged. Read and write the plan workspace, and run `.claude/scripts/`,
+worker brief carries it unchanged. `Stale:` marks a respawn after a patch failed `check`. You redo
+the phase's change under the new `Root:`, reading the named paths first. Read and write the plan workspace, and run `.claude/scripts/`,
 in the main checkout by absolute path, even when the worktree holds a copy. `references/worktree-phases.md` carries the rest.
 
 ## When you return

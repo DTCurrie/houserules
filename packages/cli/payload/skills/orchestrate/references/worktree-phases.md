@@ -90,6 +90,61 @@ lines verbatim through `AskUserQuestion`, and leave the worktree in place. Never
 never resolve it by hand. The owner may rerun the phase from a fresh worktree, merge it themselves,
 or discard it with `remove <root> --discard`.
 
+## Several worktree phases
+
+Under `all` or a comma list, the `worktree` phases of a ready set may overlap in `Domain` and
+still spawn together. Each gets its own worktree, created just before its own spawn so it carries
+every patch applied before it. No more worktrees stay live than the `Workers` division in
+`nested.md` allows.
+
+- **`Siblings: none`.** Each such phase's brief carries it, since no sibling writes its tree.
+- **Arrival order.** Patches go through "At `DONE`" one at a time, in the order the reports arrive.
+  The stray-write step drops the paths an earlier apply in its window named.
+- **One whole-tree proof.** The fixer and `/verify-changed` run once in the main checkout, after
+  the last apply of the set. They do not run per phase. Each phase has already proved itself in
+  its own worktree.
+- **`After` still holds.** A phase that depends on another phase's output needs `After`. The
+  `worktree` signal lifts the path-overlap rule and nothing else.
+- **Mixed sets.** A `worktree` phase beside a phase without the signal keeps the disjoint-domain
+  rule between the two.
+
+## Stale patch
+
+A later phase's `check` can exit 1 because an earlier patch landed first. The dispatcher then runs
+these steps:
+
+1. Keep the failed patch file.
+2. Run `node .claude/scripts/phase-worktree.mjs remove <root> --discard` on the stale worktree.
+3. Run `create` again from the main tree as it now stands.
+4. Spawn the phase fresh with the `nested.md` brief and the new `Root:`, plus one more line,
+   `Stale: <path>, <path>`, naming the paths `check` printed.
+
+The spawned orchestrator redoes the phase's change under the new `Root:`, reading those paths
+first. The cap is one retry per phase. A second `check` failure on the same phase is a ruling for
+the owner, relayed verbatim as above, with the worktree left in place.
+
+## Installs and Requests
+
+A phase that adds a package runs its own install inside its worktree. `check --domain` tags every
+patch path outside the `Domain` roots as `outside-domain`. So the phase lists `pnpm-lock.yaml` as
+a `Domain` root, and `pnpm-workspace.yaml` too when it edits that file. Both edits then arrive in
+the patch and pass `check`. After the apply, the dispatcher runs one install in the main checkout.
+
+Two such phases may both list those files, since both carry `worktree`. The second patch to land
+fails `check` with `does-not-apply` and takes the "Stale patch" retry.
+
+Three things still go up as a `Requests` line. They are a change to a `Seam:` path, a write to a
+path outside the `Domain`, and a held path in a milestone. In a milestone where the lockfile or
+`pnpm-workspace.yaml` is a held path, the phase cannot list it, so that edit goes up under
+`Requests`.
+
+## Machine load
+
+Scoped acceptance runs in parallel worktrees run freely. Whole-package test runs are heavier. Two
+CLI suites started together took 83s and 88s, against 34s for one alone. The dispatcher should
+queue a phase's whole-package test run when another is running. This is advice, not a contract
+rule, so no brief line carries it.
+
 ## `BLOCKED`, `NEEDS_RULING`, and `PARTIAL`
 
 The worktree stays. A `Ruling:` goes to the same agent id, whose worktree is unchanged. A `PARTIAL`

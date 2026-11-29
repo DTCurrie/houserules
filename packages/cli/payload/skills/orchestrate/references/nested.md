@@ -26,6 +26,8 @@ Root: <a worktree phase only: the worktree root every write and every tree-readi
 ```
 
 A phase whose sub-plan carries the `worktree` signal gets the `Root:` line and its own worktree.
+A stale-patch retry adds `Stale: <path>, <path>` beside `Root:`, naming the paths `check` failed
+on.
 `worktree-phases.md` carries what the dispatcher runs before the spawn and at `DONE`.
 
 ## The report, coming up
@@ -166,7 +168,8 @@ in one message, one `Agent` call each, and keep every agent id. All the single-o
 above hold per agent.
 
 **Domains.** `Domain:` is the set of path roots an orchestrator and its workers may write. Draw
-domains by the shared-resource rule in `slicing.md`, so no path root is in two domains. Name
+domains by the shared-resource rule in `slicing.md`, so no path root is in two domains. `worktree`
+phases are the exception (`worktree-phases.md` "Several worktree phases"). Name
 everything two domains might both write, and keep it out of every domain: lockfiles, root config,
 generated indexes, and the ledgers belong to the main conversation. `Siblings:` carries the other
 orchestrators' domains, so a worker that finds a defect there reports it under `Out of scope` and
@@ -186,7 +189,8 @@ this plan or another. Inside one plan it needs no plan slug, because domains are
 step labels each entry with its item, as `web/signup-form (apps/web)`, so a finding there names the
 plan that owns it (`references/milestone.md`). A comma list, `2,3`, is an
 explicit set. The dispatcher refuses it before any spawn when a domain is missing or two overlap,
-and names the overlap. A `live` phase in the list is held out and spawned alone once the rest have
+and names the overlap. Two `worktree` phases may overlap (`worktree-phases.md` "Several worktree
+phases"). A `live` phase in the list is held out and spawned alone once the rest have
 returned.
 
 **Workers.** Under `all`, the main conversation runs `node .claude/scripts/wave-ceiling.mjs` once and
@@ -209,7 +213,8 @@ the API contract on disk first. Neither orchestrator edits the seam. A change on
 a `Requests` line, and the main conversation applies it, then sends the other orchestrators whose
 work it touches a `SendMessage` naming the changed path.
 
-**The barrier, split.** Each orchestrator runs its §7 fixer and `/tidy` over its domain's paths,
+**The barrier, split.** `worktree` phases are the exception, since one whole-tree proof follows the
+last apply (`worktree-phases.md` "Several worktree phases"). Each orchestrator runs its §7 fixer and `/tidy` over its domain's paths,
 then reruns each slice's acceptance command. That is its whole barrier. It runs no package-wide
 verify, neither `/verify-changed` nor a `--filter` over its own packages. `/verify-changed` scopes
 by `git diff`, so it pulls in siblings' packages. Two domains can also hold disjoint directories of

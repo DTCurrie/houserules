@@ -240,7 +240,9 @@ another phase's edits would disturb mid-reading. It runs alone, and the main con
 phase. `flat` runs the phase in the dispatcher's own context, as `/orchestrate` specifies in
 `references/nested.md` "A phase that cannot nest". Set `flat` on a closeout phase and on any phase
 whose Domain is only the plan workspace. `plan-lint` warns when one lacks it. `worktree` runs the
-phase nested in its own git worktree, and `plan-lint` errors when it is paired with `flat`. A plan that ends in a
+phase nested in its own git worktree, and `plan-lint` errors when it is paired with `flat`. Two
+unordered `worktree` phases may share a `Domain` root, `plan-lint` warns when their Steps name the
+same file, and `After` still orders a real dependency. A plan that ends in a
 closeout writes that phase from `references/closeout.md` and dispatches it to the `closeout-worker`
 agent where installed. Omit the line when none applies. Name an MCP tool a step needs by its
 callable name, `mcp__<server>__<tool>`, so `/orchestrate` can check it against its agents' `tools:`

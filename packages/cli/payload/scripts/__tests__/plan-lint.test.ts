@@ -23,6 +23,7 @@ import {
   parseDomain,
   parseRoadmapPhases,
   parseSignals,
+  parseStepFiles,
 } from '../plan-lint.mjs';
 
 import { repoRootSafe } from '@houserules/payload/config';
@@ -692,12 +693,141 @@ describe('parseSignals', () => {
   });
 });
 
+describe('parseStepFiles', () => {
+  it('reads backticked files from the Steps section only', () => {
+    const markdown = [
+      '**Domain:** `lib/z.ts`',
+      '',
+      '## Context',
+      '',
+      'Read `lib/context.ts`.',
+      '',
+      '## Steps',
+      '',
+      '1. Edit `./src/a.ts` and `pnpm-lock.yaml`.',
+      '2. Run `pnpm test` over `src/*.ts` and `src/a.ts` with `a b.ts`, in `src/dir`.',
+      '```',
+      '`fenced/x.ts`',
+      '```',
+      '',
+      '## Notes',
+      '',
+      'See `lib/after.ts`.',
+    ].join('\n');
+
+    expect(parseStepFiles(markdown)).toEqual(['src/a.ts', 'pnpm-lock.yaml']);
+  });
+
+  it('returns an empty list when there is no Steps section', () => {
+    expect(parseStepFiles('## Context\n\n`lib/a.ts`\n')).toEqual([]);
+  });
+});
+
 describe('checkPhaseSchedule', () => {
   const run = (
     markdown: string,
     domains: Record<string, string[] | null>,
     signals: Record<string, string[]> = {},
-  ) => checkPhaseSchedule('ROADMAP.md', markdown, domains, signals).findings;
+    stepFiles: Record<string, string[]> = {},
+  ) =>
+    checkPhaseSchedule('ROADMAP.md', markdown, domains, signals, stepFiles)
+      .findings;
+  const concurrentPair = roadmapOf(
+    phaseLine(1),
+    phaseLine(2, '1'),
+    phaseLine(3, '1'),
+  );
+  const bothWorktree = {
+    'phase-2.md': ['worktree'],
+    'phase-3.md': ['worktree'],
+  };
+
+  it('accepts overlapping roots when both phases carry worktree', () => {
+    const findings = run(
+      concurrentPair,
+      { 'phase-1.md': ['a'], 'phase-2.md': ['x'], 'phase-3.md': ['x/y'] },
+      bothWorktree,
+    );
+
+    expect(findings).toEqual([]);
+  });
+
+  it.each([
+    { name: 'one phase', signals: { 'phase-2.md': ['worktree'] } },
+    { name: 'neither phase', signals: {} },
+  ])(
+    'still errors on overlapping roots when $name carries worktree',
+    ({ signals }) => {
+      const findings = run(
+        concurrentPair,
+        { 'phase-1.md': ['a'], 'phase-2.md': ['x'], 'phase-3.md': ['x/y'] },
+        signals,
+      );
+
+      expect(findings.map((finding) => [finding.level, finding.msg])).toEqual([
+        [
+          'error',
+          'phases 2 and 3 can run concurrently, but their Domain roots overlap: `x` (phase 2) and `x/y` (phase 3)',
+        ],
+      ]);
+    },
+  );
+
+  it('still errors when a worktree phase has no Domain line', () => {
+    const findings = run(
+      concurrentPair,
+      { 'phase-1.md': ['a'], 'phase-2.md': ['x'], 'phase-3.md': null },
+      bothWorktree,
+    );
+
+    expect(findings.map((finding) => finding.msg)).toEqual([
+      'phases 2 and 3 can run concurrently, but phase 3 has no **Domain:** line',
+    ]);
+  });
+
+  it('warns once per file two worktree phases both name in Steps', () => {
+    const findings = run(
+      concurrentPair,
+      { 'phase-1.md': ['a'], 'phase-2.md': ['x'], 'phase-3.md': ['x'] },
+      bothWorktree,
+      {
+        'phase-2.md': ['x/a.ts', 'pnpm-lock.yaml'],
+        'phase-3.md': ['pnpm-lock.yaml', 'x/b.ts'],
+      },
+    );
+
+    expect(
+      findings.map((finding) => [finding.rule, finding.level, finding.msg]),
+    ).toEqual([
+      [
+        'plan-lint/worktree-shared-file',
+        'warn',
+        'phases 2 and 3 both carry worktree and name `pnpm-lock.yaml` in Steps, the second patch to land may fail check and take one stale-patch retry',
+      ],
+    ]);
+  });
+
+  it('does not warn when two worktree phases share a root but name different files', () => {
+    const findings = run(
+      concurrentPair,
+      { 'phase-1.md': ['a'], 'phase-2.md': ['x'], 'phase-3.md': ['x'] },
+      bothWorktree,
+      { 'phase-2.md': ['x/a.ts'], 'phase-3.md': ['x/b.ts'] },
+    );
+
+    expect(findings).toEqual([]);
+  });
+
+  it('does not warn about a shared file when only one phase carries worktree', () => {
+    const findings = run(
+      concurrentPair,
+      { 'phase-1.md': ['a'], 'phase-2.md': ['b'], 'phase-3.md': ['c'] },
+      { 'phase-2.md': ['worktree'] },
+      { 'phase-2.md': ['x/a.ts'], 'phase-3.md': ['x/a.ts'] },
+    );
+
+    expect(findings).toEqual([]);
+  });
 
   it.each([
     { signals: { 'phase-3.md': ['ui', 'live'] }, carrier: 'phase 3 carries' },
@@ -1528,7 +1658,7 @@ describe('DROPPED phases', () => {
   const droppedPhaseLine = (phaseNumber: number, afterTarget: string | null) =>
     `- [-] **Phase ${phaseNumber}: part ${phaseNumber}** · Status: DROPPED (2026-11-19, moved to phase 3) · [sub-plan](phase-${phaseNumber}.md)${afterTarget === null ? '' : ` · After: ${afterTarget}`}`;
   const run = (markdown: string, domains: Record<string, string[] | null>) =>
-    checkPhaseSchedule('ROADMAP.md', markdown, domains, {}).findings;
+    checkPhaseSchedule('ROADMAP.md', markdown, domains, {}, {}).findings;
 
   it('parses a [-] line with its DROPPED status', () => {
     expect(

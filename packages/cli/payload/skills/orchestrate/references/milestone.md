@@ -68,6 +68,8 @@ nested.md "Ownership" holds per member: the `ROADMAP.md` line and the sub-plan h
   then the step-9 write.
 
 Held paths are the `## Held paths` list, plus `.changeset` and the ledgers in every milestone.
+A held path stays held for a worktree item, which never writes one and lists the change it needs
+under `Requests`.
 
 When the lockfile is held, member manifest dependency fields belong to the step's seam. The item
 owns the rest of the file and lists a needed dependency under `Requests`.
@@ -105,6 +107,12 @@ nested.md "The brief, going down", with these lines set per item:
 For an item `web/signup-form` in a step with `backend/signup-api`, the brief reads
 `Plan: <milestone>/web` and `Siblings: backend/signup-api (<its Domain roots>)`.
 
+Items that carry `worktree` may overlap in `Domain`, even across member plans. Each gets its own
+worktree from `phase-worktree.mjs create <member-plan> <N>`, so the name carries its own plan and
+phase, such as `.claude/worktrees/internal-tooling-internal-package-3`. worktree-phases.md
+"Several worktree phases" holds the ready-set and apply-order rules, and "Stale patch" holds the
+retry.
+
 ## An item's close
 
 An item's §8 runs no `/verify-changed`, whatever its `Siblings:` line reads, nested or flat. It
@@ -138,7 +146,10 @@ zero in the "Workers" division, as an `owner` item does.
 ## The barrier
 
 Run it when every item is `DONE` or `DROPPED`. The step's `Close` is its one full-suite run, and
-each member's `Verify` is scoped to that member's packages. Run them in this order:
+each member's `Verify` is scoped to that member's packages. For a step whose items ran in
+worktrees, the integration point is this barrier after the step's last apply. The member `Verify`
+and the step's `Close` run once here, in the main checkout, over every applied patch. Each item
+proved itself in its own worktree before its patch. Run them in this order:
 
 1. Run the repo-wide fixer once, per nested.md "The barrier, split". When an item requested a held
    write that the barrier's own checks need, such as a root `lint:fix` script, write it before this

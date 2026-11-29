@@ -358,6 +358,48 @@ describe('phase-worktree check', () => {
     expect(result.status).toBe(0);
   });
 
+  it('tags a new file both phases added as does-not-apply once the first patch landed', () => {
+    const main = mainRepo();
+    const first = createWorktree(main, 'demo', '1');
+    const second = createWorktree(main, 'demo', '2');
+    write(join(first, 'src/new.txt'), 'from one\n');
+    write(join(second, 'src/new.txt'), 'from two\n');
+    const secondPatch = patchOf(second);
+    phaseWorktree(['apply', patchOf(first)], main);
+
+    const result = phaseWorktree(
+      ['check', secondPatch, '--domain', 'src'],
+      main,
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('does-not-apply src/new.txt\n');
+  });
+
+  it('fails the second lockfile edit and re-seeds a fresh worktree carrying the first', () => {
+    const main = mainRepo({ 'pnpm-lock.yaml': 'lockfileVersion: 9\n' });
+    const first = createWorktree(main, 'demo', '1');
+    const second = createWorktree(main, 'demo', '2');
+    write(join(first, 'pnpm-lock.yaml'), 'lockfileVersion: 9\nfrom: one\n');
+    write(join(second, 'pnpm-lock.yaml'), 'lockfileVersion: 9\nfrom: two\n');
+    const secondPatch = patchOf(second);
+    phaseWorktree(['apply', patchOf(first)], main);
+
+    const result = phaseWorktree(
+      ['check', secondPatch, '--domain', 'pnpm-lock.yaml'],
+      main,
+    );
+    const removal = phaseWorktree(['remove', second, '--discard'], main);
+    const reseeded = createWorktree(main, 'demo', '2');
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('does-not-apply pnpm-lock.yaml\n');
+    expect(removal.status).toBe(0);
+    expect(read(join(reseeded, 'pnpm-lock.yaml'))).toBe(
+      'lockfileVersion: 9\nfrom: one\n',
+    );
+  });
+
   it('reports nothing to apply for an empty patch', () => {
     const main = mainRepo();
     const root = createWorktree(main);
