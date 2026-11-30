@@ -517,6 +517,63 @@ describe('run --fixture free default', () => {
   });
 });
 
+describe('run --fixture free default, arm repo files', () => {
+  const ARM_REPO_FILE = join('notes', 'b-only.txt');
+
+  function assembleFree(context: Context, arm: string): string {
+    const result = runEval(context, [
+      '--fixture',
+      context.fixture,
+      '--arm',
+      arm,
+      '--work',
+      context.work,
+    ]);
+    assert.equal(result.status, EXIT_OK, result.stderr);
+    return sampleRootOf(result.stdout);
+  }
+
+  function giveArmRepoFile(context: Context, arm: string): void {
+    writeFile(
+      join(context.fixture, 'arms', arm, 'repo', ARM_REPO_FILE),
+      'b only\n',
+    );
+    const specPath = join(context.fixture, 'eval.json');
+    const spec = JSON.parse(readFileSync(specPath, 'utf8')) as {
+      arms: Record<string, Record<string, string>>;
+    };
+    spec.arms[arm]!.repo = `arms/${arm}/repo`;
+    writeFileSync(specPath, `${JSON.stringify(spec, null, 2)}\n`);
+  }
+
+  it('copies the arm repo files into that arm sample and commits them', () => {
+    const context = setup();
+    giveArmRepoFile(context, 'b');
+
+    const root = assembleFree(context, 'b');
+
+    assert.equal(readFileSync(join(root, ARM_REPO_FILE), 'utf8'), 'b only\n');
+    const status = spawnSync('git', ['status', '--porcelain'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    assert.equal(status.stdout, '');
+  });
+
+  it('leaves one arm repo files out of another arm sample', () => {
+    const context = setup();
+    giveArmRepoFile(context, 'b');
+
+    const root = assembleFree(context, 'a');
+
+    assert.equal(
+      existsSync(join(root, ARM_REPO_FILE)),
+      false,
+      `${ARM_REPO_FILE} leaked into arm a`,
+    );
+  });
+});
+
 describe('run --fixture validity', () => {
   it('counts a sample whose by_type holds the fixture validityAgent as valid', () => {
     const context = setup();
@@ -734,6 +791,22 @@ describe('eval.json seam keys', () => {
       () => loadArmFixture(fixture, 'a'),
       /arms\.a "trustRunRoot" must be a boolean/,
     );
+  });
+
+  it('reads an arm with no overlay key as no overlay', () => {
+    const bare = writeFixture(scratch('fixture'), {
+      arms: { a: { prompt: 'arms/a/prompt.txt' } },
+    });
+
+    assert.equal(loadArmFixture(bare, 'a').overlayDir, null);
+  });
+
+  it('refuses a named overlay directory that is missing', () => {
+    const missing = writeFixture(scratch('fixture'), {
+      arms: armWith({ overlay: 'arms/nowhere' }),
+    });
+
+    assert.throws(() => loadArmFixture(missing, 'a'), /arms[/\\]nowhere/);
   });
 
   it('returns permissionMode, auto when absent, and refuses other values naming the field', () => {
