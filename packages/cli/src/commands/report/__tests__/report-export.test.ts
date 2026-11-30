@@ -173,6 +173,45 @@ describe('fix config in the export', () => {
   });
 });
 
+describe('subagent records in the export', () => {
+  const record = {
+    session: 'sess-1',
+    agentId: 'aaa',
+    agentType: 'plan-reviewer',
+    model: 'model-a',
+    turns: 2,
+    firstCacheRead: 10,
+    lastCacheRead: 20,
+    nestedMemoryLoads: [{ turn: 1 }],
+  };
+
+  function documentWith(subagents?: (typeof record)[]): ReportDocument {
+    const root = mkdtempSync(join(tmpdir(), 'report-export-subagents-'));
+    const document = buildReportDocument(emptyCorpus(['slug']), root, {
+      label: 'work',
+      cliVersion: '0.7.0',
+    });
+    return subagents ? { ...document, subagents } : document;
+  }
+
+  it('passes the records through redaction unchanged', () => {
+    expect(redactDocument(documentWith([record])).subagents).toEqual([record]);
+  });
+
+  it('imports and renders an export that has no subagents key', () => {
+    const path = join(
+      mkdtempSync(join(tmpdir(), 'report-export-nosub-')),
+      'old.json',
+    );
+    writeExportFile(path, documentWith());
+
+    const [imported] = readImportFiles([path]);
+
+    expect(imported?.subagents).toBeUndefined();
+    expect(imported?.tokens.totals.turns).toBe(0);
+  });
+});
+
 describe('weighted input per session', () => {
   // 100 + (40 - 20) * 1.25 + 20 * 2 + 1000 * 0.1 = 265
   function weightedDocument(): ReportDocument {
@@ -909,5 +948,145 @@ describe('bash wall time in the export', () => {
     const exported = redactDocument(older as ReportDocument);
 
     expect('bashWall' in exported).toBe(false);
+  });
+});
+
+describe('Stop hook slow runs in an export', () => {
+  const SLOW_RUNS = 200_000;
+
+  function stopCorpus(hooks: { command: string; durationMs: number }[]) {
+    const corpus = emptyCorpus(['slug']);
+    ingestTranscript(
+      corpus,
+      'sess-stop.jsonl',
+      JSON.stringify({
+        type: 'system',
+        subtype: 'stop_hook_summary',
+        sessionId: 'sess-stop',
+        timestamp: '2026-11-18T10:30:00.000Z',
+        version: '2.1.327',
+        hookInfos: hooks,
+        hookErrors: [],
+        preventedContinuation: false,
+      }),
+    );
+    return corpus;
+  }
+
+  it('keeps 200,000 slow runs through compute and redaction without a spread overflow', () => {
+    const root = mkdtempSync(join(tmpdir(), 'report-export-slow-'));
+    const document = buildReportDocument(
+      stopCorpus(
+        Array.from({ length: SLOW_RUNS }, () => ({
+          command: 'check.mjs',
+          durationMs: 1500,
+        })),
+      ),
+      root,
+      { label: 'work', cliVersion: '0.7.0' },
+    );
+
+    const exported = redactDocument(document);
+    const row = exported.hooks.stopHooks?.[0];
+
+    expect(row?.slowRuns).toBe(SLOW_RUNS);
+    expect(row?.slowRunList).toHaveLength(SLOW_RUNS);
+    expect(row?.slowRunList?.[0]).toEqual({
+      date: '2026-11-18T10:30:00.000Z',
+      session: 'sess-stop.jsonl',
+      durationMs: 1500,
+    });
+    expect(exported.hooks.stopHooks?.at(-1)?.slowRunList).toBeUndefined();
+  });
+
+  it('imports and renders an export whose Stop rows carry a bare slow count', () => {
+    const root = mkdtempSync(join(tmpdir(), 'report-export-oldslow-'));
+    const document = buildReportDocument(emptyCorpus(['slug']), root, {
+      label: 'work',
+      cliVersion: '0.21.0',
+    });
+    const old = {
+      ...document,
+      hooks: {
+        ...document.hooks,
+        stopHooks: [
+          {
+            hook: 'check.mjs',
+            runs: 4,
+            p50: 10,
+            p95: 2000,
+            max: 2000,
+            timeouts: 0,
+            slowRuns: 2,
+          },
+        ],
+      },
+    };
+    const path = join(root, 'old.json');
+    writeFileSync(path, JSON.stringify(old));
+
+    const [imported] = readImportFiles([path]);
+    const rendered = renderHookHealth(imported!.hooks).join('\n');
+
+    expect(imported?.hooks.stopHooks?.[0]?.slowRunList).toBeUndefined();
+    expect(rendered).toContain('2 (50.00%)');
+  });
+});
+
+describe('a dispatcher Stop row and the zsh error counts in the export', () => {
+  it('keeps a dispatcher joined name of bare scripts as one row', () => {
+    const document = withNewFields(buildFixture());
+    document.hooks.stopHooks = [
+      {
+        hook: 'changeset-check.mjs, changeset-gate.mjs, lint-format-fix.mjs',
+        runs: 4,
+        p50: 1,
+        p95: 2,
+        max: 3,
+        timeouts: 0,
+      },
+      {
+        hook: `node /Users/${USERNAME}/a.mjs, b.mjs`,
+        runs: 1,
+        p50: 1,
+        p95: 1,
+        max: 1,
+        timeouts: 0,
+      },
+    ];
+
+    const rows = redactDocument(document).hooks.stopHooks?.map(
+      (row) => row.hook,
+    );
+
+    expect(rows).toEqual([
+      'changeset-check.mjs, changeset-gate.mjs, lint-format-fix.mjs',
+      'node',
+    ]);
+  });
+
+  it('passes the counts through and imports a document written without them', () => {
+    const document = buildFixture();
+    document.friction.zshErrors = [
+      { signature: 'no matches found', main: 2, subagent: 1 },
+    ];
+    expect(redactDocument(document).friction.zshErrors).toEqual(
+      document.friction.zshErrors,
+    );
+
+    const dir = mkdtempSync(join(tmpdir(), 'report-export-zsh-'));
+    const withPath = join(dir, 'with.json');
+    writeExportFile(withPath, redactDocument(document));
+    delete document.friction.zshErrors;
+    const withoutPath = join(dir, 'without.json');
+    writeExportFile(withoutPath, document);
+
+    const [withField, withoutField] = readImportFiles([withPath, withoutPath]);
+
+    expect(withField?.friction.zshErrors?.[0]?.main).toBe(2);
+    expect(withoutField?.friction.zshErrors).toBeUndefined();
+    expect(renderFriction(withoutField!.friction).join('\n')).not.toContain(
+      'zsh errors',
+    );
   });
 });

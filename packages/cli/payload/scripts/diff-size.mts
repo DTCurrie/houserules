@@ -2,12 +2,12 @@
 /**
  * Prints how many lines and files the working tree changes against a base ref, and fails past a limit.
  *
- * Usage: diff-size.mjs --base <ref> [--lines <n>] [--files <n>] [--paths <root,root>]
+ * Usage: diff-size.mjs --base <ref> [--lines <n>] [--files <n>] [--paths <root,root | root root>]
  *
  * `--base` is required, and names a commit or a tree id. A tree id is how a phase worktree
  * counts only its own edits, since `phase-worktree.mjs create` records the seeded index as one.
  * `--lines` defaults to 600 and `--files` to 50, and each must be a
- * positive integer. `--paths` takes a comma-separated list of path roots, relative to the
+ * positive integer. `--paths` takes path roots, comma-separated or space-separated up to the next `--` flag, relative to the
  * repository root, and counts only changes under them. A root nothing changed under counts 0.
  * Without it the whole tree counts. Lines are added plus deleted from `git diff --numstat -z -M <base>`, which
  * compares the working tree to the base, staged or not. A pure rename is 0 lines and one file.
@@ -32,7 +32,7 @@ const GIT_MAX_BYTES = 256 * 1024 * 1024;
 const DEFAULT_LINE_LIMIT = 600;
 const DEFAULT_FILE_LIMIT = 50;
 const USAGE =
-  'usage: diff-size.mjs --base <ref> [--lines <n>] [--files <n>] [--paths <root,root>]';
+  'usage: diff-size.mjs --base <ref> [--lines <n>] [--files <n>] [--paths <root,root | root root>]';
 const FLAGS = ['--base', '--lines', '--files', '--paths'];
 const NEWLINE_BYTE = 0x0a;
 /** A rename entry's old and new paths follow its counts as two more NUL-separated fields. */
@@ -87,7 +87,16 @@ function parseArgs(args: string[]): Options | string {
       continue;
     }
     if (flag === '--paths') {
-      paths = value.split(',').filter((root) => root !== '');
+      const values = [value];
+      while (equalsIndex === -1) {
+        const next = args[index + 1];
+        if (next === undefined || next.startsWith('--')) break;
+        values.push(next);
+        index += 1;
+      }
+      paths = values
+        .flatMap((entry) => entry.split(','))
+        .filter((root) => root !== '');
       continue;
     }
     if (!POSITIVE_INTEGER.test(value)) {

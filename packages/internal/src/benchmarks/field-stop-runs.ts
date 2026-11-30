@@ -32,6 +32,10 @@ const ATTACHMENT_WINDOW_MS = 10_000;
 const MAX_HISTORY = 300;
 const GIT_MAX_BUFFER = 512 * 1024 * 1024;
 const NEWLINE_BYTE = 0x0a;
+// `git cat-file --batch` heads each found object with `<sha> <type> <size>`.
+const BATCH_HEADER_FIELDS = 3;
+const BATCH_HEADER_TYPE = 1;
+const BATCH_HEADER_SIZE = 2;
 const PROJECTS_DIR_FLAG = '--projects-dir=';
 const HOME_FLAG = '--home';
 const HOME_FLAG_EQUALS = '--home=';
@@ -215,6 +219,40 @@ function git(root: string, args: string[]): string | null {
     env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
   });
   return result.status === 0 ? result.stdout : null;
+}
+
+/**
+ * Blob text for each `commit:path` spec, read by one `git cat-file --batch`
+ * process. A spec git cannot resolve maps to null.
+ */
+function batchShow(root: string, specs: string[]): Map<string, string | null> {
+  const texts = new Map<string, string | null>();
+  if (specs.length === 0) return texts;
+  const result = spawnSync('git', ['-C', root, 'cat-file', '--batch'], {
+    input: `${specs.join('\n')}\n`,
+    maxBuffer: GIT_MAX_BUFFER,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+  });
+  if (result.status !== 0) return texts;
+  const out = result.stdout;
+  let offset = 0;
+  for (const spec of specs) {
+    const end = out.indexOf(NEWLINE_BYTE, offset);
+    if (end === -1) break;
+    const header = out.toString('utf8', offset, end).split(' ');
+    offset = end + 1;
+    if (
+      header.length !== BATCH_HEADER_FIELDS ||
+      header[BATCH_HEADER_TYPE] !== 'blob'
+    ) {
+      texts.set(spec, null);
+      continue;
+    }
+    const size = Number(header[BATCH_HEADER_SIZE]);
+    texts.set(spec, out.toString('utf8', offset, offset + size));
+    offset += size + 1;
+  }
+  return texts;
 }
 
 function readJson(path: string): unknown {
@@ -580,12 +618,20 @@ function fileHistory(root: string, path: string): FileVersion[] {
     path,
   ]);
   if (!log) return [];
-  const versions: FileVersion[] = [];
+  const entries: { commit: string; date: string }[] = [];
   for (const line of log.split('\n').filter(Boolean).reverse()) {
     const [commit, date] = line.split('\t');
-    if (commit === undefined || date === undefined) continue;
-    const text = git(root, ['show', `${commit}:${path}`]);
-    if (text !== null)
+    if (commit !== undefined && date !== undefined)
+      entries.push({ commit, date });
+  }
+  const texts = batchShow(
+    root,
+    entries.map(({ commit }) => `${commit}:${path}`),
+  );
+  const versions: FileVersion[] = [];
+  for (const { commit, date } of entries) {
+    const text = texts.get(`${commit}:${path}`);
+    if (text !== undefined && text !== null)
       versions.push({ commit, date, dateMs: Date.parse(date), text });
   }
   return versions;

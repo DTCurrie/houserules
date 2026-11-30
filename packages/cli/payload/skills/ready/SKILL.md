@@ -20,7 +20,7 @@ than 8 packages or a root config changed. Root config means a file at the repo r
 package reads: the workspace manifest, the lockfile, the workspace file, a shared tsconfig, or the
 lint or format config. If it is not installed, run the repo's
 verify or test command in the foreground with `timeout: 600000`. If it is expected to cover more than
-8 packages, background it and wait with foreground `sleep 20` calls as `/verify-changed` describes.
+8 packages, background it and wait for its exit notice as `/verify-changed` describes.
 Read only the tail of the output for PASS/FAIL plus any failing residue. Do not read the full suite
 transcript into this context.
 

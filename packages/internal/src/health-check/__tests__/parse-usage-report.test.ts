@@ -323,6 +323,62 @@ describe('parse-usage-report, sections the parser once dropped', () => {
     ]);
   });
 
+  it('skips a cut-off last Guard reasons row with a warning naming the project', () => {
+    const result = run(
+      fullDocument({
+        extraSections: [
+          '## Guard reasons',
+          '',
+          '**widgets:**',
+          '',
+          '```text',
+          '  guard             reason                                              blocks',
+          '  ----------------  --------------------------------------------------  ------',
+          '  PreToolUse:Read   houserules read guard: big.jsonl is large. Grep.     2     ',
+          "  PreToolUse:Read   houserules read guard: other.jsonl is large (`grep -n '<pattern>' ~/.claude",
+          '```',
+          '',
+        ],
+      }),
+    );
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(
+      result.stderr,
+      /widgets: skipped a cut-off last guard reason row: PreToolUse:Read/,
+    );
+    assert.deepEqual(readUsage(result.out).projects[0].guardReasons, [
+      {
+        guard: 'PreToolUse:Read',
+        reason: 'houserules read guard: big.jsonl is large. Grep.',
+        blocks: 2,
+      },
+    ]);
+  });
+
+  it('still exits 1 on a Guard reasons row with no count above the last row', () => {
+    const result = run(
+      fullDocument({
+        extraSections: [
+          '## Guard reasons',
+          '',
+          '**widgets:**',
+          '',
+          '```text',
+          '  guard             reason                                              blocks',
+          '  ----------------  --------------------------------------------------  ------',
+          '  PreToolUse:Read   houserules read guard: other.jsonl is large (`grep',
+          '  PreToolUse:Read   houserules read guard: big.jsonl is large. Grep.     2     ',
+          '```',
+          '',
+        ],
+      }),
+    );
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /widgets: unparsed guard reason row/);
+  });
+
   it('reads a fenced "none" under Guard reasons as no rows', () => {
     const parsed = parse(
       fullDocument({

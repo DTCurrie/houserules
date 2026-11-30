@@ -185,7 +185,9 @@ Fill each section from the ask and the code, in this order:
   (orchestrate's `milestone.md`, "A shared package builds once").
 - **Gates.** Find them in the unknowns of the ask. A choice the owner makes is a `decision`. A
   question research answers is a `spike`. An act only a person does, such as issuing a credential or
-  buying a device, is `human`. Each gate names the step it blocks, and that step lists the gate on its `Needs` line. `plan-lint` checks the two agree. A default you took without the owner is a closed decision
+  buying a device, is `human`. Each gate names the step it blocks, and that step lists the gate on its `Needs` line. `plan-lint` checks the two agree. Close or waive one later with
+  `node .claude/scripts/plan-state.mjs set .claude/plans/<milestone> --gate <id> CLOSED`, which also fixes
+  the `Needs` lines. A default you took without the owner is a closed decision
   gate, `CLOSED (<date>, default taken)`. It has no other home, so write no `## Defaults taken`
   section.
 - **Steps.** In execution order. Each has a stable slug, a one-line increment, its `Items` as
@@ -229,7 +231,9 @@ of "The step" in `.claude/skills/orchestrate/references/milestone.md`. `plan-lin
 the open step or the next one is a scope line.
 
 Run `node .claude/scripts/plan-lint.mjs` from the repo root when the scaffold is written, if it is
-installed, and fix every error before the handoff.
+installed, and fix every error before the handoff. After that, change a step status, a gate, or a
+`## Log` line with `plan-state.mjs set <milestone-dir> --step <slug> <status>`, `--gate <id> <state>`,
+or `--log <line>`. Each write runs the lint, so no separate `plan-lint` call follows it.
 
 ## 5. Hand off
 

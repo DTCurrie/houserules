@@ -25,6 +25,7 @@ import { checkPrepareScript } from './doctor/prepare-script.js';
 import { checkPluginRegistration } from './doctor/plugin-registration.js';
 import { checkReferenceReachability } from './doctor/reference-reachability.js';
 import { checkResidentSurface } from './doctor/resident-surface.js';
+import { checkTrimSuggestion } from './doctor/trim-suggestion.js';
 import { checkRuleConfig } from './doctor/rule-config.js';
 import { checkScriptImports } from './doctor/script-imports.js';
 import { checkTranscriptRetention } from './doctor/transcript-retention.js';
@@ -97,6 +98,7 @@ export async function doctor(dir: string, flags: Flags): Promise<number> {
   // as the user left it.
   const checks: CheckResult[] = [
     checkResidentSurface(root, { repoTop: ctx.git.top ?? root }),
+    checkTrimSuggestion(root, { repoTop: ctx.git.top ?? root }),
     checkInstructionsFile(root, ctx),
     checkAgentToolScope(root),
     checkWorkerToolCoverage(root),

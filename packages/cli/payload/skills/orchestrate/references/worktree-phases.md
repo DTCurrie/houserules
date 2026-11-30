@@ -26,7 +26,7 @@ worktree is seeded from the main working tree as it stands:
    `root: <path>`, `base: <tree id>`, and `install: <command>`. Keep all three. A `/` in a
    milestone member's slug becomes `-` in the worktree's name. A `create` that exits non-zero
    holds the phase. Relay its error line to the owner, and never run the phase in the main
-   checkout in its place. A Bash sandbox that denies writes under `.git/` fails here.
+   checkout in its place. A Bash sandbox that denies writes under `.git/` fails here, and `create` then prints a line starting `phase-worktree: a Bash sandbox denied the write`. It names `sandbox.filesystem.allowWrite` and the two paths to add, `.git/worktrees` and `.claude/worktrees` under the main checkout. The owner adds them to `.claude/settings.local.json` and restarts the session.
 2. **Install.** Unless `install:` is `none`, run `cd <root> && <install command>`.
 3. **Build.** When the phase's acceptance commands read built output, run the repo's build in
    the worktree, as `cd <root> && pnpm build` would here. The worktree holds no gitignored

@@ -23,13 +23,17 @@ Run these in order, one step at a time:
 2. **Gates.** Run `node .claude/scripts/plan-lint.mjs --gates .claude/plans/<milestone> <step>`
    and print its output. It is one line per gate blocking the step, as
    `G<n> · <state> · blocks <step>`, or `no gates block <step>`. Then stop on any `OPEN` gate and
-   name it. The owner closes or waives it, and you write the line. Print the lines before the
+   name it. The owner closes or waives it, and you write it with
+   `node .claude/scripts/plan-state.mjs set .claude/plans/<milestone> --gate <id> CLOSED` (or `WAIVED`).
+   That one call writes the dated state on the `## Gates` bullet and fixes the `Needs` lines to
+   match. Print the lines before the
    seam, because they are the owner's only sign that the step checked the gates it was told about.
    A line such as "running the step's preflight" names no gate and does not count.
 
 3. **Seam.** Write what the step's `Seam` line names: each contract at its new version, and the
    held-path edits the items need before they start.
-4. **Spawn.** Set the step `IN PROGRESS`. Do the pre-spawn pass for each item, then spawn one
+4. **Spawn.** Set the step `IN PROGRESS` with
+   `node .claude/scripts/plan-state.mjs set .claude/plans/<milestone> --step <slug> "IN PROGRESS"`. Do the pre-spawn pass for each item, then spawn one
    phase-orchestrator per item, all in one message, each with the brief below. An `owner` item
    runs flat here instead.
 5. **Per report.** Relay each report per nested.md "The main conversation", and flip that member's
@@ -37,7 +41,9 @@ Run these in order, one step at a time:
 6. **Barrier.** When every item's `ROADMAP.md` line reads `DONE` or `DROPPED`, run the barrier
    below.
 7. **Held writes.** Write the held paths the step owes.
-8. **Flip.** Set the step `Status: DONE (<date>)`.
+8. **Flip.** Set the step `Status: DONE (<date>)` with
+   `node .claude/scripts/plan-state.mjs set .claude/plans/<milestone> --step <slug> DONE --log "<line>"`.
+   The date is written for you, and `--log` appends the `## Log` line.
 9. **Write ahead, then stop.** Keep the rolling horizon written. A step with no `Items` line is a
    scope line. Each scope line among the first two steps not `DONE` gets written in full, as
    section 4 of `.claude/skills/plan-project/references/milestone.md` says: its `Items`, `Seam`,
@@ -55,6 +61,11 @@ unless one of step 9's stop conditions holds. After the last step flips, set the
 header `DONE` and run `/pr-description` if installed.
 
 ## Writes and when
+
+Every `plan-state.mjs set` on a milestone writes the line, bumps `**Updated:**`, and runs the plan
+lint, printing the findings in the files it wrote. It exits 3 when one is an error, so no separate
+`plan-lint` call follows it. `set .claude/plans/<milestone> --log "<line>"` alone appends a `## Log`
+line.
 
 nested.md "Ownership" holds per member: the `ROADMAP.md` line and the sub-plan header set
 `IN PROGRESS` before that item's spawn, the `ROADMAP.md` `DONE` flip on its report, each with its
@@ -162,7 +173,7 @@ proved itself in its own worktree before its patch. Run them in this order:
    after a residue message, and no background task of this session is running.
 4. Write the held paths: the lockfile and other listed paths the step's `Requests` named, the
    changeset, and the ledger entries.
-5. Set the step `DONE (<date>)` with its `## Log` line and lint.
+5. Set the step `DONE (<date>)` with its `## Log` line, as step 8 shows. The write lints.
 6. Stop, as "Step boundary and `--auto`" says.
 
 A build-cache hit on declared inputs that a verify this session passed is the pass, for each

@@ -579,6 +579,25 @@ function settleToolResults(
   return endsTurn;
 }
 
+/** Emits the wait that ended when the assistant answered the inputs queued since the last activity. */
+function emitWakingWait(
+  lastActivity: number | null,
+  pending: WaitInput[],
+  emit: Emit,
+): void {
+  if (pending.length === 0 || lastActivity === null) return;
+  const waking = pending[pending.length - 1]!;
+  emit(lastActivity, waking.at, label(waking), pending, waking);
+}
+
+function isActivitySystemRecord(record: TimedRecord): boolean {
+  return (
+    record.type === 'system' &&
+    record.subtype !== undefined &&
+    ACTIVITY_SUBTYPES.has(record.subtype)
+  );
+}
+
 /**
  * Walks the party's records in file order and emits each wait it finds.
  */
@@ -596,14 +615,7 @@ function walkRecords(
     const at = Date.parse(record.timestamp);
     if (Number.isNaN(at) || isCompactionRecord(record)) continue;
     if (record.type === 'assistant') {
-      if (
-        pending.length > 0 &&
-        outstanding.size === 0 &&
-        lastActivity !== null
-      ) {
-        const waking = pending[pending.length - 1]!;
-        emit(lastActivity, waking.at, label(waking), pending, waking);
-      }
+      if (outstanding.size === 0) emitWakingWait(lastActivity, pending, emit);
       recordToolUses(record, at, outstanding, owed);
       lastActivity = at;
       pending = [];
@@ -624,11 +636,7 @@ function walkRecords(
         pending.push(input);
         owed.heard(input);
       }
-    } else if (
-      record.type === 'system' &&
-      record.subtype !== undefined &&
-      ACTIVITY_SUBTYPES.has(record.subtype)
-    ) {
+    } else if (isActivitySystemRecord(record)) {
       lastActivity = at;
     }
   }

@@ -33,6 +33,12 @@ that covers it is part of the change, not a follow-up.
   coverage, and deleting it loses nothing.
 - **A flaky test is quarantined and fixed at the root, never deleted to reach green.**
   Common causes: isolation (shared state), unsettled async, and a real clock (time).
+- **A read from an async subsystem waits on that subsystem's own readiness signal.** That
+  signal is an event, a message, or the state the subsystem produces, never a deadline that
+  started before it booted. A retrying assertion started at render spends its default deadline
+  on the boot, and a loaded runner can use it all up there. A longer timeout, a retry, or a
+  count of frames or ticks is a fixed wait and leaves the race in place. A layout read, for
+  example, waits on `document.fonts.ready` and the element the layout draws.
 - **Do not run that check when the bug would kill the process instead of failing an
   assertion.** A guard against a native panic, a stack overflow, or an out-of-memory has that
   shape. Removing it ends the run rather than reddening a test, so it proves nothing a reader

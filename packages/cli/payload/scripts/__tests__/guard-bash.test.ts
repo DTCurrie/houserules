@@ -359,6 +359,62 @@ describe('guardRefusalFor', () => {
   );
 });
 
+describe('guardRefusalFor, given an unquoted --flag=GLOB under zsh', () => {
+  function useShell(shell: string | undefined): void {
+    vi.stubEnv('SHELL', shell);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+  }
+
+  it('refuses the word and names its quoted form', () => {
+    useShell('/bin/zsh');
+
+    const refusal = guardRefusalFor('grep -rn x --include=*.ts .');
+
+    expect(refusal).toContain('--include=*.ts');
+    expect(refusal).toContain("--include='*.ts'");
+    expect(refusal).toContain('no matches found');
+  });
+
+  it('refuses the word inside a pipeline and under a wrapper', () => {
+    useShell('/usr/local/bin/zsh');
+
+    expect(
+      guardRefusalFor('echo hi | env X=1 grep -r x --exclude=*.map .'),
+    ).toContain("--exclude='*.map'");
+  });
+
+  it.each([
+    "grep -rn x --include='*.ts' .",
+    'grep -rn x --include="*.ts" .',
+    "grep -rn x '--include=*.ts' .",
+    'grep -rn x --include=\\*.ts .',
+    'ls src/*.ts',
+    'grep x src/*.ts',
+    'git log --format=%h',
+    "cat <<'EOF'\ngrep --include=*.ts\nEOF",
+    'cat <<EOF\ngrep --include=*.ts\nEOF',
+    'echo "grep --include=*.ts ."',
+  ])('allows "%s"', (cmd) => {
+    useShell('/bin/zsh');
+
+    expect(guardRefusalFor(cmd)).toBeNull();
+  });
+
+  it('allows the unquoted form under bash', () => {
+    useShell('/bin/bash');
+
+    expect(guardRefusalFor('grep -rn x --include=*.ts .')).toBeNull();
+  });
+
+  it('allows the unquoted form when SHELL is unset', () => {
+    useShell(undefined);
+
+    expect(guardRefusalFor('grep -rn x --include=*.ts .')).toBeNull();
+  });
+});
+
 describe('writeGateRefusalFor', () => {
   it.each([
     'node .claude/scripts/backlog-log.mjs add API area "title"',

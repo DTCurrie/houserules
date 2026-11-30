@@ -989,6 +989,7 @@ function findSmallAgent({
   let outputTokens = 0;
   const firstLine = parsed.requests.values().next().value?.firstLine ?? 1;
   for (const request of parsed.requests.values()) {
+    if (request.callIndexes.length === 0) continue;
     cost += request.priced.cost;
     inputTokens += request.priced.inputTokens;
     outputTokens += request.priced.outputTokens;

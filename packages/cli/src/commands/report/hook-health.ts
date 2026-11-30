@@ -26,6 +26,12 @@ interface HookHealthRow {
   max: number;
 }
 
+interface SlowStopRun {
+  date?: string;
+  session: string;
+  durationMs: number;
+}
+
 /** One Stop hook's timing over every `stop_hook_summary`, quiet runs included. */
 interface StopHookRow {
   /** The script the hook runs, mapped back from the record's `statusMessage` where one was set. */
@@ -51,6 +57,12 @@ interface StopHookRow {
    * record had no timestamp has no `date`.
    */
   timedOutRuns?: { date?: string; session: string }[];
+  /**
+   * Each run counted in {@link slowRuns}, with its ISO timestamp, the session's `file` key, and
+   * its duration. Absent in a document exported before it was recorded, and on the per-Stop
+   * total row. A run whose record had no timestamp has no `date`.
+   */
+  slowRunList?: SlowStopRun[];
 }
 
 /** One group of dispatcher runs: how many, the median wall time, and the total wall time. */
@@ -225,6 +237,7 @@ function stopRow(
   hook: string,
   durations: number[],
   timedOutRuns: { date?: string; session: string }[],
+  slowRunList: SlowStopRun[],
 ): StopHookRow {
   const sorted = [...durations].sort((a, b) => a - b);
   return {
@@ -236,6 +249,7 @@ function stopRow(
     timeouts: sorted.filter((ms) => ms >= STOP_HOOK_TIMEOUT_MS).length,
     slowRuns: sorted.filter((ms) => ms > SLOW_STOP_MS).length,
     ...(timedOutRuns.length ? { timedOutRuns } : {}),
+    ...(slowRunList.length ? { slowRunList } : {}),
   };
 }
 
@@ -265,6 +279,7 @@ function computeStopHooks(
   const dispatched = dispatchedName(runLog);
   const byHook = new Map<string, number[]>();
   const timedOut = new Map<string, { date?: string; session: string }[]>();
+  const slow = new Map<string, SlowStopRun[]>();
   const totals: number[] = [];
   for (const session of corpus.sessions.values())
     for (const summary of session.stopHookSummaries) {
@@ -277,6 +292,19 @@ function computeStopHooks(
         list.push(ms);
         byHook.set(name, list);
         total += ms;
+        const date =
+          summary.ts === undefined
+            ? {}
+            : { date: new Date(summary.ts).toISOString() };
+        if (ms > SLOW_STOP_MS) {
+          const slowRunsForHook = slow.get(name) ?? [];
+          slowRunsForHook.push({
+            ...date,
+            session: summary.file,
+            durationMs: ms,
+          });
+          slow.set(name, slowRunsForHook);
+        }
         if (ms >= STOP_HOOK_TIMEOUT_MS) {
           const runs = timedOut.get(name) ?? [];
           runs.push({
@@ -293,10 +321,10 @@ function computeStopHooks(
   if (!totals.length) return [];
   const rows = [...byHook.entries()]
     .map(([hook, durations]) =>
-      stopRow(hook, durations, timedOut.get(hook) ?? []),
+      stopRow(hook, durations, timedOut.get(hook) ?? [], slow.get(hook) ?? []),
     )
     .sort((a, b) => b.runs - a.runs || a.hook.localeCompare(b.hook));
-  return [...rows, stopRow(STOP_TOTAL_LABEL, totals, [])];
+  return [...rows, stopRow(STOP_TOTAL_LABEL, totals, [], [])];
 }
 
 function percentile(sorted: number[], p: number): number {

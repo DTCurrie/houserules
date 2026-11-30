@@ -377,4 +377,19 @@ describe('diff-size', () => {
       expect(result.stdout).toBe(line(3, 1));
     });
   });
+
+  it('reads --paths roots the same whether space-separated, comma-separated, or mixed', () => {
+    const dir = repo({ 'a/x.txt': 'x\n', 'b/y.txt': 'y\n', 'c/z.txt': 'z\n' });
+    write(join(dir, 'a/x.txt'), 'x2\n');
+    write(join(dir, 'b/y.txt'), 'y2\n');
+    write(join(dir, 'c/z.txt'), 'z2\n');
+    const run = (...paths: string[]) =>
+      diffSize(['--base', 'HEAD', '--paths', ...paths, '--lines', '9'], dir);
+
+    const comma = run('a,b');
+
+    expect(comma.stdout).toBe(line(4, 2, '9 lines, 50 files'));
+    expect(run('a', 'b')).toEqual(comma);
+    expect(run('a,b', 'c').stdout).toBe(line(6, 3, '9 lines, 50 files'));
+  });
 });

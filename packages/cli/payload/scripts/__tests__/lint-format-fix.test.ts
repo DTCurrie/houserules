@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   appendFileSync,
   chmodSync,
@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 
@@ -798,8 +799,21 @@ describe('runFixSteps against the fix budget', () => {
     return false;
   }
 
+  const PUBLISH_POLL_INTERVAL_MS = 10;
+
+  /** The grandchild's pid, read once the forking runner has renamed its finished pid file into place. */
+  async function publishedGrandchildPid(dir: string): Promise<number> {
+    const file = join(dir, 'grandchild.pid');
+    while (!existsSync(file)) await delay(PUBLISH_POLL_INTERVAL_MS);
+    return Number(readFileSync(file, 'utf-8').trim());
+  }
+
   beforeEach(() => {
     root = useInstalledRepo('pnpm-monorepo');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('reports the step that outlasts the budget and skips the rest', async () => {
@@ -876,30 +890,33 @@ describe('runFixSteps against the fix budget', () => {
     expect(run.errors.map((e) => e.step)).toEqual(['lint:fix', 'format:fix']);
   });
 
-  it('kills the whole process group of a step that leaves a grandchild holding stdout, within the budget plus 2 seconds', async () => {
+  it('kills the whole process group of a step that leaves a grandchild holding stdout, returning within 2 seconds of the budget running out', async () => {
     const path = join(root, 'forking-runner.sh');
     writeFileSync(
       path,
-      `#!/bin/sh\nsleep 30 &\necho $! > grandchild.pid\necho started\nsleep 30\n`,
+      `#!/bin/sh\nsleep 30 &\necho $! > grandchild.pid.tmp\nmv grandchild.pid.tmp grandchild.pid\necho started\nsleep 30\n`,
     );
     chmodSync(path, 0o755);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 
-    const startedAt = Date.now();
-    const run = await runFixSteps(
+    const pending = runFixSteps(
       steps,
       root,
       { ...settings, runner: path },
       1000,
     );
-    const elapsed = Date.now() - startedAt;
+    const grandchild = await publishedGrandchildPid(root);
+    const budgetRanOutAt = Date.now();
+    await vi.advanceTimersByTimeAsync(1000);
+    const run = await pending;
+    const elapsed = Date.now() - budgetRanOutAt;
+    vi.useRealTimers();
 
     expect(run.overrun).toEqual({ pkg: '@fix/cityville', step: 'lint:fix' });
-    expect(elapsed, 'returned within the budget plus 2 seconds').toBeLessThan(
-      3000,
-    );
-    const grandchild = Number(
-      readFileSync(join(root, 'grandchild.pid'), 'utf-8').trim(),
-    );
+    expect(
+      elapsed,
+      'returned within 2 seconds of the budget running out',
+    ).toBeLessThan(2000);
     expect(grandchild).toBeGreaterThan(0);
     expect(
       await pidGone(grandchild),

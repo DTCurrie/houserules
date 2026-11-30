@@ -809,12 +809,16 @@ describe('small-agent', () => {
       step(call('Grep', { pattern: `p${i}` })),
     );
 
-  it('matches a subagent transcript with four calls and prices all its requests', () => {
+  it('matches a subagent transcript with four calls and prices only the requests with a tool call', () => {
     const text = transcript('go', [...calls(4), textOnly()]);
     const found = episodes(text, 'small-agent', subagentPath);
     assert.equal(found.count, 1);
     assert.equal(found.calls, 4);
-    assert.equal(found.costUsd, 15);
+    assert.equal(
+      found.costUsd,
+      12,
+      'five requests cost 3 each and the text-only fifth is left out',
+    );
     assert.equal(found.wallSeconds, 9);
     assert.deepEqual(found.pointers, [`${subagentPath}:2`]);
   });

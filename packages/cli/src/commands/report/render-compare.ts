@@ -1,4 +1,5 @@
 import { computeListPrice } from './model-prices.js';
+import { kitVersionLabel } from './kit-versions.js';
 import { entrypointMedians } from './resident-context.js';
 import {
   GUARD_SCRIPT,
@@ -331,10 +332,7 @@ function kitVersionRows(documents: ReportDocument[]): Row[] {
     (doc) => {
       const counts = new Map<string, number>();
       for (const entry of doc.kitVersions?.rows ?? []) {
-        const label =
-          entry.source === 'recorded'
-            ? `${entry.version} (recorded)`
-            : entry.version;
+        const label = kitVersionLabel(entry);
         counts.set(label, (counts.get(label) ?? 0) + 1);
       }
       return counts;

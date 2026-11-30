@@ -7,6 +7,9 @@
  *   plan-state.mjs set <workspace> <phase> <status> [--log <line>]
  *   plan-state.mjs set <workspace> <phase> --slice <id> <status> [--log <line>]
  *   plan-state.mjs set <workspace> --log <line>
+ *   plan-state.mjs set <milestone-dir> --step <slug> <status> [--log <line>]
+ *   plan-state.mjs set <milestone-dir> --gate <id> <OPEN|CLOSED|WAIVED> [--log <line>]
+ *   plan-state.mjs set <milestone-dir> --log <line>
  *
  * `<workspace>` is a directory holding `ROADMAP.md`, absolute or relative to the current
  * directory. For each ROADMAP phase line it prints the ROADMAP status, the sub-plan's
@@ -21,6 +24,14 @@
  * or malformed arguments, exits 2. An unknown phase or slice, a missing Slices table or Log
  * section, or a milestone directory exits 1. Every refusal writes nothing, and a failed
  * sub-plan write restores the ROADMAP.
+ *
+ * On a milestone directory, `--step` rewrites one `### Step:` status, `--gate` rewrites one
+ * `## Gates` bullet's state and reconciles the `Needs` lines to the gate's `blocks` step, and
+ * `--log` appends a dated line to `MILESTONE.md` `## Log`. Each also sets `**Updated:**`.
+ *
+ * Every successful `set` then runs the sibling `plan-lint` script and prints only the finding
+ * lines that name a file the call wrote. The write has landed by then. Exit 3 means the lint
+ * reported an ERROR in one of those files. A repo without `plan-lint` skips the lint.
  */
 import {
   existsSync,
@@ -30,9 +41,11 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { repoRootSafe } from '@houserules/payload/config';
 import {
   parseRoadmapPhases,
   parseSliceTable,
@@ -48,9 +61,15 @@ const USAGE = [
   '       plan-state.mjs set <workspace> <phase> <status> [--log <line>]',
   '       plan-state.mjs set <workspace> <phase> --slice <id> <status> [--log <line>]',
   '       plan-state.mjs set <workspace> --log <line>',
+  '       plan-state.mjs set <milestone-dir> --step <slug> <status> [--log <line>]',
+  '       plan-state.mjs set <milestone-dir> --gate <id> <OPEN|CLOSED|WAIVED> [--log <line>]',
+  '       plan-state.mjs set <milestone-dir> --log <line>',
+  'exit 3: the write landed and plan-lint reported an ERROR in a file it wrote',
 ].join('\n');
 const EXIT_FAILURE = 1;
 const EXIT_USAGE = 2;
+const EXIT_LINT_ERROR = 3;
+const GATE_STATES = ['OPEN', 'CLOSED', 'WAIVED'] as const;
 
 interface SliceState {
   id: string;
@@ -173,13 +192,22 @@ const CHECKBOX_OF: Record<PhaseStatus, string> = {
 
 const DATED_STATUSES: readonly string[] = ['DONE', 'DROPPED'];
 
-interface SetRequest {
+interface SetTarget {
   workspace: string;
-  phase: string | null;
-  status: string | null;
-  sliceId: string | null;
   log: string | null;
 }
+
+type SetRequest =
+  | (SetTarget & { kind: 'phase'; phase: string; status: string })
+  | (SetTarget & {
+      kind: 'slice';
+      phase: string;
+      sliceId: string;
+      status: string;
+    })
+  | (SetTarget & { kind: 'step'; stepSlug: string; status: string })
+  | (SetTarget & { kind: 'gate'; gateId: string; status: string })
+  | (SetTarget & { kind: 'log' });
 
 /** Local date as `YYYY-MM-DD`. */
 function localDate(): string {
@@ -189,45 +217,100 @@ function localDate(): string {
   return `${now.getFullYear()}-${month}-${day}`;
 }
 
-/** Reads the arguments after `set`, or `null` when they fit none of the three forms. */
-function parseSetArgs(args: string[]): SetRequest | null {
-  const positional: string[] = [];
-  let sliceId: string | null = null;
-  let log: string | null = null;
+interface SetFlags {
+  positional: string[];
+  sliceId: string | null;
+  log: string | null;
+  stepSlug: string | null;
+  gateId: string | null;
+}
+
+/** Splits the arguments after `set` into flags and positionals, or `null` when a flag has no value. */
+function readSetFlags(args: string[]): SetFlags | null {
+  const flags: SetFlags = {
+    positional: [],
+    sliceId: null,
+    log: null,
+    stepSlug: null,
+    gateId: null,
+  };
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] as string;
-    if (arg === '--slice' || arg === '--log') {
+    if (
+      arg === '--slice' ||
+      arg === '--log' ||
+      arg === '--step' ||
+      arg === '--gate'
+    ) {
       const value = args[index + 1];
       if (value === undefined) return null;
-      if (arg === '--slice') sliceId = value;
-      else log = value;
+      if (arg === '--slice') flags.sliceId = value;
+      else if (arg === '--step') flags.stepSlug = value;
+      else if (arg === '--gate') flags.gateId = value;
+      else flags.log = value;
       index += 1;
     } else {
-      positional.push(arg);
+      flags.positional.push(arg);
     }
   }
-  const [workspace, phase, status, ...extra] = positional;
-  if (workspace === undefined || extra.length > 0) return null;
+  return flags;
+}
+
+/** Reads `<milestone-dir> <status>` for a `--step` or `--gate` call, or `null` when the flags conflict. */
+function parseMilestoneSet(flags: SetFlags): SetRequest | null {
+  const { stepSlug, gateId, sliceId, log } = flags;
+  if ((stepSlug !== null && gateId !== null) || sliceId !== null) return null;
+  const [workspace, status, ...extra] = flags.positional;
+  if (workspace === undefined || status === undefined || extra.length > 0) {
+    return null;
+  }
+  if (stepSlug !== null) {
+    return { kind: 'step', workspace, stepSlug, status, log };
+  }
+  if (gateId !== null) return { kind: 'gate', workspace, gateId, status, log };
+  return null;
+}
+
+/** Reads the arguments after `set`, or `null` when they fit none of the forms. */
+function parseSetArgs(args: string[]): SetRequest | null {
+  const flags = readSetFlags(args);
+  if (flags === null) return null;
+  const { log, sliceId } = flags;
   if (log !== null && (log.trim() === '' || log.includes('\n'))) return null;
+  if (flags.stepSlug !== null || flags.gateId !== null) {
+    return parseMilestoneSet(flags);
+  }
+  const [workspace, phase, status, ...extra] = flags.positional;
+  if (workspace === undefined || extra.length > 0) return null;
   if (phase === undefined) {
     return log === null || sliceId !== null
       ? null
-      : { workspace, phase: null, status: null, sliceId, log };
+      : { kind: 'log', workspace, log };
   }
   if (status === undefined) return null;
-  return { workspace, phase, status, sliceId, log };
+  if (sliceId !== null) {
+    return { kind: 'slice', workspace, phase, sliceId, status, log };
+  }
+  return { kind: 'phase', workspace, phase, status, log };
 }
+
+const VOCABULARY_OF: Record<
+  Exclude<SetRequest['kind'], 'log'>,
+  readonly string[]
+> = {
+  gate: GATE_STATES,
+  slice: SLICE_STATUSES,
+  step: PHASE_STATUSES,
+  phase: PHASE_STATUSES,
+};
 
 /** Refuses a status outside the vocabulary of what is being set. */
 function assertKnownStatus(request: SetRequest): void {
-  if (request.status === null) return;
-  const isSlice = request.sliceId !== null;
-  const vocabulary: readonly string[] = isSlice
-    ? SLICE_STATUSES
-    : PHASE_STATUSES;
+  if (request.kind === 'log') return;
+  const vocabulary = VOCABULARY_OF[request.kind];
   if (vocabulary.includes(request.status)) return;
   throw new UsageError(
-    `${isSlice ? 'slice' : 'phase'} status "${request.status}" is not one of: ${vocabulary.join(', ')}`,
+    `${request.kind} status "${request.status}" is not one of: ${vocabulary.join(', ')}`,
   );
 }
 
@@ -299,10 +382,15 @@ function bumpUpdated(markdown: string, date: string): string {
 }
 
 /** Appends `- <date>: <line>` after the last non-blank line of the `## Log` section. */
-function appendLog(roadmap: string, line: string, date: string): string {
-  const lines = roadmap.split('\n');
+function appendLog(
+  markdown: string,
+  line: string,
+  date: string,
+  file: string,
+): string {
+  const lines = markdown.split('\n');
   const heading = lines.findIndex((candidate) => /^## Log\s*$/.test(candidate));
-  if (heading === -1) throw new PlanStateError('ROADMAP has no ## Log section');
+  if (heading === -1) throw new PlanStateError(`${file} has no ## Log section`);
   let end = lines.findIndex(
     (candidate, index) => index > heading && candidate.startsWith('## '),
   );
@@ -398,22 +486,205 @@ function resolveRoadmapPath(workspace: string): {
   );
 }
 
-/** Applies one `set` request. Computes every new content first, so a refusal writes nothing. */
-function setState(request: SetRequest): void {
+const MILESTONE_STEP_HEADING = /^### Step:\s*(.+?)\s*·\s*Status:\s*\S.*$/;
+const GATE_BULLET = /^(\s*-\s+)([^·]+?)(\s*·\s*)([^·]+?)(\s*·.*)$/;
+const NEEDS_LINE = /^(-\s+Needs:\s*)(.*)$/;
+
+/** The line range `[start, end)` under the `## <name>` heading, or null when the section is missing. */
+function sectionBounds(
+  lines: string[],
+  name: string,
+): { start: number; end: number } | null {
+  const heading = lines.findIndex((line) => line.trimEnd() === `## ${name}`);
+  if (heading === -1) return null;
+  let end = lines.findIndex(
+    (line, index) => index > heading && /^## \S/.test(line),
+  );
+  if (end === -1) end = lines.length;
+  return { start: heading + 1, end };
+}
+
+function requireSection(
+  lines: string[],
+  name: string,
+): { start: number; end: number } {
+  const bounds = sectionBounds(lines, name);
+  if (bounds === null) {
+    throw new PlanStateError(`MILESTONE.md has no ## ${name} section`);
+  }
+  return bounds;
+}
+
+/** Rewrites the status of the `### Step: <slug>` heading, keeping the rest of the line. */
+function setStepStatus(lines: string[], slug: string, status: string): void {
+  const { start, end } = requireSection(lines, 'Steps');
+  for (let index = start; index < end; index += 1) {
+    const line = lines[index] as string;
+    const heading = MILESTONE_STEP_HEADING.exec(line);
+    if (heading === null || heading[1] !== slug) continue;
+    lines[index] = line.replace(
+      /^(.*Status:\s*).+?(\s*)$/,
+      (_whole, head: string, trailing: string) => `${head}${status}${trailing}`,
+    );
+    return;
+  }
+  throw new PlanStateError(`no step "${slug}" in MILESTONE.md`);
+}
+
+/** Gate ids on a `Needs` value, empty for `none`. */
+function needsIds(value: string): string[] {
+  return value
+    .split(',')
+    .map((id) =>
+      id
+        .trim()
+        .replace(/^`([^`]*)`$/, '$1')
+        .trim(),
+    )
+    .filter((id) => id !== '' && id !== 'none');
+}
+
+/** Rewrites the state cell of gate `id` and returns the slug of the step it blocks. */
+function setGateState(lines: string[], id: string, state: string): string {
+  const { start, end } = requireSection(lines, 'Gates');
+  for (let index = start; index < end; index += 1) {
+    const line = lines[index] as string;
+    const match = GATE_BULLET.exec(line);
+    if (match === null || match[2] !== id) continue;
+    const blocks = /blocks\s+`([^`]+)`/.exec(line)?.[1] ?? '';
+    lines[index] = `${match[1]}${match[2]}${match[3]}${state}${match[5]}`;
+    return blocks;
+  }
+  throw new PlanStateError(`no gate "${id}" in MILESTONE.md`);
+}
+
+/** Adds gate `id` to the Needs line of step `blocks` and drops it from every other step's Needs line. */
+function reconcileNeeds(lines: string[], id: string, blocks: string): void {
+  const { start, end } = requireSection(lines, 'Steps');
+  let slug: string | null = null;
+  for (let index = start; index < end; index += 1) {
+    const line = lines[index] as string;
+    const heading = MILESTONE_STEP_HEADING.exec(line);
+    if (heading !== null) slug = heading[1] as string;
+    else if (/^###\s/.test(line)) slug = null;
+    const needs = NEEDS_LINE.exec(line);
+    if (needs === null || slug === null) continue;
+    const ids = needsIds(needs[2] as string);
+    const wanted =
+      slug === blocks
+        ? ids.includes(id)
+          ? ids
+          : [...ids, id]
+        : ids.filter((candidate) => candidate !== id);
+    if (wanted.length === ids.length) continue;
+    lines[index] =
+      `${needs[1]}${wanted.length === 0 ? 'none' : wanted.join(', ')}`;
+  }
+}
+
+/** Applies a milestone `set` and returns the path it wrote. A refusal writes nothing. */
+function setMilestone(
+  request: Extract<SetRequest, { kind: 'step' | 'gate' | 'log' }>,
+): string[] {
+  const path = join(resolve(request.workspace), 'MILESTONE.md');
+  const date = localDate();
+  const lines = readFileSync(path, 'utf8').split('\n');
+  if (request.kind === 'step') {
+    setStepStatus(lines, request.stepSlug, statusText(request.status, date));
+  }
+  if (request.kind === 'gate') {
+    const state =
+      request.status === 'OPEN' ? 'OPEN' : `${request.status} (${date})`;
+    const blocks = setGateState(lines, request.gateId, state);
+    reconcileNeeds(lines, request.gateId, blocks);
+  }
+  let markdown = lines.join('\n');
+  if (request.log !== null) {
+    markdown = appendLog(markdown, request.log, date, 'MILESTONE.md');
+  }
+  writeFileSync(path, bumpUpdated(markdown, date));
+  return [path];
+}
+
+/** True for a directory holding `MILESTONE.md` and no `ROADMAP.md`. */
+function isMilestoneDir(workspace: string): boolean {
+  const dir = resolve(workspace);
+  return (
+    existsSync(join(dir, 'MILESTONE.md')) &&
+    !existsSync(join(dir, 'ROADMAP.md'))
+  );
+}
+
+const FINDING_LINE = /^(.+?)(?::\d+)?\s{2}(ERROR|WARN)\s{2}\[/;
+
+/** The file and severity of one plan-lint finding line, or null for any other line. */
+function parseFinding(
+  line: string,
+): { file: string; severity: 'ERROR' | 'WARN' } | null {
+  const match = FINDING_LINE.exec(line);
+  if (match === null) return null;
+  return {
+    file: match[1] as string,
+    severity: match[2] as 'ERROR' | 'WARN',
+  };
+}
+
+/** Runs the sibling `plan-lint` from `root` and returns its stdout, or null when the script is absent. */
+function runPlanLint(root: string): string | null {
+  const self = fileURLToPath(import.meta.url);
+  const lintPath = join(dirname(self), `plan-lint${extname(self)}`);
+  if (!existsSync(lintPath)) return null;
+  const result = spawnSync(process.execPath, [lintPath], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  return result.stdout ?? '';
+}
+
+/**
+ * Prints the plan-lint finding lines naming a file in `touched`. Returns 3 when one of them is
+ * an ERROR, else 0. A missing lint script skips.
+ */
+function lintTouched(touched: string[]): number {
+  const root = repoRootSafe() ?? process.cwd();
+  const output = runPlanLint(root);
+  if (output === null) return 0;
+  const realRoot = realpathSync(root);
+  const names = new Set(
+    touched.map((file) =>
+      relative(realRoot, realpathSync(file)).split('\\').join('/'),
+    ),
+  );
+  const hits = output
+    .split('\n')
+    .map((line) => ({ line, finding: parseFinding(line) }))
+    .filter(({ finding }) => finding !== null && names.has(finding.file));
+  if (hits.length > 0) {
+    process.stdout.write(`${hits.map(({ line }) => line).join('\n')}\n`);
+  }
+  return hits.some(({ finding }) => finding?.severity === 'ERROR')
+    ? EXIT_LINT_ERROR
+    : 0;
+}
+
+/** Writes the ROADMAP and sub-plan a phase, slice, or log request names. Computes every new content first, so a refusal writes nothing. */
+function setState(
+  request: Extract<SetRequest, { kind: 'phase' | 'slice' | 'log' }>,
+): string[] {
   const { dir, roadmapPath } = resolveRoadmapPath(request.workspace);
   const date = localDate();
   const before = readFileSync(roadmapPath, 'utf8');
   let roadmap = before;
   let isRoadmapChanged = false;
   let subplan: { path: string; after: string } | null = null;
-  if (request.phase !== null && request.status !== null) {
+  if (request.kind !== 'log') {
     const phase = findPhase(parseRoadmapPhases(before), request.phase);
     const subplanPath = resolve(dir, phase.subplan);
     if (!existsSync(subplanPath)) {
       throw new PlanStateError(`sub-plan not found: ${subplanPath}`);
     }
     const current = readFileSync(subplanPath, 'utf8');
-    if (request.sliceId === null) {
+    if (request.kind === 'phase') {
       const status = request.status as PhaseStatus;
       roadmap = rewritePhaseLine(roadmap, phase.number, status, date);
       isRoadmapChanged = true;
@@ -429,7 +700,7 @@ function setState(request: SetRequest): void {
     }
   }
   if (request.log !== null) {
-    roadmap = appendLog(roadmap, request.log, date);
+    roadmap = appendLog(roadmap, request.log, date, 'ROADMAP');
     isRoadmapChanged = true;
   }
   writeBoth(
@@ -438,6 +709,25 @@ function setState(request: SetRequest): void {
       : null,
     subplan,
   );
+  return [
+    ...(isRoadmapChanged ? [roadmapPath] : []),
+    ...(subplan === null ? [] : [subplan.path]),
+  ];
+}
+
+/** Routes a request to the MILESTONE.md writer or the ROADMAP writer and returns the files written. */
+function applySet(request: SetRequest): string[] {
+  const isMilestone = isMilestoneDir(request.workspace);
+  if (request.kind === 'step' || request.kind === 'gate') {
+    if (!isMilestone) {
+      throw new PlanStateError(
+        `not a milestone directory, no MILESTONE.md: ${request.workspace}`,
+      );
+    }
+    return setMilestone(request);
+  }
+  if (isMilestone && request.kind === 'log') return setMilestone(request);
+  return setState(request);
 }
 
 function runSet(args: string[]): number {
@@ -448,8 +738,7 @@ function runSet(args: string[]): number {
   }
   try {
     assertKnownStatus(request);
-    setState(request);
-    return 0;
+    return lintTouched(applySet(request));
   } catch (error) {
     if (error instanceof UsageError) {
       process.stderr.write(`plan-state: ${error.message}\n`);

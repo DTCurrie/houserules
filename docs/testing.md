@@ -28,6 +28,15 @@ writing, moving, or staging tests. The shared test package's own inventory lives
 - Stage with `useInstalledRepo()`, which copies a cached post-`init` snapshot, rather than
   running `init` in a test that is not about `init`. Otherwise one `init` regression fails
   twenty unrelated suites and names the wrong thing. `useRepo()` gives a bare repo.
+- **A read from an async subsystem waits on that subsystem's own readiness signal.** That is
+  the root fix the testing rule asks for when a flake comes from unsettled async. The signal is
+  an event, a message, or a state the subsystem produces. A deadline that started before the
+  subsystem booted is not a signal. A loaded runner can spend the whole deadline on the boot, and
+  a longer timeout or a retry leaves the race in place. The example is the process-group test in
+  `packages/cli/payload/scripts/__tests__/lint-format-fix.test.ts`. Its 1000ms budget timer
+  started at spawn, so under a parallel suite the group was killed before the forked runner wrote
+  `grandchild.pid`. The test now fakes only `setTimeout` and `clearTimeout`, waits for the runner
+  to rename its finished pid file into place, and only then runs the budget out.
 - Test files carry **no comments and no file header**. The `describe` name, the `it` name, and
   a named helper are the three places meaning goes.
 - Keeping tests out of published tarballs is build wiring, not layout: see

@@ -2,6 +2,11 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createBashCallCollector, type SessionBashCall } from './bash-wall.js';
+import {
+  createSubagentRecordCollector,
+  type SubagentMeta,
+  type SubagentRecord,
+} from './subagent-records.js';
 
 /** Stored head of a Bash command. Similarity and denial rendering compare heads only. */
 const COMMAND_PREVIEW_LENGTH = 200;
@@ -89,7 +94,20 @@ interface ToolResultMeta {
   bytes: number;
   denied: boolean;
   interrupted: boolean;
+  /** Whether the result came from a subagent transcript. */
+  isSubagent: boolean;
+  /** The zsh error signatures the result text holds, from {@link ZSH_SIGNATURES}. Never the text. */
+  zshSignatures: string[];
 }
+
+/** Case-sensitive substrings that mark a zsh error in a Bash result. */
+export const ZSH_SIGNATURES = [
+  'no matches found',
+  'no such file or directory',
+  'command not found',
+  'bad math expression',
+  'zsh: unquoted',
+] as const;
 
 /** A slash command the user typed. It injects the skill with no Skill tool call. */
 interface CommandFire {
@@ -212,6 +230,8 @@ export interface Corpus {
   claudeVersions: Set<string>;
   /** Every Bash call in every transcript, a subagent's under its parent session. */
   bashCalls: SessionBashCall[];
+  /** One record per subagent transcript, in read order. */
+  subagents: SubagentRecord[];
   /** Earliest and latest timestamped record across the corpus, epoch ms. */
   firstTs?: number;
   lastTs?: number;
@@ -313,7 +333,25 @@ export function emptyCorpus(slugs: string[]): Corpus {
     kitVersions: new Map(),
     claudeVersions: new Set(),
     bashCalls: [],
+    subagents: [],
   };
+}
+
+function readSubagentMeta(metaPath: string): SubagentMeta {
+  try {
+    const parsed = JSON.parse(readFileSync(metaPath, 'utf8')) as {
+      agentType?: unknown;
+      model?: unknown;
+    };
+    return {
+      ...(typeof parsed.agentType === 'string'
+        ? { agentType: parsed.agentType }
+        : {}),
+      ...(typeof parsed.model === 'string' ? { model: parsed.model } : {}),
+    };
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -370,6 +408,9 @@ export function readCorpus(
             subFile,
             readFileSync(join(subDir, subFile), 'utf8'),
             usage,
+            readSubagentMeta(
+              join(subDir, subFile.replace(/\.jsonl$/, '.meta.json')),
+            ),
           );
         } catch (error) {
           corpus.unreadableFiles.push({
@@ -432,6 +473,7 @@ export function ingestTranscript(
   file: string,
   text: string,
   into?: FileUsage,
+  meta: SubagentMeta = {},
 ): void {
   const usage = into ?? createFileUsage(file);
   if (!into) corpus.files.push(usage);
@@ -443,6 +485,11 @@ export function ingestTranscript(
   const origin = isSubagent ? 'subagent' : 'main';
   const seenResponses = new Set<string>();
   const bashCollector = createBashCallCollector({ isSubagent });
+  const subagentCollector = createSubagentRecordCollector(
+    fallbackSession,
+    file,
+    meta,
+  );
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     corpus.lines += 1;
@@ -461,8 +508,10 @@ export function ingestTranscript(
       sessionOf(corpus, record.sessionId ?? fallbackSession).mainRequests.push(
         counted,
       );
+    subagentCollector.add(counted, record.attachment?.type === 'nested_memory');
     extractEvents(record, fallbackSession, corpus, isSubagent, usage.file);
   }
+  if (isSubagent) corpus.subagents.push(subagentCollector.finish());
   for (const call of bashCollector.finish())
     corpus.bashCalls.push({ ...call, session: fallbackSession });
 }
@@ -665,6 +714,10 @@ function extractEvents(
           bytes: JSON.stringify(block.content ?? '').length,
           denied: parts.some((part) => part.startsWith(DENIAL_PREFIX)),
           interrupted: parts.some((part) => part.startsWith(INTERRUPT_PREFIX)),
+          isSubagent,
+          zshSignatures: ZSH_SIGNATURES.filter((signature) =>
+            parts.some((part) => part.includes(signature)),
+          ),
         });
       } else if (
         block?.type === 'text' &&

@@ -559,4 +559,78 @@ describe('guardRefusalFor with a quoted separator in a throwaway commit', () => 
     const cmd = `cd ${fixture} && git -c user.name= -c user.email= commit -m "then cd /elsewhere"`;
     expect(guardRefusalFor(cmd, throwaway(sharedProject))).toBeNull();
   });
+
+  describe('a chained init, add, and commit', () => {
+    const chain = (dir: string, commitDir = dir): string =>
+      `git -C ${dir} init -q && git -C ${dir} add -A && git -C ${commitDir} -c user.name= -c user.email= commit -m x`;
+
+    it('allows the chain on a fresh directory the chain itself creates', () => {
+      const dir = join(useBase(), 'fresh', 'nested');
+      expect(guardRefusalFor(chain(dir), throwaway(sharedProject))).toBeNull();
+    });
+
+    it('allows the chain on an existing directory that is not a repo yet', () => {
+      const dir = join(useBase(), 'plain');
+      mkdirSync(dir);
+      expect(guardRefusalFor(chain(dir), throwaway(sharedProject))).toBeNull();
+    });
+
+    it('allows the chain on an existing throwaway repo', () => {
+      const dir = initRepo(join(useBase(), 'existing'));
+      expect(guardRefusalFor(chain(dir), throwaway(sharedProject))).toBeNull();
+    });
+
+    it('refuses the chain on the project directory', () => {
+      expect(
+        guardRefusalFor(chain(sharedProject), throwaway(sharedProject)),
+      ).toMatch(/Blocked by houserules guard/);
+    });
+
+    it('refuses the chain on a fresh path inside the project', () => {
+      const dir = join(sharedProject, 'sub', 'fresh');
+      expect(guardRefusalFor(chain(dir), throwaway(sharedProject))).toMatch(
+        /Blocked by houserules guard/,
+      );
+    });
+
+    it('refuses the chain on a fresh path outside every temp root', () => {
+      expect(
+        guardRefusalFor(
+          chain('/var/empty/houserules-fresh'),
+          throwaway(sharedProject),
+        ),
+      ).toMatch(/Blocked by houserules guard/);
+    });
+
+    it('refuses a chain whose init targets a temp dir but whose commit targets the project', () => {
+      const dir = join(useBase(), 'fresh');
+      expect(
+        guardRefusalFor(chain(dir, sharedProject), throwaway(sharedProject)),
+      ).toMatch(/Blocked by houserules guard/);
+    });
+
+    it('refuses a chain that adds a remote between the init and the commit', () => {
+      const dir = join(useBase(), 'fresh');
+      const cmd = `git -C ${dir} init -q && git -C ${dir} remote add origin ${sharedProject} && git -C ${dir} -c user.name= -c user.email= commit -m x`;
+      expect(guardRefusalFor(cmd, throwaway(sharedProject))).toMatch(
+        /Blocked by houserules guard/,
+      );
+    });
+
+    it('refuses a chain whose init is not the first git call', () => {
+      const dir = join(useBase(), 'fresh');
+      const cmd = `git -C ${dir} add -A && git -C ${dir} init -q && git -C ${dir} -c user.name= -c user.email= commit -m x`;
+      expect(guardRefusalFor(cmd, throwaway(sharedProject))).toMatch(
+        /Blocked by houserules guard/,
+      );
+    });
+
+    it('refuses a chain joined by a semicolon', () => {
+      const dir = join(useBase(), 'fresh');
+      const cmd = `git -C ${dir} init -q; git -C ${dir} -c user.name= -c user.email= commit -m x`;
+      expect(guardRefusalFor(cmd, throwaway(sharedProject))).toMatch(
+        /Blocked by houserules guard/,
+      );
+    });
+  });
 });

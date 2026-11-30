@@ -221,14 +221,20 @@ every worker pays a cold acceptance boot.
   `research-spike` or `closeout-worker`, dispatch that agent with the brief. When that agent's file
   is absent from `.claude/agents/`, dispatch `task-worker` with the same brief, as `/plan-project`
   already has the implementer take an absent `research-spike`'s work.
-- **A spawn refused with `Agent type not found` right after an install.** The predicate is two
-  facts: the spawn fails with that error, and the agent's file exists under `.claude/agents/`
-  because an install ran this session. A new agent type can take a few minutes to become
+- **A spawn refused with `Agent type not found` right after an install.** This is the new-agent
+  case. The predicate is two facts: the spawn fails with that error, and the agent's file exists
+  under `.claude/agents/` because an install ran this session. A new agent type can take a few minutes to become
   spawnable, and one run saw it appear after about three. Wait 60 seconds and retry, up to five
   times. When the fifth retry fails, dispatch `general-purpose` with the same brief, told to read
   and follow the installed agent file at `.claude/agents/<type>.md`, the same shape as the
   missing-`task-worker` fallback above. If the file is absent, the install did not run, so this
   bullet does not apply.
+- **An agent definition edited this session.** The predicate is an agent file under
+  `.claude/agents/`, or its payload source, edited this session. A spawn of that `subagent_type`
+  in the same session still runs the old definition. One run saw it return the old report format.
+  Start a fresh session, or spawn `general-purpose` told to read and follow the edited agent file
+  as its role. This matters most when a phase acceptance asks for a rendered probe of the edited
+  agent.
 - **A refused report-file `Write`.** The harness refuses a subagent's `Write` of a report-named
   file, such as `REPORT.md`, at every depth and in every directory. When a worker reports that
   refusal, its standing rules in `agents/task-worker.md` have it hand back a draft under a name

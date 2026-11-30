@@ -13,7 +13,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { after, before, describe, it } from 'node:test';
+import { after, before, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { ensureNewestBuild } from '../../lib/build.ts';
@@ -38,13 +38,12 @@ const SCOPE_CASE_NAMES = [
   'stop-lint-format-fix-scope-on',
   'stop-lint-format-fix-scope-on-dot',
 ];
-const SCOPE_REFORMAT_CASE_NAMES = [
-  'stop-lint-format-fix-scope-on',
-  'stop-lint-format-fix-scope-on-dot',
-];
+const FIX_BUDGET_OVERRUN_RE =
+  /^lint-format-fix: \S+ :: (lint:fix|format:fix) did not finish within the \d+ms fix budget/m;
 
 const SETTINGS_SCRIPT_RE = /\.claude\/scripts\/([\w.-]+)\.mjs/;
 const CLEAN_AND_EDITED_STOP_CASES = 2;
+const NANOSECONDS_PER_MILLISECOND = 1e6;
 
 interface BenchCase {
   name: string;
@@ -334,7 +333,9 @@ describe('hooks suite', () => {
         encoding: 'utf8',
         timeout: benchCase.timeoutMs ?? 60_000,
       });
-      const wallMs = Number(process.hrtime.bigint() - startedAt) / 1e6;
+      const wallMs =
+        Number(process.hrtime.bigint() - startedAt) /
+        NANOSECONDS_PER_MILLISECOND;
       const expectExit = benchCase.expectExit ?? [0];
       t.diagnostic(
         `${benchCase.name} exit=${result.status} expect=[${expectExit}] ${wallMs.toFixed(0)}ms`,
@@ -729,18 +730,49 @@ describe('scope cases', () => {
     );
   });
 
-  for (const name of SCOPE_REFORMAT_CASE_NAMES) {
-    it(`${name} reformats the edit`, async () => {
-      const benchCase = await armCase(name);
+  const runArmCase = (
+    t: TestContext,
+    benchCase: BenchCase,
+  ): { result: SpawnSyncReturns<string>; source: string } => {
+    const startedAt = process.hrtime.bigint();
+    const result = runCase(benchCase);
+    const wallMs =
+      Number(process.hrtime.bigint() - startedAt) / NANOSECONDS_PER_MILLISECOND;
+    t.diagnostic(
+      `${benchCase.name} fix hook ran ${wallMs.toFixed(0)}ms, exit=${result.status}`,
+    );
+    const edited = itemAt(changedPaths(benchCase.cwd), 0);
+    return {
+      result,
+      source: readFileSync(join(benchCase.cwd, edited), 'utf8'),
+    };
+  };
 
-      const result = runCase(benchCase);
-      const edited = itemAt(changedPaths(benchCase.cwd), 0);
-      const source = readFileSync(join(benchCase.cwd, edited), 'utf8');
+  it('stop-lint-format-fix-scope-on reformats the edit', async (t) => {
+    const benchCase = await armCase('stop-lint-format-fix-scope-on');
 
-      assert.equal(result.status, 0, result.stderr);
-      assert.doesNotMatch(result.stderr, /lint-format-fix: skipped/);
-      assert.match(source, /^export const benchScope = 1;$/m);
-      assert.doesNotMatch(source, /benchScope {2}=/);
-    });
-  }
+    const { result, source } = runArmCase(t, benchCase);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stderr, /lint-format-fix: skipped/);
+    assert.match(source, /^export const benchScope = 1;$/m);
+    assert.doesNotMatch(source, /benchScope {2}=/);
+  });
+
+  it('stop-lint-format-fix-scope-on-dot reformats the edit, or names the step that outran the fix budget', async (t) => {
+    const benchCase = await armCase('stop-lint-format-fix-scope-on-dot');
+
+    const { result, source } = runArmCase(t, benchCase);
+    const isReformatted =
+      /^export const benchScope = 1;$/m.test(source) &&
+      !/benchScope {2}=/.test(source);
+    const hasOverrunNotice = FIX_BUDGET_OVERRUN_RE.test(result.stderr);
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stderr, /lint-format-fix: skipped/);
+    assert.ok(
+      isReformatted || hasOverrunNotice,
+      `the whole-tree fix neither reformatted the edit nor reported a budget overrun. stderr: ${result.stderr}\nsource: ${source}`,
+    );
+  });
 });

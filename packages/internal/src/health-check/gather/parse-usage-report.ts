@@ -254,9 +254,12 @@ interface Project {
 
 type MachineContext = Record<string, string | null>;
 
+const EXIT_FAILURE = 1;
+const EXIT_USAGE = 2;
+
 function fail(message: string): never {
   console.error(`parse-usage-report: ${message}`);
-  process.exit(1);
+  process.exit(EXIT_FAILURE);
 }
 
 const num = (s: unknown): number => Number(String(s).replace(/,/g, ''));
@@ -275,7 +278,7 @@ if (positional.length !== 2) {
   console.error(
     'usage: node parse-usage-report.ts <document> <out.json> [--schema <path>]',
   );
-  process.exit(2);
+  process.exit(EXIT_USAGE);
 }
 const docPath = positional[0]!;
 const outPath = positional[1]!;
@@ -301,7 +304,7 @@ function tableRows(
   return rows;
 }
 
-function parseSummary(): SummaryRow[] {
+function summaryTableLines(): string[] {
   const start = lines.findIndex((l) => /^## Summary\s*$/.test(l));
   if (start < 0) fail('no "## Summary" section');
   const tbl: string[] = [];
@@ -311,15 +314,20 @@ function parseSummary(): SummaryRow[] {
     else if (tbl.length) break;
   }
   if (tbl.length < 3) fail('Summary table has no rows');
-  const cells = (l: string): string[] =>
-    l
-      .trim()
-      .replace(/^\||\|$/g, '')
-      .split('|')
-      .map((c) => c.trim());
-  const heads = cells(tbl[0]!).map((h) => h.toLowerCase());
+  return tbl;
+}
+
+const tableCells = (line: string): string[] =>
+  line
+    .trim()
+    .replace(/^\||\|$/g, '')
+    .split('|')
+    .map((cell) => cell.trim());
+
+function summaryColumnIndexes(headerLine: string) {
+  const heads = tableCells(headerLine).map((head) => head.toLowerCase());
   const col = (prefix: string): number =>
-    heads.findIndex((h) => h.startsWith(prefix));
+    heads.findIndex((head) => head.startsWith(prefix));
   const idx = {
     project: col('project'),
     kitVersion: col('kit version'),
@@ -340,16 +348,22 @@ function parseSummary(): SummaryRow[] {
   for (const k of required) {
     if (idx[k] < 0) fail(`Summary table has no ${k} column`);
   }
-  return tbl.slice(2).map((l) => {
-    const c = cells(l);
+  return idx;
+}
+
+function parseSummary(): SummaryRow[] {
+  const tbl = summaryTableLines();
+  const idx = summaryColumnIndexes(tbl[0]!);
+  return tbl.slice(2).map((line) => {
+    const cells = tableCells(line);
     return {
-      project: c[idx.project],
-      kitVersion: c[idx.kitVersion],
-      installedAt: c[idx.installedAt],
-      reportCli: c[idx.reportCli],
-      sessions: num(c[idx.sessions]),
-      turns: num(c[idx.turns]),
-      modules: idx.modules < 0 ? null : num(c[idx.modules]),
+      project: cells[idx.project],
+      kitVersion: cells[idx.kitVersion],
+      installedAt: cells[idx.installedAt],
+      reportCli: cells[idx.reportCli],
+      sessions: num(cells[idx.sessions]),
+      turns: num(cells[idx.turns]),
+      modules: idx.modules < 0 ? null : num(cells[idx.modules]),
     };
   });
 }
@@ -918,7 +932,8 @@ function parseGuardReasons(): Map<string, GuardReason[]> {
   if (sec === null) return byProject;
   for (const [name, block] of projectBlocks(sec)) {
     const rows: GuardReason[] = [];
-    for (const line of fenced(block.body)) {
+    const tableLines = fenced(block.body);
+    for (const [index, line] of tableLines.entries()) {
       if (line.trim() === 'none') continue;
       if (
         /^\s+guard\s+reason\s+blocks\s*$/.test(line) ||
@@ -926,6 +941,17 @@ function parseGuardReasons(): Map<string, GuardReason[]> {
       )
         continue;
       const match = /^\s+(\S+)\s+(.*?)\s+(\d+)\s*$/.exec(line);
+      const isLastRow = tableLines
+        .slice(index + 1)
+        .every((rest) => rest.trim() === '');
+      // The collector copies the table up to its first blank line, so a reason holding a blank
+      // line loses the rest of its row, count included. Only the last row can be cut that way.
+      if (!match && isLastRow) {
+        console.error(
+          `parse-usage-report: ${name}: skipped a cut-off last guard reason row: ${line.trim().slice(0, 80)}`,
+        );
+        continue;
+      }
       if (!match)
         fail(`${name}: unparsed guard reason row: ${line.trim().slice(0, 80)}`);
       rows.push({

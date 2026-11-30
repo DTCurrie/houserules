@@ -42,11 +42,13 @@ const root = process.cwd();
 const state = join(root, 'packages', packageName, '.wireit');
 const running = join(root, 'running');
 mkdirSync(running, { recursive: true });
-const others = readdirSync(running).filter((name) => name !== packageName);
 writeFileSync(join(running, packageName), '');
+const othersRunning = () => readdirSync(running).filter((name) => name !== packageName);
+const others = othersRunning();
 const start = Date.now();
 const hadState = existsSync(state);
 setTimeout(() => {
+  others.push(...othersRunning());
   mkdirSync(state, { recursive: true });
   rmSync(join(running, packageName), { force: true });
   appendFileSync(join(root, 'log.jsonl'), JSON.stringify({ packageName, command, start, end: Date.now(), hadState }) + '\\n');
