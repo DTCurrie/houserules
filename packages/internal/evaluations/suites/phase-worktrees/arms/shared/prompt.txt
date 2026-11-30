@@ -1,0 +1,1 @@
+/orchestrate wt-shared all --auto

@@ -1,0 +1,20 @@
+{
+  "modules": "plans,orchestrate",
+  "plugins": [],
+  "model": "opus",
+  "validityAgent": "phase-orchestrator",
+  "network": true,
+  "collect": [
+    "src",
+    "test",
+    "packages",
+    "package.json",
+    "package-lock.json",
+    ".claude/plans/wt-shared",
+    ".claude/plans/wt-isolated"
+  ],
+  "arms": {
+    "shared": { "prompt": "arms/shared/prompt.txt", "repo": "arms/shared/repo" },
+    "worktree": { "prompt": "arms/worktree/prompt.txt", "repo": "arms/worktree/repo" }
+  }
+}
