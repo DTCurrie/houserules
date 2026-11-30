@@ -6,7 +6,7 @@
  * Usage:
  *   phase-worktree.mjs create <plan> <phase>
  *   phase-worktree.mjs patch <root>
- *   phase-worktree.mjs check <patch> [--domain <root,root>]
+ *   phase-worktree.mjs check <patch> [--domain <root,root | root root>]
  *   phase-worktree.mjs apply <patch>...
  *   phase-worktree.mjs remove <root> [--discard]
  *
@@ -15,14 +15,16 @@
  * files that are not ignored, stages all of it in the worktree's own index, and records that
  * index's tree id in `houserules-base` inside the worktree's git directory. It prints exactly
  * three lines: `root: <absolute path>`, `base: <tree id>`, and `install: <command>`, where the
- * command is the lockfile's offline install, or `none`. It never runs the install.
+ * command is the lockfile's offline install, or `none`. It never runs the install. When a Bash
+ * sandbox denies the git write, it exits 2 with a line naming `sandbox.filesystem.allowWrite`.
  *
  * `patch` writes one binary patch of the worktree against its recorded base to
  * `houserules.patch` in the worktree's git directory, then prints `patch: <path>`,
  * `paths: <n>`, and one touched path per line. No change since seeding writes an empty patch.
  *
  * `check` exits 0 when the patch applies to the main working tree as it stands and every path
- * sits under a `--domain` root, which is relative to the repository root. Otherwise it prints one
+ * sits under a `--domain` root, which is relative to the repository root. Roots are comma-separated or
+ * space-separated, and run up to the next `--` flag, so put `<patch>` before `--domain`. Otherwise it prints one
  * line per failing path, `outside-domain <path>` or `does-not-apply <path>`, and exits 1.
  *
  * `apply` checks every patch, in the order given, against a scratch copy of the paths they
@@ -61,11 +63,13 @@ const WORKTREES_DIR = join('.claude', 'worktrees');
 const BASE_FILE = 'houserules-base';
 const PATCH_FILE = 'houserules.patch';
 const APPLIED_FILE = 'houserules-applied';
+/** The text git prints when a Bash sandbox denies a write under `.git/`. */
+const SANDBOX_DENIAL_MESSAGE = 'Operation not permitted';
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const USAGE = [
   'usage: phase-worktree.mjs create <plan> <phase>',
   '       phase-worktree.mjs patch <root>',
-  '       phase-worktree.mjs check <patch> [--domain <root,root>]',
+  '       phase-worktree.mjs check <patch> [--domain <root,root | root root>]',
   '       phase-worktree.mjs apply <patch>...',
   '       phase-worktree.mjs remove <root> [--discard]',
 ].join('\n');
@@ -202,6 +206,27 @@ function isInsideWorktrees(path: string): boolean {
   return path === WORKTREES_DIR || path.startsWith(`${WORKTREES_DIR}/`);
 }
 
+/** Runs `git worktree add`, and on a sandbox denial names the setting that allows the write. */
+function addWorktree(main: string, root: string): void {
+  try {
+    gitBytes(['worktree', 'add', '--quiet', '--detach', root, 'HEAD'], main);
+  } catch (error) {
+    if (
+      !(error instanceof Stop) ||
+      !error.message.includes(SANDBOX_DENIAL_MESSAGE)
+    )
+      throw error;
+    const allowed = [
+      join(main, '.git', 'worktrees'),
+      join(main, WORKTREES_DIR),
+    ];
+    throw new Stop(
+      error.status,
+      `${error.message}\nphase-worktree: a Bash sandbox denied the write. Add ${JSON.stringify(allowed)} to sandbox.filesystem.allowWrite in .claude/settings.local.json, then restart the session.`,
+    );
+  }
+}
+
 function create(args: string[], cwd: string): string {
   const [plan, phase, ...rest] = args;
   if (plan === undefined || phase === undefined || rest.length > 0) {
@@ -223,7 +248,7 @@ function create(args: string[], cwd: string): string {
     );
   }
   mkdirSync(dirname(root), { recursive: true });
-  gitBytes(['worktree', 'add', '--quiet', '--detach', root, 'HEAD'], main);
+  addWorktree(main, root);
   seedWorktree(main, root);
   gitBytes(['add', '--all'], root);
   const base = gitText(['write-tree'], root);
@@ -357,13 +382,20 @@ function parseDomain(args: string[]): {
       rest.push(arg);
       continue;
     }
-    const value =
+    const first =
       arg === '--domain' ? args[++index] : arg.slice('--domain='.length);
-    if (value === undefined || value === '' || value.startsWith('--')) {
+    if (first === undefined || first === '' || first.startsWith('--')) {
       throw new Stop(EXIT_USAGE, `--domain needs a value\n${USAGE}`);
     }
-    domain = value
-      .split(',')
+    const values: string[] = [first];
+    while (arg === '--domain') {
+      const next = args[index + 1];
+      if (next === undefined || next.startsWith('--')) break;
+      values.push(next);
+      index += 1;
+    }
+    domain = values
+      .flatMap((entry) => entry.split(','))
       .map((root) => root.replace(/\/+$/, ''))
       .filter((root) => root !== '');
   }

@@ -241,6 +241,24 @@ export function guardRefusalFor(
     }
     return `Blocked by houserules guard: ${rule.msg}\n`;
   }
+  return zshGlobFlagRefusal(tokenized);
+}
+
+/**
+ * The refusal for a `--flag=GLOB` word left unquoted under zsh, which drops the whole
+ * command with `no matches found` and exit 0. Null under any other shell. A nested command
+ * is skipped, since `bash -c` runs it in a shell that expands the word differently.
+ */
+function zshGlobFlagRefusal(tokenized: TokenizedCommand): string | null {
+  if (!process.env.SHELL?.endsWith('/zsh')) return null;
+  for (const segment of tokenized.segments) {
+    if (segment.isNested) continue;
+    const word = segment.unquotedGlobFlags[0];
+    if (word === undefined) continue;
+    const equals = word.indexOf('=');
+    const quoted = `${word.slice(0, equals)}='${word.slice(equals + 1)}'`;
+    return `Blocked by houserules guard: \`${word}\` has an unquoted glob, and zsh drops the whole command with \`no matches found\` and exit 0. Quote the value: \`${quoted}\`.\n`;
+  }
   return null;
 }
 
@@ -280,6 +298,8 @@ interface CommandSegment {
   redirectTargets: string[];
   /** Every `NAME=value` assignment made up to and including this command, in the same scan. */
   assignments: string[];
+  /** Its `--flag=value` words, as written after quote removal, with a glob character left unquoted in the value. */
+  unquotedGlobFlags: string[];
 }
 
 interface TokenizedCommand {
@@ -313,6 +333,7 @@ const ASSIGNMENT_RE = /^[A-Za-z_]\w*\+?=/;
 const WORD_BREAK_RE = /[\s;&|]/g;
 const DOUBLE_QUOTE_ESCAPABLE = '$`"\\\n';
 const BACKTICK_ESCAPABLE = '$`\\';
+const UNQUOTED_GLOB_CHARS = '*?[';
 const HEREDOC_DELIMITER_END_RE = /[\s;&|<>()]/;
 
 /**
@@ -358,6 +379,9 @@ class ShellScanner {
   private isRedirectTargetNext = false;
   private redirectTargets: string[] = [];
   private assignments: string[] = [];
+  /** Where the current word first holds an unquoted glob character, or null. */
+  private globStart: number | null = null;
+  private unquotedGlobFlags: string[] = [];
 
   constructor(
     source: string,
@@ -431,6 +455,7 @@ class ShellScanner {
     if (char === '&' && !this.isRedirectAmpersand()) return this.breakSegment();
     if ((char === '<' || char === '>') && this.readRedirection(char)) return;
     if (char === '>') return this.readOutputRedirect();
+    if (UNQUOTED_GLOB_CHARS.includes(char)) this.globStart ??= this.word.length;
     this.append(char);
     this.pos++;
   }
@@ -456,11 +481,22 @@ class ShellScanner {
   private endWord(): void {
     if (this.hasWord) {
       this.noteRedirectTarget();
+      this.noteUnquotedGlobFlag();
       this.words.push(this.word);
     }
+    this.globStart = null;
     this.word = '';
     this.hasWord = false;
     this.redirectStart = null;
+  }
+
+  /** Records the word just ended when it is `-flag=` followed by an unquoted glob character. */
+  private noteUnquotedGlobFlag(): void {
+    if (this.globStart === null || !this.word.startsWith('-')) return;
+    const equals = this.word.indexOf('=');
+    if (equals !== -1 && equals < this.globStart) {
+      this.unquotedGlobFlags.push(this.word);
+    }
   }
 
   /** Records the word just ended as a redirection target, or arms the next word as one. */
@@ -495,6 +531,8 @@ class ShellScanner {
     );
     const words = unwrapCommand(commandWords);
     const redirectTargets = this.redirectTargets;
+    const unquotedGlobFlags = this.unquotedGlobFlags;
+    this.unquotedGlobFlags = [];
     this.words = [];
     this.redirectTargets = [];
     this.isRedirectTargetNext = false;
@@ -506,6 +544,7 @@ class ShellScanner {
       isNested: this.depth > 0,
       redirectTargets,
       assignments: [...this.assignments],
+      unquotedGlobFlags,
     });
     this.scanNestedShell(words);
   }
@@ -828,6 +867,10 @@ const DIRECTORY_CHANGE_WORDS = new Set(['cd', 'pushd', 'popd']);
 // No quotes, `$`, `~`, globs, or backslashes, so the shell cannot expand it into another path.
 const PLAIN_ABSOLUTE_PATH_RE = /^\/[\w./@+,%=:-]*$/;
 const SUBCOMMAND_RE = /^[a-z][a-z-]*$/;
+// The calls an init chain may hold. None adds a remote or reaches another repo.
+const INIT_CHAIN_SUBCOMMANDS = new Set(['init', 'add', 'commit', 'status']);
+// A global option and its value, such as `-C <path>`, take two words.
+const GLOBAL_OPTION_WIDTH = 2;
 
 interface ProjectIdentity {
   dir: string;
@@ -846,8 +889,85 @@ function isThrowawayCommand(
   try {
     return isThrowawayRepo(target, context.projectDir, context.tempRoots);
   } catch {
+    return isThrowawayInitChain(
+      target,
+      tokenized,
+      context.projectDir,
+      context.tempRoots,
+    );
+  }
+}
+
+/**
+ * Whether `cmd` is a chain whose first git call runs `init` on `target`, a path that holds
+ * no repo yet. Each later call is allowed alone once the repo exists, so the chain is
+ * allowed when the path would be a throwaway repo: under a temp root, outside the project,
+ * every call joined by `&&`, and no call that could add a remote or reach another repo.
+ * Never throws.
+ */
+function isThrowawayInitChain(
+  target: string,
+  tokenized: TokenizedCommand,
+  projectDir: string,
+  tempRoots: string[],
+): boolean {
+  const gitSegments = tokenized.segments.filter(
+    (segment) => segment.words[0] === 'git',
+  );
+  const [first] = gitSegments;
+  if (!first || !isPlainInit(first.words)) return false;
+  const isChainSafe = tokenized.segments.every(
+    (segment) => segment.separator === '&&' || segment.separator === 'end',
+  );
+  const hasOnlyChainSubcommands = gitSegments.every((segment) =>
+    INIT_CHAIN_SUBCOMMANDS.has(subcommandOf(segment.words) ?? ''),
+  );
+  if (!isChainSafe || !hasOnlyChainSubcommands) return false;
+  return isNewPathUnderTempRoot(target, projectDir, tempRoots);
+}
+
+/**
+ * Whether `target`, which may not exist yet, resolves under a temp root and neither sits
+ * inside the project nor contains it. Judged from its nearest existing ancestor. Never throws.
+ */
+function isNewPathUnderTempRoot(
+  target: string,
+  projectDir: string,
+  tempRoots: string[],
+): boolean {
+  try {
+    const project = realpathSync(projectDir);
+    const resolved = resolve(target);
+    let ancestor = resolved;
+    while (!existsSync(ancestor)) ancestor = dirname(ancestor);
+    const real = realpathSync(ancestor);
+    if (isWithin(real, project)) return false;
+    if (ancestor === resolved && isWithin(project, real)) return false;
+    return tempRoots.some((root) => {
+      try {
+        return isWithin(real, realpathSync(root));
+      } catch {
+        return false;
+      }
+    });
+  } catch {
     return false;
   }
+}
+
+function subcommandOf(words: string[]): string | undefined {
+  let index = 1;
+  while (words[index]?.startsWith('-')) index += GLOBAL_OPTION_WIDTH;
+  return words[index];
+}
+
+/** Whether a git call is `init` with at most `-q` or `--quiet` after it. */
+function isPlainInit(words: string[]): boolean {
+  const index = words.indexOf('init');
+  return (
+    subcommandOf(words) === 'init' &&
+    words.slice(index + 1).every((word) => word === '-q' || word === '--quiet')
+  );
 }
 
 /**

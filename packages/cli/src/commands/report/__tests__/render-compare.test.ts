@@ -140,10 +140,12 @@ describe('renderComparison bash wall and kit versions', () => {
     families,
     slowest: [],
   });
-  const kitRows = (rows: [string, string, 'banner' | 'recorded'][]) => ({
+  const kitRows = (
+    rows: [string, string | undefined, 'banner' | 'recorded' | 'unknown'][],
+  ) => ({
     rows: rows.map(([sessionId, version, source]) => ({
       sessionId,
-      version,
+      ...(version === undefined ? {} : { version }),
       source,
     })),
   });
@@ -154,6 +156,7 @@ describe('renderComparison bash wall and kit versions', () => {
       ['a', '1.2.0', 'banner'],
       ['b', '1.2.0', 'banner'],
       ['c', '1.1.0', 'recorded'],
+      ['e', undefined, 'unknown'],
     ]),
   };
   const second: ReportDocument = {
@@ -244,6 +247,11 @@ describe('renderComparison bash wall and kit versions', () => {
       '-',
     ]);
     expect(cells(lines, 'version 1.3.0')).toEqual(['version 1.3.0', '-', '1']);
+    expect(cells(lines, 'version unknown')).toEqual([
+      'version unknown',
+      '1',
+      '-',
+    ]);
   });
 
   it('dashes a document that exported neither key', () => {

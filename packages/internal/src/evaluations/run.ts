@@ -816,6 +816,33 @@ async function sampleLoop(context: PaidContext): Promise<number> {
   return writeVerdict(context.out);
 }
 
+/** Runs the arm's child session in the assembled `root`, trusting the run root when the fixture asks. */
+function runArmChild(
+  context: ArmContext,
+  root: string,
+  outDir: string,
+): Promise<SessionResult> {
+  const { fixture } = context;
+  return runSession({
+    cwd: root,
+    outDir,
+    argv: childArgv({
+      prompt: fixture.prompt,
+      model: fixture.model,
+      perRun: context.options.perRun,
+      isNetworkAllowed: fixture.isNetworkAllowed,
+      permissionMode: fixture.permissionMode,
+      settings: fixture.settings,
+    }),
+    env: context.env,
+    timeoutMinutes: context.options.timeoutMinutes,
+    home: process.env.HOME ?? homedir(),
+    configDir: fixture.isRunRootTrusted
+      ? writeTrustedConfig(`${root}${TRUSTED_CONFIG_SUFFIX}`, root)
+      : undefined,
+  });
+}
+
 /**
  * Runs one arm sample: assemble it with the overlay, run the child, hash the overlay at exit,
  * copy the `collect` paths into `tree/`, and write `run.json`.
@@ -836,27 +863,7 @@ async function runArmSession(
     sample: key.sample,
   });
   const outDir = armSessionDir(context.out, key);
-  const session = await runSession({
-    cwd: assembled.root,
-    outDir,
-    argv: childArgv({
-      prompt: fixture.prompt,
-      model: fixture.model,
-      perRun: context.options.perRun,
-      isNetworkAllowed: fixture.isNetworkAllowed,
-      permissionMode: fixture.permissionMode,
-      settings: fixture.settings,
-    }),
-    env: context.env,
-    timeoutMinutes: context.options.timeoutMinutes,
-    home: process.env.HOME ?? homedir(),
-    configDir: fixture.isRunRootTrusted
-      ? writeTrustedConfig(
-          `${assembled.root}${TRUSTED_CONFIG_SUFFIX}`,
-          assembled.root,
-        )
-      : undefined,
-  });
+  const session = await runArmChild(context, assembled.root, outDir);
   const overlays = exitOverlayHashes(assembled.root, assembled.overlays);
   copyCollect(assembled.root, fixture.collect, outDir);
   const record: ArmRunRecord = {

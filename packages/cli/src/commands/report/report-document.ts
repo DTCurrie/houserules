@@ -19,6 +19,10 @@ import {
   type ResidentContextReport,
 } from './resident-context.js';
 import {
+  computeSubagentRecords,
+  type SubagentRecord,
+} from './subagent-records.js';
+import {
   computeSkillAdoption,
   type SkillAdoptionReport,
 } from './skill-adoption.js';
@@ -114,6 +118,8 @@ export interface ReportDocument {
   fix?: FixConfigSummary;
   /** Absent in a document exported before the section existed. */
   bashWall?: BashWallReport;
+  /** One record per subagent transcript. Absent in a document exported before it existed, or from a corpus with none. */
+  subagents?: SubagentRecord[];
 }
 
 export interface BuildOptions {
@@ -203,6 +209,7 @@ export function buildReportDocument(
   options: BuildOptions,
 ): ReportDocument {
   const fix = summarizeFixConfig(top);
+  const subagents = computeSubagentRecords(corpus);
   return {
     meta: {
       label: options.label,
@@ -227,8 +234,9 @@ export function buildReportDocument(
     friction: withTrimInstalled(computeFriction(corpus), top),
     residentContext: computeResidentContext(corpus, top),
     artifacts: computeArtifactEpisodes(corpus),
-    kitVersions: computeKitVersions(corpus, options.cliVersion),
+    kitVersions: computeKitVersions(corpus),
     bashWall: summarizeBashWall(corpus.bashCalls),
     ...(fix ? { fix } : {}),
+    ...(subagents.length > 0 ? { subagents } : {}),
   };
 }

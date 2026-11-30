@@ -40,6 +40,10 @@ writing it.
   transforms are plain Three.js objects with no renderer involved, so TH-027-style tests run
   fine in `node` or `jsdom` alongside the rest of a unit suite. Reach for a real browser only
   for the tests that actually need a renderer.
+- **Wait for the scene, not for frames.** Await the event or state that says the scene and the
+  object under test exist, then read the scene graph. A frame count is a fixed wait, and a
+  loaded runner can spend it before the scene is built. This is the WebGL case of the base
+  rule's readiness-signal clause.
 - **Threlte components render through `@threlte/test` with no `<Canvas>`.** `render`
   returns a plain `scene` to query and `advance({ delta, count })` for `useTask`, in the
   same DOM environment as the component tests. `render()` performs one

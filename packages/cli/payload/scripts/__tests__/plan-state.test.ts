@@ -802,3 +802,154 @@ describe('plan-state set output passes plan-lint', () => {
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 });
+
+const MS_DIR = '.claude/plans/launch';
+
+const memberRoadmap = (slug: string) =>
+  `# ROADMAP: ${slug}\n\n**Status:** IN PROGRESS\n\n## Phases\n\n- [ ] **Phase 1: ${slug}** · Status: TODO · [sub-plan](phase-1-${slug}.md)\n`;
+
+const memberPhase = (domain: string) =>
+  `# Phase 1\n\n**Status:** TODO\n**Domain:** \`${domain}\`\n**Signals:** none\n\n`;
+
+const milestoneFile = (gateState: string, needs: string) => `# MILESTONE: launch
+
+**Status:** IN PROGRESS · **Started:** 2026-11-01 · **Updated:** 2026-11-19
+
+## Members
+
+| Member | Owns | Verify |
+| --- | --- | --- |
+| \`api\` | the API | \`pnpm --filter api check\` |
+| \`web\` | the web app | \`pnpm --filter web check\` |
+
+## Held paths
+
+- \`pnpm-lock.yaml\`
+
+## Gates
+
+- G1 · ${gateState} · decision · auth approach · blocks \`first\`
+
+## Steps
+
+### Step: first · Status: TODO
+
+Both surfaces render.
+
+- Items: \`api/routes\`, \`web/pages\`
+- Close: \`pnpm check\`
+- Needs: ${needs}
+
+## Log
+
+- 2026-11-19: scaffolded. Bar: two members share a contract.
+`;
+
+function milestoneRepo(gateState: string, needs: string): string {
+  const root = useInstalledRepo('pnpm-monorepo', { modules: 'orchestrate' });
+  put(root, `${MS_DIR}/MILESTONE.md`, milestoneFile(gateState, needs));
+  put(root, `${MS_DIR}/api/ROADMAP.md`, memberRoadmap('routes'));
+  put(root, `${MS_DIR}/api/phase-1-routes.md`, memberPhase('lib/api'));
+  put(root, `${MS_DIR}/web/ROADMAP.md`, memberRoadmap('pages'));
+  put(root, `${MS_DIR}/web/phase-1-pages.md`, memberPhase('lib/web/'));
+  return root;
+}
+
+describe('plan-state set on a milestone directory', () => {
+  const today = todayLocal();
+
+  it('closes a gate and adds the id to the blocked step Needs line in one call', () => {
+    const root = milestoneRepo('OPEN', 'none');
+
+    const result = set(root, MS_DIR, '--gate', 'G1', 'CLOSED');
+
+    const after = read(root, `${MS_DIR}/MILESTONE.md`);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(after).toContain(
+      `- G1 · CLOSED (${today}) · decision · auth approach · blocks \`first\``,
+    );
+    expect(after).toContain('- Needs: G1\n');
+    expect(after).toContain(`**Updated:** ${today}`);
+  });
+
+  it('drops the id from a step it does not block when the gate changes', () => {
+    const root = milestoneRepo('OPEN', 'G1');
+    const file = read(root, `${MS_DIR}/MILESTONE.md`).replace(
+      '## Log',
+      '### Step: second · Status: TODO\n\nMore.\n\n- Items: `api/routes`\n- Close: `pnpm check`\n- Needs: G1, G9\n\n## Log',
+    );
+    put(root, `${MS_DIR}/MILESTONE.md`, file);
+
+    set(root, MS_DIR, '--gate', 'G1', 'WAIVED');
+
+    const after = read(root, `${MS_DIR}/MILESTONE.md`);
+    expect(after).toContain(`WAIVED (${today})`);
+    expect(after).toContain('- Needs: G9\n');
+    expect(after).toContain('- Needs: G1\n');
+  });
+
+  it('writes a step status with the DONE date parenthetical', () => {
+    const root = milestoneRepo('CLOSED (2026-11-19)', 'G1');
+    for (const [member, slug] of [
+      ['api', 'routes'],
+      ['web', 'pages'],
+    ] as const) {
+      for (const file of ['ROADMAP.md', `phase-1-${slug}.md`]) {
+        const path = `${MS_DIR}/${member}/${file}`;
+        put(root, path, read(root, path).replace('TODO', 'DONE'));
+      }
+    }
+
+    const result = set(root, MS_DIR, '--step', 'first', 'DONE');
+
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(read(root, `${MS_DIR}/MILESTONE.md`)).toContain(
+      `### Step: first · Status: DONE (${today})`,
+    );
+  });
+
+  it('appends a dated line under the milestone Log', () => {
+    const root = milestoneRepo('OPEN', 'G1');
+
+    const result = set(root, MS_DIR, '--log', 'gate talk held');
+
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(read(root, `${MS_DIR}/MILESTONE.md`)).toContain(
+      `Bar: two members share a contract.\n- ${today}: gate talk held`,
+    );
+  });
+
+  it('exits 1 and writes nothing for an unknown gate', () => {
+    const root = milestoneRepo('OPEN', 'G1');
+    const before = read(root, `${MS_DIR}/MILESTONE.md`);
+
+    const result = set(root, MS_DIR, '--gate', 'G7', 'CLOSED');
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('G7');
+    expect(read(root, `${MS_DIR}/MILESTONE.md`)).toBe(before);
+  });
+
+  it('exits 2 and writes nothing for a bad gate state', () => {
+    const root = milestoneRepo('OPEN', 'G1');
+    const before = read(root, `${MS_DIR}/MILESTONE.md`);
+
+    const result = set(root, MS_DIR, '--gate', 'G1', 'DONE');
+
+    expect(result.status).toBe(2);
+    expect(read(root, `${MS_DIR}/MILESTONE.md`)).toBe(before);
+  });
+
+  it('prints the lint error and exits 3 when the write leaves a step IN PROGRESS behind an OPEN gate', () => {
+    const root = milestoneRepo('OPEN', 'G1');
+
+    const result = set(root, MS_DIR, '--step', 'first', 'IN PROGRESS');
+
+    expect(result.status).toBe(3);
+    expect(result.stdout).toContain('[milestone/open-gate]');
+    expect(result.stdout).toContain(`${MS_DIR}/MILESTONE.md`);
+    expect(read(root, `${MS_DIR}/MILESTONE.md`)).toContain(
+      '### Step: first · Status: IN PROGRESS',
+    );
+  });
+});

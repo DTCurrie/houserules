@@ -320,34 +320,49 @@ Exit codes:
 Details: https://github.com/DTCurrie/houserules#readme`,
 );
 
+/**
+ * Ends the process with `code` once stdout and stderr have flushed. A pipe is asynchronous
+ * on some platforms, so `process.exit` straight after a large write drops what is still
+ * queued. Setting `exitCode` and letting the loop end keeps every byte.
+ */
+const EXIT_FORCE_TIMEOUT_MS = 10_000;
+
+function finish(code: number): void {
+  process.exitCode = code;
+  // A handle a command left open must not hold the process after its output is out.
+  setTimeout(() => process.exit(code), EXIT_FORCE_TIMEOUT_MS).unref();
+  process.stdout.write('', () => {
+    process.stderr.write('', () => process.exit(code));
+  });
+}
+
 try {
   await program.parseAsync();
   if (exitCode === null) {
     // Usage output belongs on stderr so CI logs do not mix help text into real
     // output. Only an explicit --help goes to stdout, which commander handles.
     program.outputHelp({ error: true });
-    process.exit(EXIT.error);
+    finish(EXIT.error);
+  } else {
+    finish(exitCode);
   }
-  process.exit(exitCode);
 } catch (error) {
   if (error instanceof CommanderError) {
     // --help and --version report success. Parse failures already wrote to stderr.
-    process.exit(error.exitCode === 0 ? EXIT.ok : EXIT.error);
-  }
-  if (error instanceof HouseConfigError) {
+    finish(error.exitCode === 0 ? EXIT.ok : EXIT.error);
+  } else if (error instanceof HouseConfigError) {
     console.error(error.message);
-    process.exit(EXIT.badConfig);
-  }
-  if (error instanceof PluginResolutionError) {
+    finish(EXIT.badConfig);
+  } else if (error instanceof PluginResolutionError) {
     console.error(`plugin "${error.pluginName}": ${error.message}`);
-    process.exit(EXIT.error);
-  }
-  if (error instanceof HouseError) {
+    finish(EXIT.error);
+  } else if (error instanceof HouseError) {
     console.error(error.message);
-    process.exit(EXIT.error);
+    finish(EXIT.error);
+  } else {
+    console.error(
+      error instanceof Error ? (error.stack ?? error.message) : String(error),
+    );
+    finish(EXIT.error);
   }
-  console.error(
-    error instanceof Error ? (error.stack ?? error.message) : String(error),
-  );
-  process.exit(EXIT.error);
 }

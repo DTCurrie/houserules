@@ -262,6 +262,51 @@ function readArmDir(
   return armDir;
 }
 
+/** Reads `eval.json` at `where` and returns it with its `arms` object, throwing when either is not an object. */
+function readEvalSpec(where: string): {
+  spec: Record<string, unknown>;
+  arms: Record<string, unknown>;
+} {
+  const spec = readJsonFile(where);
+  if (!isRecord(spec)) throw new Error(`${where} is not a JSON object`);
+  if (!isRecord(spec.arms)) throw new Error(`${where} needs an "arms" object`);
+  return { spec, arms: spec.arms };
+}
+
+/** Picks `arms.<armName>`, throwing when it is absent or its name is not a valid session label. */
+function pickArm(
+  arms: Record<string, unknown>,
+  armName: string,
+  where: string,
+): Record<string, unknown> {
+  const arm = arms[armName];
+  if (!isRecord(arm)) {
+    throw new Error(
+      `--arm "${armName}" is not in ${where}, whose arms are ${Object.keys(arms).join(', ')}`,
+    );
+  }
+  if (!ARM_NAME.test(armName) || RESERVED_ARM_NAME.test(armName)) {
+    throw new Error(
+      `--arm "${armName}" must be lowercase letters, digits, and dashes, and not a session directory name`,
+    );
+  }
+  return arm;
+}
+
+function requireOptionalBooleans(
+  spec: Record<string, unknown>,
+  arm: Record<string, unknown>,
+  where: string,
+  armWhere: string,
+): void {
+  if (spec.network !== undefined && typeof spec.network !== 'boolean') {
+    throw new Error(`${where} "network" must be a boolean`);
+  }
+  if (arm.trustRunRoot !== undefined && typeof arm.trustRunRoot !== 'boolean') {
+    throw new Error(`${armWhere} "trustRunRoot" must be a boolean`);
+  }
+}
+
 /**
  * Reads `<fixtureDir>/eval.json` and picks `arms.<armName>`. Throws, naming the field or path,
  * on a missing file, a malformed field, an unknown arm, or a prompt or named overlay that is absent.
@@ -273,32 +318,15 @@ export function loadArmFixture(
 ): ArmFixture {
   const dir = resolveSuiteDir(resolve(fixtureDir), partsDir);
   const where = join(dir, EVAL_JSON);
-  const spec = readJsonFile(where);
-  if (!isRecord(spec)) throw new Error(`${where} is not a JSON object`);
-  if (!isRecord(spec.arms)) throw new Error(`${where} needs an "arms" object`);
-  const arm = spec.arms[armName];
-  if (!isRecord(arm)) {
-    throw new Error(
-      `--arm "${armName}" is not in ${where}, whose arms are ${Object.keys(spec.arms).join(', ')}`,
-    );
-  }
-  if (!ARM_NAME.test(armName) || RESERVED_ARM_NAME.test(armName)) {
-    throw new Error(
-      `--arm "${armName}" must be lowercase letters, digits, and dashes, and not a session directory name`,
-    );
-  }
+  const { spec, arms } = readEvalSpec(where);
+  const arm = pickArm(arms, armName, where);
   const armWhere = `${where} arms.${armName}`;
   const promptPath = join(dir, requireString(arm, 'prompt', armWhere));
   const overlayDir = readArmDir(dir, arm, 'overlay', armWhere);
   const armRepoDir = readArmDir(dir, arm, 'repo', armWhere);
   const armModel =
     arm.model === undefined ? undefined : requireString(arm, 'model', armWhere);
-  if (spec.network !== undefined && typeof spec.network !== 'boolean') {
-    throw new Error(`${where} "network" must be a boolean`);
-  }
-  if (arm.trustRunRoot !== undefined && typeof arm.trustRunRoot !== 'boolean') {
-    throw new Error(`${armWhere} "trustRunRoot" must be a boolean`);
-  }
+  requireOptionalBooleans(spec, arm, where, armWhere);
   const permissionMode = readPermissionMode(spec, where);
   const isNetworkAllowed = spec.network === true;
   const settings = readArmSettings(dir, arm, armWhere, isNetworkAllowed);

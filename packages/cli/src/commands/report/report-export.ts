@@ -114,6 +114,9 @@ function redactSignatures(
 }
 
 const BARE_SCRIPT_NAME = /^[\w-]+\.(?:mjs|cjs|js)$/;
+// A dispatcher's run is named by joining its scripts, `a.mjs, b.mjs`.
+const JOINED_SCRIPT_NAMES =
+  /^[\w-]+\.(?:mjs|cjs|js)(?:, [\w-]+\.(?:mjs|cjs|js))+$/;
 const PRE_TOOL_USE_LABEL = /^PreToolUse:[\w-]+$/;
 // A hook that maps to no script keeps its raw command as its name, and a command can carry a
 // path or an argument. A bare script basename, the per-Stop total row, and a
@@ -121,6 +124,7 @@ const PRE_TOOL_USE_LABEL = /^PreToolUse:[\w-]+$/;
 function redactHookName(name: string): string {
   if (
     BARE_SCRIPT_NAME.test(name) ||
+    JOINED_SCRIPT_NAMES.test(name) ||
     name === STOP_TOTAL_LABEL ||
     PRE_TOOL_USE_LABEL.test(name)
   )

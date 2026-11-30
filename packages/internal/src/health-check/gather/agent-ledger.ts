@@ -872,6 +872,27 @@ function recordedEffort(records: Json[]): string | null {
   return winner;
 }
 
+function spawnLink(
+  chain: Chain,
+  chains: Chain[],
+): { parent: string | null; effort: string | null } {
+  const { meta } = chain;
+  if (!meta) return { parent: null, effort: recordedEffort(chain.records) };
+  if (typeof meta.toolUseId !== 'string') return { parent: null, effort: null };
+  const { toolUseId } = meta;
+  const spawner = chains.find((other) => other.row.toolUseIds.has(toolUseId));
+  if (!spawner) return { parent: null, effort: null };
+  const call = findSpawningCall(spawner.records, toolUseId);
+  const requested = asJson(call?.input).effort;
+  return {
+    parent: spawner.id,
+    effort:
+      typeof requested === 'string' && EFFORTS.has(requested)
+        ? requested
+        : null,
+  };
+}
+
 function buildRow(
   chain: Chain,
   chains: Chain[],
@@ -879,22 +900,7 @@ function buildRow(
   session: string,
 ): LedgerRow {
   const { row, meta } = chain;
-  let parent: string | null = null;
-  let effort: string | null = null;
-  if (meta && typeof meta.toolUseId === 'string') {
-    const { toolUseId } = meta;
-    const spawner = chains.find((other) => other.row.toolUseIds.has(toolUseId));
-    if (spawner) {
-      parent = spawner.id;
-      const call = findSpawningCall(spawner.records, toolUseId);
-      const requested = asJson(call?.input).effort;
-      effort =
-        typeof requested === 'string' && EFFORTS.has(requested)
-          ? requested
-          : null;
-    }
-  }
-  if (!meta) effort = recordedEffort(chain.records);
+  const { parent, effort } = spawnLink(chain, chains);
   const stringOrNull = (value: unknown): string | null =>
     typeof value === 'string' ? value : null;
   return {

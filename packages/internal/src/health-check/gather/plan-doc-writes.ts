@@ -522,11 +522,8 @@ function formatRows(header: string[], rows: string[][]): string {
 const show = (value: number | null): string =>
   value === null ? '-' : String(value);
 
-function formatReport(
-  docs: DocSummary[],
-  sides: Record<string, SideSummary>,
-): string {
-  const docTable = formatRows(
+function formatDocTable(docs: DocSummary[]): string {
+  return formatRows(
     ['doc', 'side', 'first-write', 'sessions', 'edits-after', 'bash-after'],
     docs.map((entry) => [
       entry.doc,
@@ -537,7 +534,10 @@ function formatReport(
       String(entry.bashWritesAfterScaffold),
     ]),
   );
-  const summaryTable = formatRows(
+}
+
+function formatSummaryTable(sides: Record<string, SideSummary>): string {
+  return formatRows(
     [
       'side',
       'docs',
@@ -574,7 +574,13 @@ function formatReport(
       ];
     }),
   );
-  return `${docTable}\n\n${summaryTable}`;
+}
+
+function formatReport(
+  docs: DocSummary[],
+  sides: Record<string, SideSummary>,
+): string {
+  return `${formatDocTable(docs)}\n\n${formatSummaryTable(sides)}`;
 }
 
 function main() {

@@ -29,26 +29,36 @@ describe('computeKitVersions', () => {
       b: [banner('b', '[houserules] kit 1.3.1')],
     });
 
-    expect(computeKitVersions(corpus, '9.9.9').rows).toEqual([
+    expect(computeKitVersions(corpus).rows).toEqual([
       { sessionId: 'a', version: '1.2.0', source: 'banner' },
       { sessionId: 'b', version: '1.3.1', source: 'banner' },
     ]);
   });
 
-  it('gives a session with no line the recorded version, marked', () => {
+  it('marks a session with no banner unknown, with no version', () => {
     const corpus = corpusOf({
       a: [banner('a', 'other output')],
       b: [JSON.stringify({ type: 'user', sessionId: 'b' })],
     });
-    const report = computeKitVersions(corpus, '1.0.0');
+    const report = computeKitVersions(corpus);
 
-    expect(report.rows.map((row) => row.source)).toEqual([
-      'recorded',
-      'recorded',
+    expect(report.rows).toEqual([
+      { sessionId: 'a', source: 'unknown' },
+      { sessionId: 'b', source: 'unknown' },
     ]);
-    expect(renderKitVersions(report).join('\n')).toContain(
-      '1.0.0 (recorded): 2 session(s)',
-    );
+    expect(renderKitVersions(report)).toEqual([
+      '-- kit versions --',
+      '',
+      '  unknown: 2 session(s)',
+    ]);
+  });
+
+  it('still renders a row an older export recorded', () => {
+    expect(
+      renderKitVersions({
+        rows: [{ sessionId: 'a', version: '0.21.0', source: 'recorded' }],
+      }),
+    ).toContain('  0.21.0 (recorded): 1 session(s)');
   });
 
   it('keeps the first banner when a resumed session replays another', () => {
@@ -59,7 +69,7 @@ describe('computeKitVersions', () => {
       ],
     });
 
-    expect(computeKitVersions(corpus, '9.9.9').rows[0]?.version).toBe('1.2.0');
+    expect(computeKitVersions(corpus).rows[0]?.version).toBe('1.2.0');
   });
 
   it('parses the line out of multi-line hook content', () => {
@@ -72,7 +82,7 @@ describe('computeKitVersions', () => {
       ],
     });
 
-    expect(computeKitVersions(corpus, '9.9.9').rows[0]).toEqual({
+    expect(computeKitVersions(corpus).rows[0]).toEqual({
       sessionId: 'a',
       version: '2.0.0-beta.1',
       source: 'banner',
@@ -86,7 +96,7 @@ describe('computeKitVersions', () => {
       c: [banner('c', '[houserules] kit 1.3.0')],
     });
 
-    expect(renderKitVersions(computeKitVersions(corpus, '1.0.0'))).toEqual([
+    expect(renderKitVersions(computeKitVersions(corpus))).toEqual([
       '-- kit versions --',
       '',
       '  1.2.0: 2 session(s)',

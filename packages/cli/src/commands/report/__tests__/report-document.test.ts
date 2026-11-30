@@ -59,6 +59,74 @@ describe('buildReportDocument bashWall', () => {
   });
 });
 
+describe('buildReportDocument subagents', () => {
+  const options = { label: 'work', cliVersion: '0.7.0' };
+
+  it('omits the field when the corpus holds no subagent transcript', () => {
+    const root = mkdtempSync(join(tmpdir(), 'report-doc-nosub-'));
+
+    const document = buildReportDocument(emptyCorpus(['slug']), root, options);
+
+    expect('subagents' in document).toBe(false);
+  });
+
+  it('carries the corpus subagent records', () => {
+    const root = mkdtempSync(join(tmpdir(), 'report-doc-sub-'));
+    const corpus = emptyCorpus(['slug']);
+    ingestTranscript(
+      corpus,
+      'agent-zzz.jsonl',
+      JSON.stringify({
+        type: 'assistant',
+        message: {
+          id: 'm1',
+          role: 'assistant',
+          model: 'model-a',
+          usage: { input_tokens: 1, cache_read_input_tokens: 9 },
+        },
+      }),
+      {
+        file: 'sess-1.jsonl',
+        turns: 0,
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        toolResults: 0,
+        models: new Set(),
+        sidechainTurns: 0,
+        skippedLines: 0,
+        excludedPlaceholderRecords: 0,
+        byOrigin: {
+          main: { turns: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          subagent: {
+            turns: 0,
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+          },
+        },
+        byModel: new Map(),
+      },
+    );
+
+    const document = buildReportDocument(corpus, root, options);
+
+    expect(document.subagents).toEqual([
+      {
+        session: 'sess-1',
+        agentId: 'zzz',
+        model: 'model-a',
+        turns: 1,
+        firstCacheRead: 9,
+        lastCacheRead: 9,
+        nestedMemoryLoads: [],
+      },
+    ]);
+  });
+});
+
 describe('buildReportDocument hook run log', () => {
   it('reads the log under the repo root it is given', () => {
     const root = mkdtempSync(join(tmpdir(), 'report-document-log-'));
@@ -84,5 +152,26 @@ describe('buildReportDocument hook run log', () => {
       stopPaths: [],
       guard: { runs: 1, medianMilliseconds: 40, totalSeconds: 0 },
     });
+  });
+});
+
+describe('buildReportDocument kit versions', () => {
+  it('marks a session with no banner unknown, not the export-time CLI version', () => {
+    const corpus = emptyCorpus(['slug']);
+    ingestTranscript(
+      corpus,
+      'sess-1.jsonl',
+      JSON.stringify({ type: 'user', sessionId: 'sess-1' }),
+    );
+
+    const document = buildReportDocument(
+      corpus,
+      mkdtempSync(join(tmpdir(), 'report-document-kit-')),
+      { label: 'work', cliVersion: '0.7.0' },
+    );
+
+    expect(document.kitVersions?.rows).toEqual([
+      { sessionId: 'sess-1', source: 'unknown' },
+    ]);
   });
 });

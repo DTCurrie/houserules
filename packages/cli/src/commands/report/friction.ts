@@ -1,6 +1,7 @@
 import { installedModuleIds } from '../../installed-modules.js';
 import { detect } from '../../detect.js';
-import type { Corpus } from './transcript-events.js';
+import type { Corpus, MainRequest } from './transcript-events.js';
+import { ZSH_SIGNATURES } from './transcript-events.js';
 import { renderTable } from './render-table.js';
 
 // Two adjacent Bash commands at or above this bigram-dice similarity count as a retry.
@@ -12,6 +13,11 @@ const READ_ONLY_GIT_CHECK =
 // The size the `tool-output-trim` hook caps a Bash or Read result at, copied from MAX_BYTES in
 // payload/scripts/tool-output-trim.mts because `src` cannot import a payload script.
 const TRIM_CAP_BYTES = 16384;
+
+// A main-chain turn above this cache read re-reads a long context every call.
+const LONG_CHAIN_CACHE_READ = 300_000;
+// A session with this many such turns is flagged as a long chain.
+const LONG_CHAIN_MIN_TURNS = 50;
 
 const BULK_TOP_N = 10;
 const RETRY_TOP_N = 5;
@@ -50,6 +56,21 @@ interface ToolResultSizes {
   isTrimInstalled?: boolean;
 }
 
+/** A session whose main chain ran many turns each above {@link LONG_CHAIN_CACHE_READ} cache read. */
+interface LongChainSession {
+  session: string;
+  turnsOver: number;
+  /** The 1-based main-chain turn of the first response above the threshold. */
+  firstOverTurn: number;
+}
+
+/** Bash results holding one zsh error signature, split by transcript origin. Counts only. */
+interface ZshErrorCount {
+  signature: string;
+  main: number;
+  subagent: number;
+}
+
 export interface FrictionReport {
   compactedSessions: string[];
   bulkByTool: ToolBulk[];
@@ -58,6 +79,10 @@ export interface FrictionReport {
   interrupts: number;
   /** Absent in a document exported before result sizes were read, and rendered as absent, not zero. */
   toolResultSizes?: ToolResultSizes;
+  /** Absent in an export from before long-chain flags existed, and rendered as nothing. */
+  longChainSessions?: LongChainSession[];
+  /** Absent in an export from before zsh errors were counted, and rendered as absent, not zero. */
+  zshErrors?: ZshErrorCount[];
 }
 
 function bigramCounts(text: string): Map<string, number> {
@@ -96,6 +121,22 @@ export function isReadOnlyGitCheck(command: string): boolean {
  * Signals for where the session felt friction rather than flowed: compacts, bulk, retries, denials.
  * Read-only git status shapes never count as retries, because a skill prescribes them before every review, so repeating them is the procedure and not friction.
  */
+/** The session's long-chain row when enough main-chain turns ran above the cache-read line. */
+function findLongChain(
+  sessionId: string,
+  mainRequests: MainRequest[],
+): LongChainSession | undefined {
+  let turnsOver = 0;
+  let firstOverTurn = 0;
+  mainRequests.forEach((request, index) => {
+    if (request.cacheRead <= LONG_CHAIN_CACHE_READ) return;
+    turnsOver += 1;
+    if (firstOverTurn === 0) firstOverTurn = index + 1;
+  });
+  if (turnsOver < LONG_CHAIN_MIN_TURNS) return undefined;
+  return { session: sessionId.slice(0, 8), turnsOver, firstOverTurn };
+}
+
 export function computeFriction(corpus: Corpus): FrictionReport {
   const sizes: ToolResultSizes = {
     capBytes: TRIM_CAP_BYTES,
@@ -103,10 +144,17 @@ export function computeFriction(corpus: Corpus): FrictionReport {
     bash: { results: 0, bytes: 0, overCap: 0, excessBytes: 0 },
   };
   const compactedSessions: string[] = [];
+  const longChainSessions: LongChainSession[] = [];
   const bulkByTool = new Map<string, ToolBulk>();
   const retryRuns: RetryRun[] = [];
   const denials: { tool: string; command: string }[] = [];
   let interrupts = 0;
+  const zshCounts = new Map<string, ZshErrorCount>(
+    ZSH_SIGNATURES.map((signature) => [
+      signature,
+      { signature, main: 0, subagent: 0 },
+    ]),
+  );
 
   for (const [sessionId, session] of corpus.sessions) {
     interrupts += session.interrupts;
@@ -115,6 +163,10 @@ export function computeFriction(corpus: Corpus): FrictionReport {
     )
       compactedSessions.push(sessionId.slice(0, 8));
 
+    const longChain = findLongChain(sessionId, session.mainRequests);
+    if (longChain) longChainSessions.push(longChain);
+
+    const seenZshIds = new Set<string>();
     for (const result of session.toolResults) {
       const index =
         result.toolUseId === undefined
@@ -127,6 +179,8 @@ export function computeFriction(corpus: Corpus): FrictionReport {
       row.bytes += result.bytes;
       bulkByTool.set(tool, row);
       tallyResultSize(sizes, tool, result.bytes);
+      if (tool === 'Bash')
+        tallyZshSignaturesOnce(zshCounts, seenZshIds, result);
       if (result.denied) denials.push({ tool, command: use?.command ?? '' });
       else if (result.interrupted) interrupts += 1;
     }
@@ -165,7 +219,29 @@ export function computeFriction(corpus: Corpus): FrictionReport {
     denials,
     interrupts,
     toolResultSizes: sizes,
+    longChainSessions,
+    zshErrors: [...zshCounts.values()],
   };
+}
+
+/** Adds one Bash result's zsh error signatures to the main or subagent count, once per tool-use id. */
+function tallyZshSignaturesOnce(
+  counts: Map<string, ZshErrorCount>,
+  seenIds: Set<string>,
+  result: {
+    toolUseId?: string | undefined;
+    isSubagent: boolean;
+    zshSignatures: string[];
+  },
+): void {
+  if (result.toolUseId !== undefined) {
+    if (seenIds.has(result.toolUseId)) return;
+    seenIds.add(result.toolUseId);
+  }
+  for (const signature of result.zshSignatures) {
+    const count = counts.get(signature);
+    if (count) count[result.isSubagent ? 'subagent' : 'main'] += 1;
+  }
 }
 
 /** Counts one result against its tool's tally. Tools other than `Read` and `Bash` count nowhere. */
@@ -199,6 +275,14 @@ export function readTrimInstalled(top: string): boolean | undefined {
   }
 }
 
+/** True when the install lacks `tool-output-trim` and a Read or Bash result ran over its cap. */
+export function isTrimSuggested(sizes: ToolResultSizes): boolean {
+  return (
+    sizes.isTrimInstalled === false &&
+    sizes.read.overCap + sizes.bash.overCap > 0
+  );
+}
+
 function describeTally(label: string, tally: ResultSizeTally): string {
   const average = tally.results ? Math.round(tally.bytes / tally.results) : 0;
   return `${label} ${tally.results} results, avg ${average.toLocaleString('en-US')} bytes, ${tally.overCap} over cap`;
@@ -210,14 +294,32 @@ function renderResultSizes(sizes: ToolResultSizes): string[] {
     `  result size vs ${sizes.capBytes.toLocaleString('en-US')}-byte trim cap: ` +
       `${describeTally('Read', sizes.read)}; ${describeTally('Bash', sizes.bash)}`,
   ];
-  if (
-    sizes.isTrimInstalled === false &&
-    sizes.read.overCap + sizes.bash.overCap > 0
-  )
+  if (isTrimSuggested(sizes))
     lines.push(
       '    tool-output-trim is not installed. Enable it with `npx houserules modules`.',
     );
   return lines;
+}
+
+function renderLongChains(sessions: LongChainSession[]): string[] {
+  const lines = [
+    `  long main chains (>= ${LONG_CHAIN_MIN_TURNS} turns above ${LONG_CHAIN_CACHE_READ.toLocaleString('en-US')} cache read): ${sessions.length} session(s)`,
+  ];
+  for (const flagged of sessions)
+    lines.push(
+      `    ${flagged.session}  ${flagged.turnsOver} turns over, consider /clear or compaction before turn ${flagged.firstOverTurn}`,
+    );
+  return lines;
+}
+
+function renderZshErrors(counts: ZshErrorCount[]): string[] {
+  return [
+    '  zsh errors in Bash results (main / subagent):',
+    ...renderTable(
+      ['signature', 'main', 'subagent'],
+      counts.map((row) => [row.signature, row.main, row.subagent]),
+    ),
+  ];
 }
 
 export function renderFriction(report: FrictionReport): string[] {
@@ -247,6 +349,9 @@ export function renderFriction(report: FrictionReport): string[] {
   );
   if (report.toolResultSizes)
     lines.push('', ...renderResultSizes(report.toolResultSizes));
+  if (report.longChainSessions)
+    lines.push('', ...renderLongChains(report.longChainSessions));
+  if (report.zshErrors) lines.push('', ...renderZshErrors(report.zshErrors));
   const retriedCalls = report.retryRuns.reduce(
     (sum, run) => sum + run.length - 1,
     0,

@@ -477,6 +477,13 @@ describe('Stop hook timing from stop_hook_summary records', () => {
         timedOutRuns: [
           { date: '2026-11-18T10:30:00.000Z', session: 'stop.jsonl' },
         ],
+        slowRunList: [
+          {
+            date: '2026-11-18T10:30:00.000Z',
+            session: 'stop.jsonl',
+            durationMs: 200000,
+          },
+        ],
       },
       {
         hook: 'Some custom hook',
@@ -516,6 +523,49 @@ describe('Stop hook timing from stop_hook_summary records', () => {
     expect(renderHookHealth({ ...base, stopHooks: [] }).at(-1)).toBe(
       '  Stop hooks: no Stop runs were recorded.',
     );
+  });
+});
+
+describe('Stop hook slow run list', () => {
+  const corpusOf = (lines: string[]) => {
+    const corpus = emptyCorpus(['slug']);
+    ingestTranscript(corpus, 'slow.jsonl', lines.join('\n'));
+    return corpus;
+  };
+
+  it('lists only the run over the threshold, with session and date, and none on the total row', () => {
+    const report = computeHookHealth(
+      corpusOf([
+        stopSummaryLine(
+          '2.1.327',
+          [{ command: 'a.mjs', durationMs: 1500 }],
+          '2026-11-18T10:30:00.000Z',
+        ),
+        stopSummaryLine('2.1.327', [{ command: 'a.mjs', durationMs: 500 }]),
+      ]),
+      NO_LOG_ROOT,
+    );
+
+    expect(report.stopHooks?.[0]?.slowRunList).toEqual([
+      {
+        date: '2026-11-18T10:30:00.000Z',
+        session: 'slow.jsonl',
+        durationMs: 1500,
+      },
+    ]);
+    expect(report.stopHooks?.at(-1)?.hook).toBe('(per Stop total)');
+    expect(report.stopHooks?.at(-1)?.slowRunList).toBeUndefined();
+  });
+
+  it('does not list a run at exactly 1000 ms', () => {
+    const report = computeHookHealth(
+      corpusOf([
+        stopSummaryLine('2.1.327', [{ command: 'a.mjs', durationMs: 1000 }]),
+      ]),
+      NO_LOG_ROOT,
+    );
+
+    expect(report.stopHooks?.[0]?.slowRunList).toBeUndefined();
   });
 });
 

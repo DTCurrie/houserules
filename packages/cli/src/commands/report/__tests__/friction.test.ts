@@ -642,3 +642,173 @@ describe('readTrimInstalled', () => {
     expect(readTrimInstalled(root)).toBe(true);
   });
 });
+
+function mainTurns(
+  count: number,
+  cacheRead: number,
+  session = 'chain-session-01',
+): string {
+  const line = JSON.stringify({
+    type: 'assistant',
+    sessionId: session,
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'x' }],
+      usage: {
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_read_input_tokens: cacheRead,
+      },
+    },
+  });
+  return Array.from({ length: count }, () => line).join('\n');
+}
+
+describe('computeFriction longChainSessions', () => {
+  it('flags 50 turns each at 300,001 cache read', () => {
+    const report = computeFriction(corpusFrom(mainTurns(50, 300_001)));
+
+    expect(report.longChainSessions).toEqual([
+      { session: 'chain-se', turnsOver: 50, firstOverTurn: 1 },
+    ]);
+  });
+
+  it('does not flag 50 turns at 299,999 cache read', () => {
+    expect(
+      computeFriction(corpusFrom(mainTurns(50, 299_999))).longChainSessions,
+    ).toEqual([]);
+  });
+
+  it('does not flag 49 turns at 300,001 cache read', () => {
+    expect(
+      computeFriction(corpusFrom(mainTurns(49, 300_001))).longChainSessions,
+    ).toEqual([]);
+  });
+
+  it('counts non-consecutive turns and numbers the first from 1', () => {
+    const text = [
+      mainTurns(3, 10),
+      mainTurns(25, 400_000),
+      mainTurns(2, 10),
+      mainTurns(25, 400_000),
+    ].join('\n');
+
+    expect(computeFriction(corpusFrom(text)).longChainSessions).toEqual([
+      { session: 'chain-se', turnsOver: 50, firstOverTurn: 4 },
+    ]);
+  });
+
+  it('handles a main chain of 200,000 turns', () => {
+    const report = computeFriction(corpusFrom(mainTurns(200_000, 400_000)));
+
+    expect(report.longChainSessions).toEqual([
+      { session: 'chain-se', turnsOver: 200_000, firstOverTurn: 1 },
+    ]);
+  });
+});
+
+describe('renderFriction long chains', () => {
+  const base: FrictionReport = {
+    compactedSessions: [],
+    bulkByTool: [],
+    retryRuns: [],
+    denials: [],
+    interrupts: 0,
+  };
+
+  it('prints the count and one line per flagged session', () => {
+    const lines = renderFriction({
+      ...base,
+      longChainSessions: [
+        { session: 'abcd1234', turnsOver: 61, firstOverTurn: 17 },
+      ],
+    });
+
+    const index = lines.indexOf(
+      '  long main chains (>= 50 turns above 300,000 cache read): 1 session(s)',
+    );
+    expect(index).toBeGreaterThan(-1);
+    expect(lines[index + 1]).toBe(
+      '    abcd1234  61 turns over, consider /clear or compaction before turn 17',
+    );
+  });
+
+  it('prints nothing about long chains when the field is absent', () => {
+    expect(
+      renderFriction(base).some((line) => line.includes('long main chains')),
+    ).toBe(false);
+  });
+});
+
+describe('computeFriction zshErrors', () => {
+  const countOf = (
+    report: FrictionReport,
+    signature: string,
+  ): { main: number; subagent: number } | undefined =>
+    report.zshErrors?.find((row) => row.signature === signature);
+
+  it('counts a Bash result holding a signature whatever its exit', () => {
+    const corpus = corpusFrom(
+      useAndResult('b1', 'Bash', 'zsh: no matches found: *.zz').join('\n'),
+    );
+
+    const report = computeFriction(corpus);
+
+    expect(countOf(report, 'no matches found')).toMatchObject({
+      signature: 'no matches found',
+      main: 1,
+      subagent: 0,
+    });
+    expect(countOf(report, 'command not found')).toMatchObject({ main: 0 });
+  });
+
+  it('counts a result once when its tool use id appears twice, and ignores other tools', () => {
+    const lines = [
+      ...useAndResult('b1', 'Bash', 'zsh: command not found: foo'),
+      ...useAndResult('b1', 'Bash', 'zsh: command not found: foo').slice(1),
+      ...useAndResult('r1', 'Read', 'command not found'),
+    ];
+
+    const report = computeFriction(corpusFrom(lines.join('\n')));
+
+    expect(countOf(report, 'command not found')).toMatchObject({ main: 1 });
+  });
+
+  it('puts a subagent result in the subagent count', () => {
+    const corpus = corpusFrom(useAndResult('b1', 'Bash', 'ok').join('\n'));
+    ingestTranscript(
+      corpus,
+      'sub.jsonl',
+      useAndResult('b2', 'Bash', 'cat: x: No such file or directory').join(
+        '\n',
+      ),
+      corpus.files[0],
+    );
+    ingestTranscript(
+      corpus,
+      'sub2.jsonl',
+      useAndResult('b3', 'Bash', 'no such file or directory').join('\n'),
+      corpus.files[0],
+    );
+
+    const report = computeFriction(corpus);
+
+    expect(countOf(report, 'no such file or directory')).toMatchObject({
+      main: 0,
+      subagent: 1,
+    });
+  });
+
+  it('renders the counts, and renders nothing when the field is absent', () => {
+    const base = computeFriction(corpusFrom(''));
+    const lines = renderFriction({
+      ...base,
+      zshErrors: [{ signature: 'no matches found', main: 3, subagent: 2 }],
+    }).join('\n');
+
+    expect(lines).toContain('zsh errors');
+    expect(lines).toMatch(/no matches found\s+3\s+2/);
+    const { zshErrors: _unused, ...old } = base;
+    expect(renderFriction(old).join('\n')).not.toContain('zsh errors');
+  });
+});

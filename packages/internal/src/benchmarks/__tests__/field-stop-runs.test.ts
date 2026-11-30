@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -569,6 +570,53 @@ describe('field-stop-runs', () => {
         ['fixer-history', 90_000, false],
         ['fixer-history', 90_000, true],
       ],
+    );
+  });
+
+  it('reads every commit of a file history in one git process, never one git show per commit', () => {
+    const { base, projects } = freshDirs();
+    const root = makeRepo(join(base, 'alpha'));
+    const fixer = '.claude/scripts/lint-format-fix.mjs';
+    const pkg = (version: string) =>
+      JSON.stringify({ dependencies: { '@houserules/cli': version } });
+    ['1', '2', '3'].forEach((n, i) => {
+      writeFileEnsuringDirectory(root, fixer, `const a = ${n};\n`);
+      writeFileEnsuringDirectory(root, 'package.json', pkg(`^${n}.0.0`));
+      commit(root, n, `2026-10-0${i + 1}T00:00:00Z`);
+    });
+    writeTranscript(projects, root, 's1', [
+      summary('2026-10-20T00:00:00.000Z', [fixerInfo(1)]),
+    ]);
+    const bin = join(base, 'bin');
+    const log = join(base, 'git.log');
+    const realGit = spawnSync('which', ['git'], {
+      encoding: 'utf8',
+    }).stdout.trim();
+    writeFileEnsuringDirectory(
+      bin,
+      'git',
+      `#!/bin/sh\nprintf '%s\\n' "$3" >> '${log}'\nexec '${realGit}' "$@"\n`,
+    );
+    chmodSync(join(bin, 'git'), 0o755);
+    writeFileSync(log, '');
+
+    const result = spawnSync(
+      process.execPath,
+      [SCRIPT, 'alpha', '--projects-dir', projects],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      },
+    );
+    assert.equal(result.status, 0, result.stderr);
+
+    const verbs = readFileSync(log, 'utf8').split('\n').filter(Boolean);
+    assert.equal(verbs.filter((verb) => verb === 'show').length, 0);
+    assert.equal(verbs.filter((verb) => verb === 'cat-file').length, 2);
+    const repo = itemAt(parseLines(result.stdout).filter(isRepo), 0);
+    assert.deepEqual(
+      repo.fixerHistory.map((v) => v.detached),
+      [false],
     );
   });
 

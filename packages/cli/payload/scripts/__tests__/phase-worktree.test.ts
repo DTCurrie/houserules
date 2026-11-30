@@ -234,6 +234,44 @@ describe('phase-worktree create', () => {
   });
 });
 
+describe('phase-worktree create under a sandbox', () => {
+  it('exits non-zero and names sandbox.filesystem.allowWrite when git is denied the write', () => {
+    const main = mainRepo();
+    const realGit = spawnSync('which', ['git'], {
+      encoding: 'utf8',
+    }).stdout.trim();
+    const bin = mkdtempSync(join(tmpdir(), 'fake-git-'));
+    write(
+      join(bin, 'git'),
+      `#!/bin/sh
+case "$*" in
+  *"worktree add"*)
+    echo "fatal: could not create directory of '.git/worktrees/demo-1': Operation not permitted" >&2
+    exit 128 ;;
+esac
+exec ${realGit} "$@"
+`,
+    );
+    chmodSync(join(bin, 'git'), 0o755);
+
+    const result = spawnSync(
+      process.execPath,
+      [SCRIPT, 'create', 'demo', '1'],
+      {
+        cwd: main,
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      },
+    );
+
+    expect(result.status).toBe(2);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('Operation not permitted');
+    expect(result.stderr).toContain('sandbox.filesystem.allowWrite');
+    expect(result.stderr).toContain(join(main, '.git', 'worktrees'));
+  });
+});
+
 describe('phase-worktree patch', () => {
   it('lists an add, an edit, a delete, and a mode change, and the patch reproduces them', () => {
     const main = mainRepo({ 'gone.txt': 'bye\n', 'run.sh': 'echo hi\n' });
@@ -417,6 +455,26 @@ describe('phase-worktree check', () => {
       stdout: 'check: 0 paths, nothing to apply\n',
       stderr: '',
     });
+  });
+});
+
+describe('phase-worktree check, given space-separated domain roots', () => {
+  it('reads --domain a b the same as --domain=a,b', () => {
+    const main = mainRepo();
+    const root = createWorktree(main);
+    write(join(root, 'src/x.txt'), 'x\n');
+    write(join(root, 'test/y.txt'), 'y\n');
+    write(join(root, 'docs/z.txt'), 'z\n');
+    const patch = patchOf(root);
+
+    const comma = phaseWorktree(['check', patch, '--domain=src,test'], main);
+    const spaced = phaseWorktree(
+      ['check', patch, '--domain', 'src', 'test'],
+      main,
+    );
+
+    expect(comma.stdout).toBe('outside-domain docs/z.txt\n');
+    expect(spaced).toEqual(comma);
   });
 });
 

@@ -31,6 +31,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const EXIT_FAILURE = 1;
+const EXIT_USAGE = 2;
+const ACCEPTED_LEDGER_SCHEMAS = ['agent-ledger@1', 'agent-ledger@2'];
 const CACHE_READ_WEIGHT = 0.1;
 const CACHE_WRITE_WEIGHT = 1.25;
 const CACHE_WRITE_1H_WEIGHT = 2;
@@ -121,7 +124,7 @@ if (!ledgerFlag || !reportsFlag || !projectsFlag) {
   console.error(
     `check-agent-ledger: missing --ledger, --reports, or --projects-root\n${USAGE}`,
   );
-  process.exit(2);
+  process.exit(EXIT_USAGE);
 }
 const ledgerPath: string = ledgerFlag;
 const reportsDir: string = reportsFlag;
@@ -130,14 +133,14 @@ const parsedLedger: unknown = JSON.parse(readFileSync(ledgerPath, 'utf8'));
 const ledgerSchema = isJson(parsedLedger) ? parsedLedger.schema : undefined;
 if (
   typeof ledgerSchema !== 'string' ||
-  !['agent-ledger@1', 'agent-ledger@2'].includes(ledgerSchema)
+  !ACCEPTED_LEDGER_SCHEMAS.includes(ledgerSchema)
 ) {
   console.error(`check-agent-ledger: unsupported schema ${ledgerSchema}`);
-  process.exit(2);
+  process.exit(EXIT_USAGE);
 }
 if (!isLedger(parsedLedger)) {
   console.error('check-agent-ledger: the ledger file is malformed');
-  process.exit(2);
+  process.exit(EXIT_USAGE);
 }
 const ledger: Ledger = parsedLedger;
 const projectsDir = join(
@@ -340,6 +343,6 @@ checkStandaloneCopy();
 if (failures.length) {
   console.log(`FAIL: ${failures.length} check(s)`);
   for (const failure of failures) console.log(`  ${failure}`);
-  process.exit(1);
+  process.exit(EXIT_FAILURE);
 }
 console.log('PASS: all checks');
