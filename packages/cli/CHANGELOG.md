@@ -1,5 +1,26 @@
 # @houserules/cli
 
+## 0.22.0
+
+### Minor Changes
+
+- 2a60188: report friction counts Bash results by zsh error signature, split main and subagent, and exports the counts.
+- 2a60188: Under zsh, the Bash guard blocks an unquoted --flag=GLOB word such as --include=*.ts and names the quoted form.
+- 2a60188: doctor warns when Read or Bash results passed the trim cap in 14 days and tool-output-trim is absent.
+- 2dbbe26: Add the `worktree` phase signal, set by planners for concurrent phases: `/orchestrate` runs them in parallel git worktrees.
+- 2a60188: report flags sessions whose main chain ran 50 or more turns above 300,000 cache read, with a /clear point.
+- 2a60188: plan-state set writes milestone step status, gate state, and log lines, and lints the files each write touches.
+- 2a60188: report --export records each slow Stop run's session and time, one record per subagent, and reads bannerless sessions as unknown.
+
+### Patch Changes
+
+- 2a60188: report --export keeps a dispatched Stop hook's joined script names as one row.
+- 2a60188: diff-size --paths and phase-worktree check --domain accept space-separated roots as well as comma-separated.
+- 2a60188: The Bash guard allows a chained git init, add, and commit on a fresh throwaway repo.
+- 2a60188: verify-changed and ready end the turn on a background run instead of waiting with sleep calls.
+- 2a60188: CLI output written to a pipe is no longer cut at 64 KiB on macOS.
+- 2a60188: phase-worktree create names the sandbox setting to change when a Bash sandbox denies its git write.
+
 ## 0.21.1
 
 ### Patch Changes
