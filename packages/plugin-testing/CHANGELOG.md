@@ -1,5 +1,11 @@
 # @houserules/plugin-testing
 
+## 0.3.8
+
+### Patch Changes
+
+- 2a60188: Testing rules say an async read waits on its subsystem's readiness signal, and a WebGL test waits for the scene.
+
 ## 0.3.7
 
 ### Patch Changes
