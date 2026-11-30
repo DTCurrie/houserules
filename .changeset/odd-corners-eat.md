@@ -2,4 +2,4 @@
 '@houserules/cli': minor
 ---
 
-Add the `worktree` phase signal: `/orchestrate` runs such phases in parallel git worktrees, even on a shared domain.
+Add the `worktree` phase signal, set by planners for concurrent phases: `/orchestrate` runs them in parallel git worktrees.

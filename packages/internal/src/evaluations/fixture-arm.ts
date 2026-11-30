@@ -11,6 +11,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { git, sha256 } from './assemble.ts';
+import { resolveSuiteDir } from './build-suite.ts';
 import {
   NO_VALIDITY_AGENT,
   judgeValidity,
@@ -268,8 +269,9 @@ function readArmDir(
 export function loadArmFixture(
   fixtureDir: string,
   armName: string,
+  partsDir?: string,
 ): ArmFixture {
-  const dir = resolve(fixtureDir);
+  const dir = resolveSuiteDir(resolve(fixtureDir), partsDir);
   const where = join(dir, EVAL_JSON);
   const spec = readJsonFile(where);
   if (!isRecord(spec)) throw new Error(`${where} is not a JSON object`);

@@ -767,7 +767,7 @@ describe('checkPhaseSchedule', () => {
       expect(findings.map((finding) => [finding.level, finding.msg])).toEqual([
         [
           'error',
-          'phases 2 and 3 can run concurrently, but their Domain roots overlap: `x` (phase 2) and `x/y` (phase 3)',
+          'phases 2 and 3 can run concurrently, but their Domain roots overlap: `x` (phase 2) and `x/y` (phase 3), mark both worktree or order them with After',
         ],
       ]);
     },

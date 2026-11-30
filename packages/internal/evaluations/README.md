@@ -66,7 +66,7 @@ samples. `<dir>/eval.json` names the `init --yes --modules` list, the `plugins` 
 `validityAgent`, the `collect` paths, and `arms.<name>` as `{ prompt, overlay?, repo?, model? }`, paths
 relative to `<dir>`.
 
-Each sample is a copy of `<dir>/repo/`, with the arm's `repo` directory, when set, copied over it
+Each sample is a copy of the assembled `<dir>/repo/`, with the arm's `repo` directory, when set, copied over it
 before the fixture commit, so files one arm needs stay out of every other arm's sample. With plugins, a first `init --yes --modules core` seeds
 the config, the runner adds each plugin as `{ "name": "<absolute path>", "alias": "<alias>" }`,
 and a second `init` installs the full list. The arm's overlay mirrors paths under `.claude/` and
@@ -117,6 +117,24 @@ session stops at startup instead of running Bash unsandboxed. Native Windows can
 and Linux and WSL2 need `bubblewrap` and `socat`. Claude Code documents the proxy's handling of
 unlisted hosts per permission mode, and the strict deny key is read only from user or managed
 settings, so a host-level refusal in every mode is not guaranteed.
+
+## Shared parts
+
+A part is a directory under `evaluations/fixtures/`, such as `fixtures/sample-repo/`. A suite names the parts it mounts in `suite.json`:
+
+```json
+{ "parts": [{ "part": "sample-repo", "at": "repo" }] }
+```
+
+`at` is a path inside the suite. The part's files appear there when the suite is assembled. A suite file overrides the part file at the same path, so a suite keeps only what differs. `suite.json` itself is not copied into the assembled tree.
+
+The harness assembles a suite that has a `suite.json` into a temp directory before `--fixture` and the orchestrate-report run read it. To assemble by hand:
+
+```sh
+node packages/internal/src/evaluations/build-suite.ts <suite> <out>
+```
+
+`<out>` must be absent or empty.
 
 ## Actions
 

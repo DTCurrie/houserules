@@ -6,15 +6,17 @@ import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const FIXTURE = join(
+import { buildSuite } from '../build-suite.ts';
+
+const SUITES = join(
   dirname(fileURLToPath(import.meta.url)),
   '..',
   '..',
   '..',
   'evaluations',
   'suites',
-  'flat-vs-nested',
 );
+const FIXTURE = join(SUITES, 'flat-vs-nested');
 const NESTED_OVERLAY = join(
   'overlay',
   'skills',
@@ -47,17 +49,26 @@ function rowOf(rows: Record<string, ScoreRow>, key: string): ScoreRow {
   return row;
 }
 
+function assembleSelftestScript(): string {
+  const root = mkdtempSync(join(tmpdir(), 'hr-flat-vs-nested-suites-'));
+  temps.push(root);
+  buildSuite(FIXTURE, join(root, 'flat-vs-nested'));
+  buildSuite(
+    join(SUITES, 'orchestrate-report'),
+    join(root, 'orchestrate-report'),
+  );
+  return join(root, 'flat-vs-nested', 'make-selftest.mjs');
+}
+
 function scoreSelftest(): {
   rows: Record<string, ScoreRow>;
   summaries: string[];
 } {
   const out = mkdtempSync(join(tmpdir(), 'hr-flat-vs-nested-score-'));
   temps.push(out);
-  const built = spawnSync(
-    process.execPath,
-    [join(FIXTURE, 'make-selftest.mjs'), out],
-    { encoding: 'utf8' },
-  );
+  const built = spawnSync(process.execPath, [assembleSelftestScript(), out], {
+    encoding: 'utf8',
+  });
   assert.equal(built.status, 0, built.stderr);
   const scored = spawnSync(
     process.execPath,

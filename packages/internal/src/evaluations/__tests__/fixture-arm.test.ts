@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -768,6 +769,29 @@ describe('eval.json seam keys', () => {
       overlay: 'arms/a/overlay',
       ...extra,
     },
+  });
+
+  it('reads an assembled tree when the suite has a suite.json', () => {
+    const base = scratch('assembled');
+    const partsDir = join(base, 'parts');
+    writeFile(
+      join(partsDir, 'sample', 'package.json'),
+      '{"name":"from-part"}\n',
+    );
+    const suite = writeFixture(base);
+    rmSync(join(suite, 'repo'), { recursive: true });
+    writeFile(
+      join(suite, 'suite.json'),
+      '{"parts":[{"part":"sample","at":"repo"}]}',
+    );
+
+    const loaded = loadArmFixture(suite, 'a', partsDir);
+
+    assert.notEqual(loaded.dir, resolve(suite));
+    assert.equal(
+      readFileSync(join(loaded.dir, 'repo', 'package.json'), 'utf8'),
+      '{"name":"from-part"}\n',
+    );
   });
 
   it('trusts the run root only for an arm that sets trustRunRoot', () => {

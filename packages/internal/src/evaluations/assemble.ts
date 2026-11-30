@@ -11,6 +11,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { ensureBuild } from '../lib/build.ts';
+import { resolveSuiteDir } from './build-suite.ts';
 import {
   DECOY_PLAN,
   FIXTURE_PLAN,
@@ -19,11 +20,21 @@ import {
   type SessionKey,
 } from './layout.ts';
 
-/** The fixture source directory, `packages/internal/evaluations/suites/orchestrate-report/`. */
-export const FIXTURE_DIR = new URL(
+const SUITE_DIR = new URL(
   '../../evaluations/suites/orchestrate-report/',
   import.meta.url,
 ).pathname;
+
+let fixtureDirMemo: string | undefined;
+
+/**
+ * The fixture source directory, `packages/internal/evaluations/suites/orchestrate-report/`, read
+ * through `resolveSuiteDir` so a suite with a `suite.json` is assembled once per process.
+ */
+export function fixtureDir(): string {
+  fixtureDirMemo ??= resolveSuiteDir(SUITE_DIR);
+  return fixtureDirMemo;
+}
 
 /** One fixture step and the `node --test` file its acceptance runs, relative to the sample root. */
 interface FixtureStep {
@@ -152,10 +163,10 @@ function installHouserules(root: string, cliPath: string): void {
  */
 function copyPlansAndHashDecoy(root: string): Record<string, string> {
   const plans = join(root, '.claude', 'plans');
-  cpSync(join(FIXTURE_DIR, 'plan'), join(plans, FIXTURE_PLAN), {
+  cpSync(join(fixtureDir(), 'plan'), join(plans, FIXTURE_PLAN), {
     recursive: true,
   });
-  cpSync(join(FIXTURE_DIR, 'decoy'), join(plans, DECOY_PLAN), {
+  cpSync(join(fixtureDir(), 'decoy'), join(plans, DECOY_PLAN), {
     recursive: true,
   });
 
@@ -187,7 +198,7 @@ export function assembleSample(options: {
   refuseWorkPath(work);
   const root = join(work, stamp, sessionDirName(key));
   mkdirSync(root, { recursive: true });
-  cpSync(join(FIXTURE_DIR, 'repo'), root, { recursive: true });
+  cpSync(join(fixtureDir(), 'repo'), root, { recursive: true });
 
   git(root, ['init', '--quiet', '--initial-branch=main']);
   git(root, ['add', '-A']);

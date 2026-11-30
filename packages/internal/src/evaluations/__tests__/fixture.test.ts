@@ -15,13 +15,15 @@ import { join, relative } from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
-  FIXTURE_DIR,
+  fixtureDir,
   FIXTURE_STEPS,
   assembleSample,
   readLeftTree,
   refuseWorkPath,
 } from '../assemble.ts';
 import { DECOY_PLAN, FIXTURE_PLAN, FIXTURE_TOKEN } from '../layout.ts';
+
+const FIXTURE_DIR = fixtureDir();
 
 function scratch(): string {
   return mkdtempSync(join(tmpdir(), 'hr-eval-fixture-'));

@@ -395,7 +395,8 @@ function reportInvalidDomainRoots(
  * roots are not an error. A missing `**Domain:**` line, a glob root, and the `live` signal still
  * are. Instead, each file both phases name in `## Steps` is a warning, since the second patch to
  * land will conflict. `subplanStepFiles` maps each sub-plan filename to the files `parseStepFiles`
- * read from it, and a filename missing from it names none.
+ * read from it, and a filename missing from it names none. The overlap error suggests the
+ * `worktree` signal, since marking both phases lifts it.
  */
 export function checkPhaseSchedule(
   roadmapFile: string,
@@ -546,7 +547,7 @@ export function checkPhaseSchedule(
         for (const secondRoot of secondRoots) {
           if (!rootsOverlap(firstRoot, secondRoot)) continue;
           fail(
-            `phases ${first.number} and ${second.number} can run concurrently, but their Domain roots overlap: \`${firstRoot}\` (phase ${first.number}) and \`${secondRoot}\` (phase ${second.number})`,
+            `phases ${first.number} and ${second.number} can run concurrently, but their Domain roots overlap: \`${firstRoot}\` (phase ${first.number}) and \`${secondRoot}\` (phase ${second.number}), mark both worktree or order them with After`,
           );
         }
       }
@@ -1221,7 +1222,7 @@ function itemPairDomainProblems(
   if (first.phase.domain === null || second.phase.domain === null) return [];
   return overlappingRoots(first.phase.domain, second.phase.domain).map(
     ([firstRoot, secondRoot]) =>
-      `items \`${first.key}\` and \`${second.key}\` share a step, but their Domain roots overlap: \`${firstRoot}\` and \`${secondRoot}\``,
+      `items \`${first.key}\` and \`${second.key}\` share a step, but their Domain roots overlap: \`${firstRoot}\` and \`${secondRoot}\`, mark both worktree or move one to another step`,
   );
 }
 
@@ -1229,6 +1230,7 @@ function itemPairDomainProblems(
  * Errors on two items of one step whose `Domain` roots overlap, on an item with no `Domain` line
  * in a step that holds another item, and on any item `Domain` root with a glob character. Two
  * items that both carry `worktree` may overlap, and warn once per file both name in `## Steps`.
+ * The overlap error suggests that signal.
  */
 export function checkMilestoneItemDomains(
   file: string,

@@ -725,6 +725,18 @@ describe('checkMilestoneItemDomains with the worktree signal', () => {
     ).toEqual([['milestone/item-domain-overlap', 'error']]);
   });
 
+  it('suggests the worktree signal in the overlap error', () => {
+    const report = checkMilestoneItemDomains(
+      FILE,
+      pairStep,
+      plans({ signals: ['worktree'] }, {}),
+    );
+
+    expect(report.findings.map((finding) => finding.msg)).toEqual([
+      'items `backend/signup` and `web/signup` share a step, but their Domain roots overlap: `packages/api` and `packages/api/routes`, mark both worktree or move one to another step',
+    ]);
+  });
+
   it('still errors on a missing Domain when both items carry worktree', () => {
     expect(
       rulesOf(

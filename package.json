@@ -316,6 +316,7 @@
         "packages/internal/src/health-check/gather/SCHEMA.md",
         "packages/internal/benchmarks/fixtures/**",
         "packages/internal/evaluations/suites/**",
+        "packages/internal/evaluations/fixtures/**",
         ".github/workflows/eval-probes.yml",
         "packages/cli/payload/agents/phase-orchestrator.md",
         "packages/cli/src/commands/report/model-prices.ts",

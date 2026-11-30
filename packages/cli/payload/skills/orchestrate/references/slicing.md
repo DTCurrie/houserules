@@ -245,10 +245,9 @@ every worker pays a cold acceptance boot.
   layer down that is the phase-orchestrator's job, and it has the tool only when
   `orchestrate.orchestratorTools` lists it. Without that, return `BLOCKED` naming the tool, and the
   main conversation runs the phase flat as `nested.md` describes.
-- **Worktree isolation.** Slices inside a phase share its tree under disjoint `owns`. Correct
-  slicing is cheaper than merging, and wanting a worktree per slice usually means the slices were
-  drawn wrong. A whole phase that needs its own checkout takes the `worktree` signal, which
-  `worktree-phases.md` carries.
+- **Worktree isolation.** Slices inside a phase share its tree under disjoint `owns`. Wanting a
+  worktree per slice usually means the slices were drawn wrong. Phases that can run together take
+  the `worktree` signal by default, which `worktree-phases.md` carries.
 - **Pre-slicing skills.** `/blast-radius` is for wide phases, so a small phase never pays for a
   fan-out map. `/sweep` takes a rote, repo-wide step (an import rename, an API swap) as one unit, which
   keeps the two fan-out models distinct.
