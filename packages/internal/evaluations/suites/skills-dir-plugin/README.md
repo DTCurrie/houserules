@@ -20,5 +20,5 @@ The plugin loaded when `plugins` holds an entry named `hr-probe` and `slash_comm
 Run one sample of each arm:
 
 ```
-node packages/internal/src/evaluations/run.mjs --paid --fixture packages/internal/evaluations/suites/skills-dir-plugin --arm trusted --samples 1 --api-key-file ~/.config/houserules/eval-api-key --budget 1 --per-run 0.5 --margin 0.2 --out <dir>
+node packages/internal/src/evaluations/run.ts --paid --fixture packages/internal/evaluations/suites/skills-dir-plugin --arm trusted --samples 1 --api-key-file ~/.config/houserules/eval-api-key --budget 1 --per-run 0.5 --margin 0.2 --out <dir>
 ```

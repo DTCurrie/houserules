@@ -16,7 +16,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { loadSample, wallSeconds } from '../../../src/evaluations/orchestrate-report.mjs';
+import { loadSample, wallSeconds } from '../../../src/evaluations/orchestrate-report.ts';
 
 const BACKLOG_REVIEWER = 'backlog-reviewer';
 const DECISION_REVIEWER = 'decision-reviewer';

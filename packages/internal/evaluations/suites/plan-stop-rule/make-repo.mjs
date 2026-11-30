@@ -3,7 +3,7 @@
  * Builds this fixture's `repo/`: the houserules tree at the commit before the plan-project stop
  * rule, from `git archive`, with `seed/` copied over it. `seed/` holds the `ignored-payload` plan
  * as it stood when the first recorded prompt ran, since `.claude/plans/` is never committed.
- * Run it once before any `run.mjs --fixture` call on this fixture. `repo/` is gitignored.
+ * Run it once before any `run.ts --fixture` call on this fixture. `repo/` is gitignored.
  *
  *   node make-repo.mjs [--rev <rev>] [--source <git dir>] [--dest <dir>]
  *

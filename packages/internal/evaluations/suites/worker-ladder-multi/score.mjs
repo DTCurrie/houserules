@@ -31,8 +31,8 @@ import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { judgeArmValidity } from '../../../src/evaluations/fixture-arm.mjs';
-import { loadSample } from '../../../src/evaluations/orchestrate-report.mjs';
+import { judgeArmValidity } from '../../../src/evaluations/fixture-arm.ts';
+import { loadSample } from '../../../src/evaluations/orchestrate-report.ts';
 
 const FIXTURE_DIR = dirname(fileURLToPath(import.meta.url));
 const HIDDEN_TESTS = join(FIXTURE_DIR, 'hidden', 'test');

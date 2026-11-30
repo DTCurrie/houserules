@@ -34,8 +34,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { judgeArmValidity } from '../../../src/evaluations/fixture-arm.mjs';
-import { loadSample, wallSeconds } from '../../../src/evaluations/orchestrate-report.mjs';
+import { judgeArmValidity } from '../../../src/evaluations/fixture-arm.ts';
+import { loadSample, wallSeconds } from '../../../src/evaluations/orchestrate-report.ts';
 import {
   parseFailingLeaves,
   resolveCost,

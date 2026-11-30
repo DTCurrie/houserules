@@ -4,7 +4,7 @@ Measures how long houserules' code takes to run, on a build of a named commit. E
 timed as a whole process, node startup included, because that is what a user pays per hook call.
 
 ```sh
-node packages/internal/src/benchmarks/run.mjs --suite <hooks|cli|scripts|all> --out <file> [--commit <rev>] [--smoke]
+node packages/internal/src/benchmarks/run.ts --suite <hooks|cli|scripts|all> --out <file> [--commit <rev>] [--smoke]
 ```
 
 | Flag       | Default  | Meaning                                                             |
@@ -29,7 +29,7 @@ profiles instead, because their shares hold under load.
 ## Profiling one case
 
 ```sh
-node packages/internal/src/benchmarks/run.mjs --profile <suite/case> [--commit <rev>] [--runs <n>] [--top <n>] [--interval <us>] [--out <file>]
+node packages/internal/src/benchmarks/run.ts --profile <suite/case> [--commit <rev>] [--runs <n>] [--top <n>] [--interval <us>] [--out <file>]
 ```
 
 This runs one case under node's CPU profiler instead of timing it, and prints the top frames by
@@ -94,28 +94,28 @@ fixture. Each runs from a file or piped over ssh. A shell that ssh starts for a 
 interactive and may skip the profile that puts `node` on the PATH. If the remote side answers
 `command not found: node`, name node by the full path `command -v node` prints on that machine.
 
-- `packages/internal/src/benchmarks/field-stop-runs.mjs` reads Claude Code transcripts and writes every
+- `packages/internal/src/benchmarks/field-stop-runs.ts` reads Claude Code transcripts and writes every
   `lint-format-fix` Stop run as `stop-runs@1` JSON Lines on stdout. It changes nothing. Paths
   in the output show the home directory as `~` and the user name as `<user>`, so a run piped
   from another machine carries no username. `--home <dir>` overrides the home directory.
-  - `node packages/internal/src/benchmarks/field-stop-runs.mjs <repo>... [--projects-dir <dir>] [--home <dir>]`
-  - `node --input-type=module - <repo>... < packages/internal/src/benchmarks/field-stop-runs.mjs`
-- `packages/internal/src/benchmarks/field-repro.mjs` times the steps the fixer would plan for a dirty set, once each,
+  - `node packages/internal/src/benchmarks/field-stop-runs.ts <repo>... [--projects-dir <dir>] [--home <dir>]`
+  - `node --input-type=module-typescript - <repo>... < packages/internal/src/benchmarks/field-stop-runs.ts`
+- `packages/internal/src/benchmarks/field-repro.ts` times the steps the fixer would plan for a dirty set, once each,
   in check mode, and writes `fix-repro@1` JSON Lines. It changes no file in the checkout. Run it
   from the checkout's root. A step whose spawn fails, is killed, or exits non-zero writes
   `durationMs: null` and an `error` string. Count only lines with `error: null` as timed runs.
-  - `node packages/internal/src/benchmarks/field-repro.mjs <path>...`
-  - `node --input-type=module - <path>... < packages/internal/src/benchmarks/field-repro.mjs`
+  - `node packages/internal/src/benchmarks/field-repro.ts <path>...`
+  - `node --input-type=module-typescript - <path>... < packages/internal/src/benchmarks/field-repro.ts`
 
 ## Verify jobs probe
 
-`packages/internal/src/benchmarks/verify-jobs.mjs` times one multi-package verify scope two ways, on the live
+`packages/internal/src/benchmarks/verify-jobs.ts` times one multi-package verify scope two ways, on the live
 checkout. The serial arm runs its package jobs one after another, as `verify-changed` does today.
 The concurrent arm starts every job at once. A job is `<runner> --filter <pkg> run <command>` for
 each command in turn, stopping at the first failure.
 
 ```sh
-node packages/internal/src/benchmarks/verify-jobs.mjs [--packages a,b,c] [--rounds 5] [--json <file>] [--dry-run]
+node packages/internal/src/benchmarks/verify-jobs.ts [--packages a,b,c] [--rounds 5] [--json <file>] [--dry-run]
 ```
 
 | Flag             | Default                                                   | Meaning                                              |
@@ -229,19 +229,19 @@ All times are milliseconds, unrounded.
 
 | File                   | Exports                                                                                              |
 | ---------------------- | ---------------------------------------------------------------------------------------------------- |
-| `run.mjs`              | the command above                                                                                    |
-| `build.mjs`            | `ensureBuild`, `findBuild`, `findNewestBuild`, `ensureNewestBuild`, `defaultCacheDir`, `BUILD_STEPS` |
-| `stats.mjs`            | `GATE`, `summarize`, `gateVerdict`                                                                   |
-| `machine.mjs`          | `machineFacts`                                                                                       |
-| `timing.mjs`           | `measureCase`, `CaseError`                                                                           |
-| `profile.mjs`          | `profileCase`, `mergeProfiles`, `selfTimeByFrame`                                                    |
-| `verify-jobs.mjs`      | the verify jobs probe above                                                                          |
+| `run.ts`              | the command above                                                                                    |
+| `build.ts`            | `ensureBuild`, `findBuild`, `findNewestBuild`, `ensureNewestBuild`, `defaultCacheDir`, `BUILD_STEPS` |
+| `stats.ts`            | `GATE`, `summarize`, `gateVerdict`                                                                   |
+| `machine.ts`          | `machineFacts`                                                                                       |
+| `timing.ts`           | `measureCase`, `CaseError`                                                                           |
+| `profile.ts`          | `profileCase`, `mergeProfiles`, `selfTimeByFrame`                                                    |
+| `verify-jobs.ts`      | the verify jobs probe above                                                                          |
 | `suites/index.mjs`     | `SUITES`, a map from suite name to a lazy import                                                     |
 | `suites/<name>.mjs`    | `cases`                                                                                              |
 | `fixtures/<name>/`     | static fixture files for that suite only                                                             |
-| `__tests__/*.test.mjs` | one test file per module, run by `test:scripts`                                                      |
+| `__tests__/*.test.ts` | one test file per module, run by `test:scripts`                                                      |
 
-### `build.mjs`
+### `build.ts`
 
 - `ensureBuild(rev, { repoDir, cacheDir = defaultCacheDir(repoDir), steps = BUILD_STEPS })`
   resolves `rev` to a full sha in `repoDir`. On a cache hit it returns
@@ -277,7 +277,7 @@ their build from those markers alone, so a wireit cache hit means the same build
 The build may be of an older commit than `HEAD`. Uncommitted edits never reach it, as for any
 bench run.
 
-### `stats.mjs`
+### `stats.ts`
 
 - `GATE` is `{ statistic: 'relMad', threshold: 0.05, minSamples: 10 }`.
 - `summarize(samplesMs)` returns `{ n, median, p95, mad, relMad, min, max }` as defined above. It
@@ -285,12 +285,12 @@ bench run.
 - `gateVerdict(stats, gate = GATE)` returns `'insufficient'` when `stats.n < gate.minSamples`,
   `'fail'` when `stats.relMad > gate.threshold`, otherwise `'pass'`.
 
-### `machine.mjs`
+### `machine.ts`
 
 - `machineFacts(commit)` returns the `machine` object in the schema. It never throws. A fact it
   cannot read is `'unknown'`.
 
-### `timing.mjs`
+### `timing.ts`
 
 - `measureCase(benchCase, { warmup, runs })` runs `benchCase.beforeEach` before every run, untimed,
   then spawns the case. Warmup runs are discarded. It returns `{ samplesMs }` with `runs` entries.
@@ -307,7 +307,7 @@ bench run.
   wiring never names a script the build lacks.
 - `repoDir`: the live repository, for git history the build tree lacks, such as the build
   commit's tracked files. Read it, never write it.
-- `workDir`: an empty temporary directory this suite may write fixtures under. `run.mjs` creates it
+- `workDir`: an empty temporary directory this suite may write fixtures under. `run.ts` creates it
   and removes it after the suite.
 
 A `BenchCase` is:

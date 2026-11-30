@@ -4,7 +4,7 @@ PAID. Measures whether a skill's `description` alone routes a natural-phrasing p
 skill, under `claude plugin eval`. One case per payload skill in `cases/<skill>/`, 6 runs each, a
 `tool_used: Skill` grader (skill fired) and an `llm` grader (the request was actually worked).
 
-This is not an `eval.json` fixture for `packages/internal/src/evaluations/run.mjs`. `make-plugin.mjs` assembles the
+This is not an `eval.json` fixture for `packages/internal/src/evaluations/run.ts`. `make-plugin.mjs` assembles the
 plugin at run time (manifest, skills copied from the payload, `cases/` as `evals/`), so no copy of
 a SKILL.md is committed.
 

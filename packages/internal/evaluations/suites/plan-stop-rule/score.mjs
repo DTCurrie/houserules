@@ -18,8 +18,8 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 
-import { judgeArmValidity } from '../../../src/evaluations/fixture-arm.mjs';
-import { loadSample } from '../../../src/evaluations/orchestrate-report.mjs';
+import { judgeArmValidity } from '../../../src/evaluations/fixture-arm.ts';
+import { loadSample } from '../../../src/evaluations/orchestrate-report.ts';
 
 const PLANS_PATH = '.claude/plans/';
 const SEEDED_PLAN = 'ignored-payload';

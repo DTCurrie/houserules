@@ -1,8 +1,8 @@
 # Baseline schema
 
-Fixed once, reused by every health pass. `parse-usage-report.mjs` writes one usage JSON file per
+Fixed once, reused by every health pass. `parse-usage-report.ts` writes one usage JSON file per
 report document, given as its `<out.json>` argument, against the `usage` key list.
-`agent-ledger.mjs` writes one ledger file per machine, given as `--out`, against the
+`agent-ledger.ts` writes one ledger file per machine, given as `--out`, against the
 `agent-ledger` key list. A pass's analysis scripts read these keys and no others.
 
 A change to a key list is a new schema version, written here first, with the old version kept.
@@ -10,7 +10,7 @@ A change to a key list is a new schema version, written here first, with the old
 ## How a script checks its output
 
 Each script reads this file at run time and takes the fenced block whose info string is
-`keys usage` or `keys agent-ledger`. A copy of `agent-ledger.mjs` run away from this directory
+`keys usage` or `keys agent-ledger`. A copy of `agent-ledger.ts` run away from this directory
 carries the same list embedded, and asserts the embedded copy matches this file when the file is
 beside it.
 
@@ -378,7 +378,7 @@ Three gather scripts write JSON whose shape lives in the script, not in a key li
 them reads this file at run time, and nothing checks their output against it. Each script's header
 comment states its shape, and a change to that shape bumps the version string in the script.
 
-- `waste-audit@4`, printed on stdout by `waste-audit.mjs`. `unpricedModels` lists each model the
+- `waste-audit@4`, printed on stdout by `waste-audit.ts`. `unpricedModels` lists each model the
   report command's price table does not know. Requests from those models count as zero cost, so a
   non-empty list means the cost totals are understated. A request's span starts at the latest
   `api-request` record after its latest user record, or at that user record when none follows it.
@@ -402,10 +402,10 @@ comment states its shape, and a change to that shape bumps the version string in
   output was empty, followed within five Bash calls by a grep for the same pattern that returned
   matches. The kind counts the empty call, which is the waste an ignore file causes when a search
   starts at or above a gitignored directory.
-- `doc-conformance@1`, written to `--json` by `doc-conformance.mjs`.
-- `wait-timeline@2`, written to `--json` by `wait-timeline.mjs`. Each `waits[]` element keeps
+- `doc-conformance@1`, written to `--json` by `doc-conformance.ts`.
+- `wait-timeline@2`, written to `--json` by `wait-timeline.ts`. Each `waits[]` element keeps
   `endedBy`, the event that ended the wait, beside `awaited`, the event the waiter was blocked on.
   The two differ only when the waiter's own timer ended a wait while it was still owed something.
   `charge` is `runtime` when `endedBy` is an `interim` label and `wait` otherwise. A keepalive is a
-  command `keepalive.mjs` accepts, a bare `sleep` or the bounded wait loop. Run in the background,
+  command `keepalive.ts` accepts, a bare `sleep` or the bounded wait loop. Run in the background,
   it ends a wait as `keepalive <task>`, and run in the foreground, as `sleep`.

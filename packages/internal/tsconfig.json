@@ -4,6 +4,8 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "noEmit": true,
+    "allowJs": true,
+    "checkJs": false,
     "allowImportingTsExtensions": true,
     "rewriteRelativeImportExtensions": true,
     "erasableSyntaxOnly": true,
@@ -16,5 +18,6 @@
   },
   // Node runs these sources directly by stripping types, so nothing is emitted. Fixtures and
   // suites sit outside src/ and stay out of the typecheck, since they are measured inputs.
+  // `allowJs` with `checkJs` off lets a source import a suite's `.mjs` without checking it.
   "include": ["src/**/*.ts", "vitest.config.ts"]
 }

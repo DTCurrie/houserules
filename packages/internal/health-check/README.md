@@ -12,7 +12,7 @@ tracked path, as `node packages/internal/src/health-check/<path>` from the repo 
 
 - `synthesis-template.md`: the `##` headings of a synthesis, in order.
 - `gather/`: the gather scripts. See `gather/README.md`.
-- `closeout/`: the closeout scripts. `metrics-table.mjs` prints the before and after table.
+- `closeout/`: the closeout scripts. `metrics-table.ts` prints the before and after table.
 
 ## Build the synthesis
 
@@ -48,6 +48,6 @@ captures. Any value a capture lacks prints `not captured`. A wrong argument coun
 file exits 2.
 
 ```
-node packages/internal/src/health-check/closeout/metrics-table.mjs <before-doctor> <after-doctor> \
+node packages/internal/src/health-check/closeout/metrics-table.ts <before-doctor> <after-doctor> \
   [<before-report> <after-report>]
 ```

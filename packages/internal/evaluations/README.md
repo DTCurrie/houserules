@@ -10,7 +10,7 @@ This check is not part of `pnpm test` or any default gate. A session spends real
 ## Free run
 
 ```sh
-node packages/internal/src/evaluations/run.mjs [--work <dir>] [--rev <rev>]
+node packages/internal/src/evaluations/run.ts [--work <dir>] [--rev <rev>]
 ```
 
 Without `--paid` the run builds the CLI at `--rev`, assembles one sample, runs its `plan-lint`,
@@ -25,13 +25,13 @@ Every paid command takes a key file, a budget, a margin, and an output directory
 KEY=(--api-key-file ~/.config/houserules/eval-api-key --budget 5 --margin 0.2 --out <dir>)
 
 # 1. Prove billing and the cap with two haiku probes.
-node packages/internal/src/evaluations/run.mjs --paid --preflight "${KEY[@]}" --per-run 0.02
+node packages/internal/src/evaluations/run.ts --paid --preflight "${KEY[@]}" --per-run 0.02
 
 # 2. Run the samples, and the no-slug session.
-node packages/internal/src/evaluations/run.mjs --paid --samples 3 --no-slug "${KEY[@]}" --per-run 1.5
+node packages/internal/src/evaluations/run.ts --paid --samples 3 --no-slug "${KEY[@]}" --per-run 1.5
 
 # 3. Judge what `--out` holds, with no spend.
-node packages/internal/src/evaluations/run.mjs --verdict-only --out <dir>
+node packages/internal/src/evaluations/run.ts --verdict-only --out <dir>
 ```
 
 Preflight requires `--per-run 0.02`, because probe (b) must reach the cap. The samples need a
@@ -120,8 +120,8 @@ settings, so a host-level refusal in every mode is not guaranteed.
 
 `.github/workflows/eval-probes.yml` runs probes from `workflow_dispatch`. Its inputs are `mode`,
 `fixture`, `arms`, `samples`, `paid`, `per-run`, `margin`, `total-cap`, `max-parallel`,
-`upload-transcripts`, `bench`, and `bench-args`. The scripts it calls are `actions-plan.mjs`, `actions-report.mjs`, and
-`scrub.mjs`, each documented in its own header.
+`upload-transcripts`, `bench`, and `bench-args`. The scripts it calls are `actions-plan.ts`, `actions-report.ts`, and
+`scrub.ts`, each documented in its own header.
 
 ## Billing
 

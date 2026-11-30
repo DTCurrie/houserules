@@ -68,20 +68,20 @@ const config: KnipConfig = {
         'src/lib/repo-root.ts',
         'src/lib/__tests__/repo-root.test.ts',
         // The health-pass audit kit, documented in health-check/README.md and invoked by hand
-        // as `node packages/internal/src/health-check/<script>.mjs`. Nothing imports it.
-        'src/health-check/**/*.mjs',
+        // as `node packages/internal/src/health-check/<script>.ts`. Nothing imports it.
+        'src/health-check/**/*.ts',
         // The benchmark harness, documented in benchmarks/README.md and invoked by hand as
-        // `node packages/internal/src/benchmarks/run.mjs`. Nothing imports it.
-        'src/benchmarks/run.mjs',
+        // `node packages/internal/src/benchmarks/run.ts`. Nothing imports it.
+        'src/benchmarks/run.ts',
         // Field extractors, piped over ssh to another machine as single self-contained files.
         // Nothing in the workspace imports them.
-        'src/benchmarks/field-stop-runs.mjs',
-        'src/benchmarks/field-repro.mjs',
-        'src/benchmarks/verify-jobs.mjs',
+        'src/benchmarks/field-stop-runs.ts',
+        'src/benchmarks/field-repro.ts',
+        'src/benchmarks/verify-jobs.ts',
         // The lib, bench, and eval suites, run by the root `test:scripts` as files of their own.
-        'src/lib/__tests__/*.test.mjs',
-        'src/benchmarks/__tests__/*.test.mjs',
-        'src/evaluations/__tests__/*.test.mjs',
+        'src/lib/__tests__/*.test.ts',
+        'src/benchmarks/__tests__/*.test.ts',
+        'src/evaluations/__tests__/*.test.ts',
       ],
       // Suites and fixtures are measured inputs, loaded by path at run time, never imported.
       ignore: ['fixtures/**', 'benchmarks/**', 'evaluations/**'],

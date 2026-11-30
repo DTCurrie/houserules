@@ -10,11 +10,18 @@
   "wireit": {
     "check": {
       "command": "tsc -p tsconfig.json",
+      "dependencies": [
+        "../cli:build:ts"
+      ],
       "files": [
         "src/**/*.ts",
+        "benchmarks/suites/**/*.mjs",
+        "evaluations/suites/**/*.mjs",
+        "../cli/src/commands/report/model-prices.ts",
         "vitest.config.ts",
         "tsconfig.json",
-        "package.json"
+        "package.json",
+        "!**/node_modules/**"
       ],
       "output": []
     },
