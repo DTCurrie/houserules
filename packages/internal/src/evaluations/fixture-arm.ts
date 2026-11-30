@@ -72,8 +72,10 @@ export interface ArmFixture {
   collect: string[];
   /** The arm's prompt file, verbatim, which becomes the `-p` text. */
   prompt: string;
-  /** The arm's overlay directory, absolute. */
-  overlayDir: string;
+  /** The arm's overlay directory, absolute, or null when the arm sets no `overlay`. */
+  overlayDir: string | null;
+  /** The arm's own repo files, copied over `repo/` before the fixture commit, or null when the arm sets no `repo`. */
+  armRepoDir: string | null;
   /** Whether the child's tools may reach the network, from `eval.json`. */
   isNetworkAllowed: boolean;
   /** Whether the child runs under its own config directory with the trust dialog accepted for the sample root, from the arm's `trustRunRoot`. */
@@ -246,9 +248,22 @@ function readPermissionMode(
   return matched;
 }
 
+/** The directory an arm's `key` names, absolute, or null when the arm sets no `key`. Throws when a named one is absent. */
+function readArmDir(
+  dir: string,
+  arm: Record<string, unknown>,
+  key: 'overlay' | 'repo',
+  armWhere: string,
+): string | null {
+  if (arm[key] === undefined) return null;
+  const armDir = join(dir, requireString(arm, key, armWhere));
+  requireEntry(armDir, 'directory');
+  return armDir;
+}
+
 /**
  * Reads `<fixtureDir>/eval.json` and picks `arms.<armName>`. Throws, naming the field or path,
- * on a missing file, a malformed field, an unknown arm, or a prompt or overlay that is absent.
+ * on a missing file, a malformed field, an unknown arm, or a prompt or named overlay that is absent.
  */
 export function loadArmFixture(
   fixtureDir: string,
@@ -272,7 +287,8 @@ export function loadArmFixture(
   }
   const armWhere = `${where} arms.${armName}`;
   const promptPath = join(dir, requireString(arm, 'prompt', armWhere));
-  const overlayDir = join(dir, requireString(arm, 'overlay', armWhere));
+  const overlayDir = readArmDir(dir, arm, 'overlay', armWhere);
+  const armRepoDir = readArmDir(dir, arm, 'repo', armWhere);
   const armModel =
     arm.model === undefined ? undefined : requireString(arm, 'model', armWhere);
   if (spec.network !== undefined && typeof spec.network !== 'boolean') {
@@ -286,7 +302,6 @@ export function loadArmFixture(
   const settings = readArmSettings(dir, arm, armWhere, isNetworkAllowed);
   requireEntry(join(dir, REPO_DIR), 'directory');
   requireEntry(promptPath, 'file');
-  requireEntry(overlayDir, 'directory');
   return {
     dir,
     arm: armName,
@@ -302,6 +317,7 @@ export function loadArmFixture(
     collect: readCollect(spec.collect, where),
     prompt: readFileSync(promptPath, 'utf8'),
     overlayDir,
+    armRepoDir,
     isNetworkAllowed,
     isRunRootTrusted: arm.trustRunRoot === true,
   };
@@ -375,7 +391,8 @@ function listFiles(dir: string): string[] {
  * Copies the arm's overlay over the sample's `.claude/`. Throws before copying anything when an
  * overlay path names a file the install manifest does not track.
  */
-function applyOverlay(root: string, overlayDir: string): OverlayHash[] {
+function applyOverlay(root: string, overlayDir: string | null): OverlayHash[] {
+  if (overlayDir === null) return [];
   const manifestPath = join(root, MANIFEST_FILE);
   const manifest: unknown = existsSync(manifestPath)
     ? JSON.parse(readFileSync(manifestPath, 'utf8'))
@@ -402,7 +419,8 @@ function applyOverlay(root: string, overlayDir: string): OverlayHash[] {
 }
 
 /**
- * Assembles one arm sample at `<work>/<stamp>/<arm>/sample-<k>/`: copies `repo/`, commits it,
+ * Assembles one arm sample at `<work>/<stamp>/<arm>/sample-<k>/`: copies `repo/` and the arm's
+ * own `repo` files, commits them,
  * installs the fixture's modules, copies the arm's overlay over `.claude/`, then commits the
  * install.
  */
@@ -417,6 +435,9 @@ export function assembleArmSample(options: {
   const root = join(work, stamp, fixture.arm, sessionDirName({ sample }));
   mkdirSync(root, { recursive: true });
   cpSync(join(fixture.dir, REPO_DIR), root, { recursive: true });
+  if (fixture.armRepoDir !== null) {
+    cpSync(fixture.armRepoDir, root, { recursive: true });
+  }
 
   git(root, ['init', '--quiet', '--initial-branch=main']);
   git(root, ['add', '-A']);

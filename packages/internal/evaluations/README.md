@@ -63,14 +63,16 @@ higher `--per-run`.
 `--fixture <dir> --arm <name>` runs one arm of a fixture in place of the orchestrate-report
 samples. `<dir>/eval.json` names the `init --yes --modules` list, the `plugins` as
 `{ path, alias }` with `path` relative to the built `--rev` root, the child's `model`, the
-`validityAgent`, the `collect` paths, and `arms.<name>` as `{ prompt, overlay, model? }`, paths
+`validityAgent`, the `collect` paths, and `arms.<name>` as `{ prompt, overlay?, repo?, model? }`, paths
 relative to `<dir>`.
 
-Each sample is a copy of `<dir>/repo/`. With plugins, a first `init --yes --modules core` seeds
+Each sample is a copy of `<dir>/repo/`, with the arm's `repo` directory, when set, copied over it
+before the fixture commit, so files one arm needs stay out of every other arm's sample. With plugins, a first `init --yes --modules core` seeds
 the config, the runner adds each plugin as `{ "name": "<absolute path>", "alias": "<alias>" }`,
 and a second `init` installs the full list. The arm's overlay mirrors paths under `.claude/` and
 is copied over the install before the install commit. An overlay path the manifest does not
-track stops the run. The arm's prompt file is the `-p` text, and its `model`, when set, replaces
+track stops the run. An arm with no `overlay` key copies nothing, and its `run.json` records
+`overlays` as `[]`. The arm's prompt file is the `-p` text, and its `model`, when set, replaces
 the fixture's. Under `HOUSERULES_EVAL_CLI`, plugin paths resolve against the checkout that
 `cli.js` sits in.
 
