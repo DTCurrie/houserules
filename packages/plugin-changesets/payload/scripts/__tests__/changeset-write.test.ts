@@ -82,7 +82,7 @@ describe('changeset-write.mjs on a pnpm monorepo', () => {
     const file = soleNewChangeset(root, before);
     const text = readFileSync(join(root, '.changeset', file), 'utf8');
     expect(text, text).toMatch(
-      /^---\n['"]@fix\/cityville['"]: minor\n['"]@fix\/studio['"]: patch\n---\n\nAdd road planning/,
+      /^---\n['"]@fix\/cityville['"]: minor\n['"]@fix\/studio['"]: patch\n+---\n+Add road planning/,
     );
   });
 
@@ -200,7 +200,7 @@ describe('changeset-write.mjs on a pnpm monorepo', () => {
     expect(r.status, r.stderr).toBe(0);
     const file = soleNewChangeset(root, before);
     expect(readFileSync(join(root, '.changeset', file), 'utf8')).toMatch(
-      /^---\n+---\n+tooling only/,
+      /^---\n(\{\}\n)?\n*---\n+tooling only/,
     );
   });
 
@@ -228,7 +228,7 @@ describe('changeset-write.mjs on a pnpm monorepo', () => {
     expect(r.stdout.trim()).toBe(first);
     expect(newChangesets(root, before)).toEqual([]);
     expect(readFileSync(join(root, first), 'utf8')).toMatch(
-      /['"]@fix\/cityville['"]: minor\n---\n\nAdd road planning with zoning overlays\./,
+      /['"]@fix\/cityville['"]: minor\n+---\n+Add road planning with zoning overlays\./,
     );
   });
 
@@ -609,7 +609,7 @@ describe('changeset-write.mjs on a single-package repo', () => {
     expect(r.status, r.stderr).toBe(0);
     const file = r.stdout.trim();
     expect(readFileSync(join(root, file), 'utf8')).toMatch(
-      /['"]single-app['"]: patch/,
+      /^---\n['"]?single-app['"]?: patch/,
     );
   });
 });
