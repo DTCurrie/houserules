@@ -7,7 +7,7 @@ packages:
 # ranges (`@houserules/*` peers) stay inline, since changesets manages those.
 catalog:
   '@arethetypeswrong/cli': ^0.18.5
-  '@types/node': 26.6.6
+  '@types/node': 26.6.11
   prettier: ^3.10.1
   publint: ^0.3.25
   type-fest: ^6.0.3
