@@ -331,19 +331,22 @@ function trackTurn(
     cycle.growth = context - cycle.before;
     cycle.endIndex = index;
   }
-  const snapshot = (): Snapshot => ({
-    context,
-    timestamp: record.timestamp ?? null,
-    openPhases: [
-      ...new Set(
-        [...state.openByAgent.values()]
-          .filter((cycle) => !cycle.isHandedBack)
-          .map((cycle) => cycle.phase),
-      ),
-    ],
-  });
-  if (context > state.max.context) state.max = snapshot();
-  if (context > CONTEXT_GATE && state.gate === null) state.gate = snapshot();
+  function snapshot(current: number): Snapshot {
+    return {
+      context: current,
+      timestamp: record.timestamp ?? null,
+      openPhases: [
+        ...new Set(
+          [...state.openByAgent.values()]
+            .filter((cycle) => !cycle.isHandedBack)
+            .map((cycle) => cycle.phase),
+        ),
+      ],
+    };
+  }
+  if (context > state.max.context) state.max = snapshot(context);
+  if (context > CONTEXT_GATE && state.gate === null)
+    state.gate = snapshot(context);
 }
 
 function markCompaction(state: WalkState): void {
@@ -558,11 +561,12 @@ function formatTable(summary: Summary, totals: Totals): string {
   const widths = header.map((name, column) =>
     Math.max(name.length, ...rows.map((row) => row[column]!.length)),
   );
-  const format = (row: string[]): string =>
-    row
+  function format(row: string[]): string {
+    return row
       .map((cell, column) => cell.padEnd(widths[column]!))
       .join('  ')
       .trimEnd();
+  }
   return [
     format(header),
     ...rows.map(format),

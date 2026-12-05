@@ -58,10 +58,11 @@ function fixture(name: string): {
   };
 }
 
-const worktrees = (repoDir: string): string[] =>
-  git(repoDir, 'worktree', 'list', '--porcelain')
+function worktrees(repoDir: string): string[] {
+  return git(repoDir, 'worktree', 'list', '--porcelain')
     .split('\n')
     .filter((l) => l.startsWith('worktree '));
+}
 
 describe('ensureBuild', () => {
   it('builds once, then reuses the cached build', () => {

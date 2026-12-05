@@ -142,13 +142,17 @@ const TOKEN_FIELDS = [
   'cacheWrite1h',
 ] as const;
 
-const isJson = (value: unknown): value is Json =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+function isJson(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 /** A parsed value as an object, or an empty one when it is not an object. */
-const asJson = (value: unknown): Json => (isJson(value) ? value : {});
+function asJson(value: unknown): Json {
+  return isJson(value) ? value : {};
+}
 /** A token count from a usage record, 0 when absent. */
-const count = (value: unknown): number =>
-  typeof value === 'number' ? value : 0;
+function count(value: unknown): number {
+  return typeof value === 'number' ? value : 0;
+}
 
 const SCHEMA_VERSION = 'agent-ledger@2';
 const EMBEDDED_KEYS =
@@ -194,14 +198,12 @@ const RULES_DIR_MARKER = `${sep}.claude${sep}rules${sep}`;
 
 type Policy = (value: string) => boolean;
 
-const isFixed =
-  (set: Set<string>): Policy =>
-  (value) =>
-    set.has(value);
-const matches =
-  (pattern: RegExp): Policy =>
-  (value) =>
-    pattern.test(value);
+function isFixed(set: Set<string>): Policy {
+  return (value) => set.has(value);
+}
+function matches(pattern: RegExp): Policy {
+  return (value) => pattern.test(value);
+}
 const isRulePath: Policy = (value) =>
   RULE_PATH.test(value) && !value.split('/').includes('..');
 const isArtifactValue: Policy = (value) =>
@@ -371,7 +373,7 @@ function readMeta(file: string): Json {
 function ruleRealPaths(root: string): Map<string, string> {
   const byRealPath = new Map<string, string>();
   const rulesDir = join(root, '.claude', 'rules');
-  const walk = (dir: string): void => {
+  function walk(dir: string): void {
     let entries: string[];
     try {
       entries = readdirSync(dir);
@@ -395,7 +397,7 @@ function ruleRealPaths(root: string): Map<string, string> {
           ),
         );
     }
-  };
+  }
   walk(rulesDir);
   return byRealPath;
 }
@@ -901,8 +903,9 @@ function buildRow(
 ): LedgerRow {
   const { row, meta } = chain;
   const { parent, effort } = spawnLink(chain, chains);
-  const stringOrNull = (value: unknown): string | null =>
-    typeof value === 'string' ? value : null;
+  function stringOrNull(value: unknown): string | null {
+    return typeof value === 'string' ? value : null;
+  }
   return {
     id: chain.id,
     repo,

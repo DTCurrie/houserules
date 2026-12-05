@@ -576,8 +576,8 @@ describe('checkMilestoneOneOpenStep', () => {
 });
 
 describe('checkMilestoneOpenGates', () => {
-  const withGate = (stepStatus: string, gateState: string): Milestone =>
-    milestoneOf(`## Gates
+  function withGate(stepStatus: string, gateState: string): Milestone {
+    return milestoneOf(`## Gates
 
 - G1 · ${gateState} · decision · auth approach · blocks \`sign-up\`
 
@@ -585,6 +585,7 @@ describe('checkMilestoneOpenGates', () => {
 
 ### Step: sign-up · Status: ${stepStatus}
 `);
+  }
 
   it.each(['IN PROGRESS', 'DONE (2026-11-19)'])(
     'errors on a %s step an OPEN gate blocks',
@@ -623,13 +624,15 @@ describe('checkMilestoneItemDomains', () => {
 - Items: \`backend/signup\`, \`web/signup\`
 `);
 
-  const plansWithDomains = (
+  function plansWithDomains(
     backendDomain: string[] | null,
     webDomain: string[] | null,
-  ): MemberPlans => ({
-    backend: [phase(1, 'signup', { domain: backendDomain })],
-    web: [phase(1, 'signup', { domain: webDomain })],
-  });
+  ): MemberPlans {
+    return {
+      backend: [phase(1, 'signup', { domain: backendDomain })],
+      web: [phase(1, 'signup', { domain: webDomain })],
+    };
+  }
 
   it('errors on two items whose roots are parent and child', () => {
     expect(
@@ -697,13 +700,15 @@ describe('checkMilestoneItemDomains with the worktree signal', () => {
 - Items: \`backend/signup\`, \`web/signup\`
 `);
 
-  const plans = (
+  function plans(
     backend: Partial<MemberPhase>,
     web: Partial<MemberPhase>,
-  ): MemberPlans => ({
-    backend: [phase(1, 'signup', { domain: ['packages/api'], ...backend })],
-    web: [phase(1, 'signup', { domain: ['packages/api/routes'], ...web })],
-  });
+  ): MemberPlans {
+    return {
+      backend: [phase(1, 'signup', { domain: ['packages/api'], ...backend })],
+      web: [phase(1, 'signup', { domain: ['packages/api/routes'], ...web })],
+    };
+  }
 
   it('passes overlapping roots when both items carry worktree', () => {
     expect(
@@ -790,11 +795,12 @@ describe('checkMilestoneItemDomains with the worktree signal', () => {
 });
 
 describe('checkMilestoneHeldPathOverlap', () => {
-  const heldPaths = (paths: string): Milestone =>
-    milestoneOf(`## Held paths
+  function heldPaths(paths: string): Milestone {
+    return milestoneOf(`## Held paths
 
 ${paths}
 `);
+  }
 
   it.each([
     ['a parent of', '- `packages/`'],
@@ -929,8 +935,8 @@ describe('checkMilestoneLiveItems', () => {
 });
 
 describe('checkMilestoneResources', () => {
-  const withUses = (uses: string): Milestone =>
-    milestoneOf(`## Resources
+  function withUses(uses: string): Milestone {
+    return milestoneOf(`## Resources
 
 - \`bench-rig\`: the one provisioned device
 - \`sim\`: a simulator
@@ -942,6 +948,7 @@ describe('checkMilestoneResources', () => {
 - Items: \`backend/signup\`, \`web/signup\`
 - Uses: ${uses}
 `);
+  }
 
   it('errors on two items holding one resource', () => {
     expect(
@@ -1091,10 +1098,8 @@ Items are written when this step is next.
 });
 
 describe('checkMilestoneNeedsMatchBlocks', () => {
-  const step = (
-    slug: string,
-    needs: string,
-  ) => `### Step: ${slug} · Status: TODO
+  function step(slug: string, needs: string) {
+    return `### Step: ${slug} · Status: TODO
 
 Increment.
 
@@ -1102,6 +1107,7 @@ Increment.
 - Close: \`pnpm check\`
 - Needs: ${needs}
 `;
+  }
   const gates = `## Gates
 
 - G1 · OPEN · decision · auth approach · blocks \`sign-up\`
@@ -1164,8 +1170,11 @@ Increment.
 });
 
 describe('checkMilestoneBarRecorded', () => {
-  const withLog = (log: string, status = 'IN PROGRESS'): Milestone =>
-    parseMilestone(`${MEMBERS_TABLE.replace('IN PROGRESS', status)}\n${log}`);
+  function withLog(log: string, status = 'IN PROGRESS'): Milestone {
+    return parseMilestone(
+      `${MEMBERS_TABLE.replace('IN PROGRESS', status)}\n${log}`,
+    );
+  }
 
   it.each([
     ['no Log section', ''],

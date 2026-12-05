@@ -228,8 +228,11 @@ function snapshot(
   return out;
 }
 
-const calls = (log: string): string[] =>
-  existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
+function calls(log: string): string[] {
+  return existsSync(log)
+    ? readFileSync(log, 'utf8').split('\n').filter(Boolean)
+    : [];
+}
 
 describe('field-repro', () => {
   before(() => {

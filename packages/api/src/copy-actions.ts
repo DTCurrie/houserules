@@ -16,34 +16,34 @@ export type McpTransport = 'stdio' | 'http' | 'vscode';
  * serve both without either knowing where the other's files live.
  */
 export interface PayloadBuilders {
-  script(module: string, name: string, reason: string): CopyAction;
-  lib(module: string, name: string): CopyAction;
-  skill(module: string, name: string, reason: string): CopyAction;
-  agent(module: string, name: string, reason: string): CopyAction;
+  script: (module: string, name: string, reason: string) => CopyAction;
+  lib: (module: string, name: string) => CopyAction;
+  skill: (module: string, name: string, reason: string) => CopyAction;
+  agent: (module: string, name: string, reason: string) => CopyAction;
   /**
    * `appendBody` is routing text composed from the user's selections, appended below the
    * payload rule's own body. Use it to link an OPTIONAL file, since a link shipped in the
    * payload dangles wherever that option was not chosen.
    */
-  rule(
+  rule: (
     module: string,
     name: string,
     reason: string,
     appendBody?: string,
-  ): BodyAction;
+  ) => BodyAction;
   /**
    * `appendBody` plays the same role as on `rule`: routing text composed from the user's
    * selections, appended below the payload file's own content. Use it to link an OPTIONAL
    * sibling reference, since a link shipped in the payload dangles wherever that option was
    * not chosen.
    */
-  reference(
+  reference: (
     module: string,
     name: string,
     reason: string,
     appendBody?: string,
-  ): CopyAction;
-  template(module: string, rel: string, reason?: string): CopyAction;
+  ) => CopyAction;
+  template: (module: string, rel: string, reason?: string) => CopyAction;
   /**
    * An MCP server config, namespaced by server name so two plugins shipping one cannot collide.
    *
@@ -51,24 +51,24 @@ export interface PayloadBuilders {
    * AND src match, so two different sources at one dest is a real bug rather than something the
    * planner absorbs. A naming rule written down somewhere is forgettable. This is not.
    */
-  mcp(
+  mcp: (
     module: string,
     server: string,
     transport: McpTransport,
     reason: string,
-  ): CopyAction;
+  ) => CopyAction;
   /**
    * Escape hatch for a destination the named builders do not cover, such as
    * `.claude/output-styles/`. `srcRel` resolves inside this payload root, so a plugin never
    * computes a path into its own package.
    */
-  file(args: {
+  file: (args: {
     module: string;
     srcRel: string;
     dest: string;
     reason: string;
     mode?: number;
-  }): CopyAction;
+  }) => CopyAction;
 }
 
 /**
@@ -80,7 +80,9 @@ export interface PayloadBuilders {
  * plugin cannot accidentally emit actions pointing at houserules' payload.
  */
 export function createPayloadBuilders(payloadRoot: string): PayloadBuilders {
-  const at = (...segments: string[]) => join(payloadRoot, ...segments);
+  function at(...segments: string[]) {
+    return join(payloadRoot, ...segments);
+  }
 
   return {
     script(module, name, reason) {

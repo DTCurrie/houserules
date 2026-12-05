@@ -76,10 +76,12 @@ function thinkingThenCallLines(
   return [JSON.stringify(thinking), JSON.stringify(call)];
 }
 
-const artifact = (minute: number, action?: string): Turn => ({
-  minute,
-  tool: { name: 'Artifact', input: action ? { action } : {} },
-});
+function artifact(minute: number, action?: string): Turn {
+  return {
+    minute,
+    tool: { name: 'Artifact', input: action ? { action } : {} },
+  };
+}
 
 describe('computeArtifactEpisodes', () => {
   it('opens the episode at the quickstart and closes it at the last publish', () => {

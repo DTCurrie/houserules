@@ -47,62 +47,73 @@ interface SliceOutput {
 
 const PLAN = 'demo-plan';
 
-const usage = (
-  input: number,
-  read: number,
-  creation?: number,
-): FixtureRecord => ({
-  input_tokens: input,
-  cache_read_input_tokens: read,
-  ...(creation === undefined ? {} : { cache_creation_input_tokens: creation }),
-});
-const assistant = (
+function usage(input: number, read: number, creation?: number): FixtureRecord {
+  return {
+    input_tokens: input,
+    cache_read_input_tokens: read,
+    ...(creation === undefined
+      ? {}
+      : { cache_creation_input_tokens: creation }),
+  };
+}
+function assistant(
   id: string,
   timestamp: string,
   tokens: FixtureRecord | null,
   blocks: FixtureRecord[] = [],
-): FixtureRecord => ({
-  type: 'assistant',
-  timestamp,
-  message: {
-    id,
-    role: 'assistant',
-    content: blocks,
-    ...(tokens ? { usage: tokens } : {}),
-  },
-});
-const agentCall = (
+): FixtureRecord {
+  return {
+    type: 'assistant',
+    timestamp,
+    message: {
+      id,
+      role: 'assistant',
+      content: blocks,
+      ...(tokens ? { usage: tokens } : {}),
+    },
+  };
+}
+function agentCall(
   toolId: string,
   type: string,
   prompt: string,
-): FixtureRecord => ({
-  type: 'tool_use',
-  id: toolId,
-  name: 'Agent',
-  input: { subagent_type: type, prompt },
-});
-const sendMessage = (toolId: string, to: string): FixtureRecord => ({
-  type: 'tool_use',
-  id: toolId,
-  name: 'SendMessage',
-  input: { to, message: 'continue' },
-});
-const launched = (toolId: string, agentId: string): FixtureRecord => ({
-  type: 'user',
-  toolUseResult: { isAsync: true, agentId },
-  message: {
-    role: 'user',
-    content: [{ type: 'tool_result', tool_use_id: toolId, content: 'ok' }],
-  },
-});
-const handback = (agentId: string): FixtureRecord => ({
-  type: 'user',
-  origin: { kind: 'peer', from: agentId, handback: true },
-  message: { role: 'user', content: '<report>' },
-});
+): FixtureRecord {
+  return {
+    type: 'tool_use',
+    id: toolId,
+    name: 'Agent',
+    input: { subagent_type: type, prompt },
+  };
+}
+function sendMessage(toolId: string, to: string): FixtureRecord {
+  return {
+    type: 'tool_use',
+    id: toolId,
+    name: 'SendMessage',
+    input: { to, message: 'continue' },
+  };
+}
+function launched(toolId: string, agentId: string): FixtureRecord {
+  return {
+    type: 'user',
+    toolUseResult: { isAsync: true, agentId },
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: toolId, content: 'ok' }],
+    },
+  };
+}
+function handback(agentId: string): FixtureRecord {
+  return {
+    type: 'user',
+    origin: { kind: 'peer', from: agentId, handback: true },
+    message: { role: 'user', content: '<report>' },
+  };
+}
 
-const phasePrompt = (phase: number, plan: string = PLAN): string =>
-  `Plan: ${plan}\nPhase: ${phase}\nMode: auto`;
+function phasePrompt(phase: number, plan: string = PLAN): string {
+  return `Plan: ${plan}\nPhase: ${phase}\nMode: auto`;
+}
 
 const PHASE_ONE = [
   '# Phase 1',

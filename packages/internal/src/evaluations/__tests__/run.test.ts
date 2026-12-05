@@ -517,8 +517,8 @@ describe('run paid no-slug session', () => {
 });
 
 describe('run preflight', () => {
-  const preflightArgs = (context: EvalSetup) =>
-    paidArgs(context, [
+  function preflightArgs(context: EvalSetup) {
+    return paidArgs(context, [
       '--preflight',
       '--budget',
       '1',
@@ -527,6 +527,7 @@ describe('run preflight', () => {
       '--margin',
       '1',
     ]);
+  }
 
   it('passes both probes on the API key and prints the margin', () => {
     const context = setup();

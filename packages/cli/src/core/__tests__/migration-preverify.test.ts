@@ -85,10 +85,10 @@ function kinds(
 }
 
 describe('preverifyMigration, mass misread', () => {
-  const none = () => {
+  function none() {
     const root = repoWith(FILES);
     return { root, ctx: ctxFor(root, null) };
-  };
+  }
 
   it('raises when more than half of the classified set is edited', () => {
     const { root, ctx } = none();

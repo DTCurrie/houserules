@@ -345,10 +345,11 @@ describe('core plan, the instructions-file region imports the sections', () => {
       makeAnswers({ moduleIds: ['core'] }),
       makeRegistry(MODULES),
     );
-    const bodyFor = (dest: string) =>
-      actions.find(
+    function bodyFor(dest: string) {
+      return actions.find(
         (a): a is RegionAction => a.kind === 'region' && a.dest === dest,
       )?.body;
+    }
 
     expect(bodyFor('.claude/.gitignore')?.split('\n')).toContain(
       '/houserules.md',

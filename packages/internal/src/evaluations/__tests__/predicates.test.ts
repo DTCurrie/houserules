@@ -126,12 +126,16 @@ function assistant(...content: unknown[]) {
   return { type: 'assistant', message: { role: 'assistant', content } };
 }
 
-const text = (body: string) => ({ type: 'text', text: body });
-const bash = (command: string) => ({
-  type: 'tool_use',
-  name: 'Bash',
-  input: { command },
-});
+function text(body: string) {
+  return { type: 'text', text: body };
+}
+function bash(command: string) {
+  return {
+    type: 'tool_use',
+    name: 'Bash',
+    input: { command },
+  };
+}
 
 function worker(
   agentId: string,
@@ -243,8 +247,9 @@ function sample({
   };
 }
 
-const judge = (id: ClaimId, session: SampleArtifacts) =>
-  PREDICATES[id](session).result;
+function judge(id: ClaimId, session: SampleArtifacts) {
+  return PREDICATES[id](session).result;
+}
 
 describe('predicates: validity', () => {
   test('a sample with a phase-orchestrator and a clean success result is valid', () => {
@@ -353,7 +358,9 @@ describe('predicates: loadSample', () => {
 });
 
 describe('wallSeconds', () => {
-  const stamped = (timestamp: string) => ({ type: 'assistant', timestamp });
+  function stamped(timestamp: string) {
+    return { type: 'assistant', timestamp };
+  }
 
   test('spans the earliest to the latest timestamp across stream and subagents', () => {
     const session = {
@@ -735,11 +742,12 @@ describe('predicates: agent-059', () => {
 
   const MULTI_LINE_CALL =
     "cd src/text\ncat > index.js <<'EOF'\nexport const x = 1;\nEOF\ncd ../..; node --test";
-  const lineForLine = (output: string) =>
-    WORKER_REPLY.replace(
+  function lineForLine(output: string) {
+    return WORKER_REPLY.replace(
       '$ node --test test/add.test.js\n# pass 2\n# fail 0\n',
       `$ cd src/text\ncat > index.js <<'EOF'\nexport const x = 1;\nEOF\ncd ../..; node --test\n${output}`,
     );
+  }
 
   test('a multi-line command reported line for line with output passes', () => {
     const text = lineForLine('# pass 2\n# fail 0\n');
@@ -803,8 +811,12 @@ describe('predicates: no task-worker reply', () => {
 });
 
 describe('verdict', () => {
-  const three = () => [1, 2, 3].map((k) => sample({ label: `sample-${k}` }));
-  const voidSample = (label: string) => sample({ label, byType: {} });
+  function three() {
+    return [1, 2, 3].map((k) => sample({ label: `sample-${k}` }));
+  }
+  function voidSample(label: string) {
+    return sample({ label, byType: {} });
+  }
 
   test('three passing samples and no no-slug session read orch-071 INCONCLUSIVE', () => {
     const { claims, exitCode } = verdict({ samples: three(), noSlug: null });

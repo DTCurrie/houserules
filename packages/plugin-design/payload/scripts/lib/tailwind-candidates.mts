@@ -23,10 +23,10 @@ interface OxideCandidate {
 }
 
 interface ScannerInstance {
-  getCandidatesWithPositions(input: {
+  getCandidatesWithPositions: (input: {
     file: string;
     extension: string;
-  }): OxideCandidate[];
+  }) => OxideCandidate[];
 }
 
 interface OxideModule {

@@ -29,6 +29,24 @@ describe('parseHouseConfig', () => {
     expect(parseHouseConfig(JSON.stringify(config))).toEqual(config);
   });
 
+  it('accepts guard.zshGlob off', () => {
+    const config = { ...minimalConfig, guard: { zshGlob: 'off' } };
+    expect(parseHouseConfig(JSON.stringify(config))).toEqual(config);
+  });
+
+  it('accepts guard.zshGlob rewrite', () => {
+    const config = { ...minimalConfig, guard: { zshGlob: 'rewrite' } };
+    expect(parseHouseConfig(JSON.stringify(config))).toEqual(config);
+  });
+
+  it('rejects guard.zshGlob warn', () => {
+    const raw = JSON.stringify({
+      ...minimalConfig,
+      guard: { zshGlob: 'warn' },
+    });
+    expect(() => parseHouseConfig(raw)).toThrow(HouseConfigError);
+  });
+
   it('rejects an unknown key inside payload', () => {
     const raw = JSON.stringify({
       ...minimalConfig,

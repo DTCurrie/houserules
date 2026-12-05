@@ -246,7 +246,9 @@ function mergeHooks(
         merged.hooks ??= {};
         merged.hooks[event] ??= [];
         // Reuse an existing group with the same matcher so the file stays tidy.
-        const matcherOf = (g: HookGroup) => g.matcher ?? null;
+        function matcherOf(g: HookGroup) {
+          return g.matcher ?? null;
+        }
         let target = merged.hooks[event].find(
           (g) => matcherOf(g) === (group.matcher ?? null),
         );
@@ -371,20 +373,20 @@ export function removeSettingsFragments(
   removed: SettingsFragment[],
   kept: SettingsFragment[],
 ): { merged: Settings; changes: SettingsChange[] } {
-  const scriptsOf = (fragments: SettingsFragment[]): Set<string> => {
+  function scriptsOf(fragments: SettingsFragment[]): Set<string> {
     const out = new Set<string>();
     for (const { hook } of eachHook(fragments))
       for (const base of kitBasenames(hook.command)) out.add(base);
     return out;
-  };
-  const permissionsOf = (fragments: SettingsFragment[]): Set<string> => {
+  }
+  function permissionsOf(fragments: SettingsFragment[]): Set<string> {
     const out = new Set<string>();
     for (const fragment of fragments)
       for (const list of ['allow', 'deny', 'ask'] as const)
         for (const entry of fragment.permissions?.[list] ?? [])
           out.add(`${list}:${entry}`);
     return out;
-  };
+  }
 
   const keptScripts = scriptsOf(kept);
   const doomedScripts = [...scriptsOf(removed)].filter(
@@ -434,11 +436,9 @@ export function reconcileSettings(
   const dropped: SettingsSignature['hooks'] = [];
   if (!recorded || !merged.hooks) return { merged, dropped };
 
-  const keyOf = (
-    event: string,
-    matcher: string | null,
-    script: string | null,
-  ) => `${event}|${matcher ?? ''}|${script}`;
+  function keyOf(event: string, matcher: string | null, script: string | null) {
+    return `${event}|${matcher ?? ''}|${script}`;
+  }
 
   const declared = new Set<string>();
   for (const { event, group, hook } of eachHook(fragments)) {

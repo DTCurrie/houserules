@@ -84,8 +84,9 @@ export function closeSelection(
   moduleIds: readonly string[],
   source: SelectionSource,
 ): ClosedSelection {
-  const optionsFor = (ids: string[]) =>
-    resolveModuleOptions(registry, ids, source.persisted, source.chosen);
+  function optionsFor(ids: string[]) {
+    return resolveModuleOptions(registry, ids, source.persisted, source.chosen);
+  }
   const closure = closeRequirements(registry, moduleIds, {
     moduleOptions: optionsFor,
     ...(source.packageManager !== undefined && {

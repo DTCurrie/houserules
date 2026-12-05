@@ -44,7 +44,8 @@
  */
 
 import { spawn } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import {
@@ -401,8 +402,9 @@ function selectScope(
   selected: Map<string, string[]>;
 } {
   const selected = new Map<string, string[]>();
-  const withRoot = (scope: ScopeEntry[], changed: string[]): ScopeEntry[] =>
-    withRootEntry(scope, changed, packages, targets, rootEntry);
+  function withRoot(scope: ScopeEntry[], changed: string[]): ScopeEntry[] {
+    return withRootEntry(scope, changed, packages, targets, rootEntry);
+  }
   if (source === 'full')
     return {
       scope: withRoot(fullScopeEntries(packages), []),
@@ -443,6 +445,24 @@ function selectScope(
   }
 }
 
+const CONFIG_PATH = '.claude/houserules.config.json';
+
+/**
+ * The directory whose config applies to the work tree at `root`. A linked worktree does not
+ * carry the gitignored config, so it falls back to the main checkout's, found through the git
+ * common directory. A work tree with its own config, or a repo with no main checkout config,
+ * keeps `root`.
+ */
+function configRootFor(root: string): string {
+  if (existsSync(join(root, CONFIG_PATH))) return root;
+  const commonDir = git(root, ['rev-parse', '--git-common-dir'])?.trim();
+  if (!commonDir) return root;
+  const absoluteCommonDir = resolve(root, commonDir);
+  if (basename(absoluteCommonDir) !== '.git') return root;
+  const mainCheckout = dirname(absoluteCommonDir);
+  return existsSync(join(mainCheckout, CONFIG_PATH)) ? mainCheckout : root;
+}
+
 async function main() {
   const { mode, isFullScope, paths } = parseArgs(process.argv.slice(2));
   if (isFullScope && paths) {
@@ -452,7 +472,9 @@ async function main() {
     process.exit(1);
   }
 
-  const config = loadConfigSafe();
+  const root = repoRoot();
+  const configRoot = configRootFor(root);
+  const config = loadConfigSafe(configRoot);
   const verify: RunnerBlock = config.verify ?? {};
   const runner = verify.runner ?? config.packageManager ?? 'pnpm';
   const filterFlag = verify.filterFlag ?? '--filter';
@@ -461,8 +483,6 @@ async function main() {
   const baseBranch =
     verify.baseBranch ?? config.changesets?.baseBranch ?? 'main';
   const targets = config.targets ?? [];
-
-  const root = repoRoot();
 
   const packages = listWorkspacePackages(root);
 
@@ -535,7 +555,7 @@ async function main() {
       process.env,
       readSignals,
       verify.concurrent !== false,
-      loadExtensionsSafe(root).shareVariables,
+      loadExtensionsSafe(configRoot).shareVariables,
     ),
     verify.timeoutMs,
   );
@@ -735,10 +755,10 @@ function runStep(
             });
             child.kill('SIGTERM');
           }, cap);
-    const finish = (
+    function finish(
       status: number | null,
       signal: NodeJS.Signals | null,
-    ): void => {
+    ): void {
       if (isSettled) return;
       isSettled = true;
       clearTimeout(timer);
@@ -750,7 +770,7 @@ function runStep(
           Buffer.concat(stdout).toString('utf8') +
           Buffer.concat(stderr).toString('utf8'),
       });
-    };
+    }
     child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
     child.on('error', (spawnError) => {
@@ -819,7 +839,7 @@ async function runScope(
   let runningCount = 0;
   let printedCount = 0;
   await new Promise<void>((resolve, reject) => {
-    const pump = (): void => {
+    function pump(): void {
       for (;;) {
         const head = scope[printedCount];
         const result = head && results.get(head.package);
@@ -844,7 +864,7 @@ async function runScope(
           pump();
         }, reject);
       }
-    };
+    }
     pump();
   });
   return scope.flatMap((s) => results.get(s.package)?.residue ?? []);

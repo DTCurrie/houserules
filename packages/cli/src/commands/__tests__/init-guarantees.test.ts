@@ -20,7 +20,7 @@ import type { Flags } from '../../cli-contract.js';
 /** Maps every file under root, `.git` excluded, to its content hash. */
 function walk(root: string): Map<string, string> {
   const out = new Map<string, string>();
-  const visit = (dir: string): void => {
+  function visit(dir: string): void {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === '.git') continue;
       const full = join(dir, entry.name);
@@ -31,7 +31,7 @@ function walk(root: string): Map<string, string> {
           createHash('sha256').update(readFileSync(full)).digest('hex'),
         );
     }
-  };
+  }
   visit(root);
   return out;
 }

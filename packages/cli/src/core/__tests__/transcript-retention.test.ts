@@ -30,7 +30,9 @@ function layout(files: { user?: string; project?: string; local?: string }): {
   return { project, config };
 }
 
-const setting = (days: unknown) => JSON.stringify({ cleanupPeriodDays: days });
+function setting(days: unknown) {
+  return JSON.stringify({ cleanupPeriodDays: days });
+}
 
 describe('resolveRetention', () => {
   it('is unset at 30 when no file sets it', () => {

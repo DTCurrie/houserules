@@ -37,9 +37,16 @@
  *
  * Config (.claude/houserules.config.json, all default on):
  *   "guard": { "gitCommit": true, "gitPush": true, "gitStash": true, "gitDiscard": true,
- *              "prCreate": true,
+ *              "prCreate": true, "zshGlob": "rewrite",
  *              "custom": [{ "pattern": "\\bdocker\\s+system\\s+prune\\b", "message": "..." }] }
- * A missing or unreadable config falls back to the five defaults.
+ * A missing or unreadable config falls back to the defaults.
+ *
+ * `zshGlob` handles a `--flag=GLOB` word left unquoted under zsh, which drops the whole
+ * command with `no matches found`. `rewrite`, the default, quotes the value of each such word
+ * in a top-level segment and returns the command on stdout as PreToolUse `updatedInput` with
+ * exit 0 and no permission decision. A glob word in a nested command, or one whose value
+ * cannot be single-quoted safely, is refused as `block` refuses it. `block` refuses every such
+ * word. `off` allows them.
  *
  * Subagent write gate: the hook payload carries `agent_id` whenever the hook fires inside
  * a subagent, and omits it on the main thread. The gate reads that field and nothing else.
@@ -139,18 +146,16 @@ export function gitDenyRules(guard: {
   prCreate: boolean;
   custom?: { pattern: string; message?: string }[];
 }): DenyRule[] {
-  const gitRule = (
-    sub: string,
-    msg: string,
-    exemptable: boolean,
-  ): DenyRule => ({
-    re: new RegExp(
-      `${CMD_START}git\\s+${GIT_FLAGS}(?:${sub}|${COMPUTED_SUBCOMMAND})`,
-    ),
-    msg,
-    exemptable,
-    scope: 'segment',
-  });
+  function gitRule(sub: string, msg: string, exemptable: boolean): DenyRule {
+    return {
+      re: new RegExp(
+        `${CMD_START}git\\s+${GIT_FLAGS}(?:${sub}|${COMPUTED_SUBCOMMAND})`,
+      ),
+      msg,
+      exemptable,
+      scope: 'segment',
+    };
+  }
 
   const deny: DenyRule[] = [];
   if (guard.gitCommit) {
@@ -241,25 +246,74 @@ export function guardRefusalFor(
     }
     return `Blocked by houserules guard: ${rule.msg}\n`;
   }
-  return zshGlobFlagRefusal(tokenized);
+  const verdict = zshGlobVerdictOf(cmd, tokenized, guard.zshGlob);
+  return verdict.kind === 'refuse' ? verdict.message : null;
 }
 
 /**
- * The refusal for a `--flag=GLOB` word left unquoted under zsh, which drops the whole
- * command with `no matches found` and exit 0. Null under any other shell. A nested command
- * is skipped, since `bash -c` runs it in a shell that expands the word differently.
+ * `cmd` with each unquoted `--flag=GLOB` word in a top-level segment quoted as
+ * `--flag='GLOB'`, every other byte kept. Null when `guard.zshGlob` is not `rewrite`, the
+ * shell is not zsh, nothing needs quoting, or `guardRefusalFor` refuses the glob instead.
  */
-function zshGlobFlagRefusal(tokenized: TokenizedCommand): string | null {
-  if (!process.env.SHELL?.endsWith('/zsh')) return null;
+export function zshGlobRewriteFor(cmd: string): string | null {
+  const guard = { ...GUARD_DEFAULTS, ...(loadConfigSafe().guard ?? {}) };
+  const verdict = zshGlobVerdictOf(cmd, tokenizeCommand(cmd), guard.zshGlob);
+  return verdict.kind === 'rewrite' ? verdict.command : null;
+}
+
+/**
+ * What the guard does with a `--flag=GLOB` word left unquoted under zsh, which drops the
+ * whole command with `no matches found` and exit 0. Nothing under any other shell, and
+ * nothing when `guard.zshGlob` is `off`. A nested command zsh itself runs is checked too,
+ * meaning a substitution, backticks, a heredoc expansion, `eval`, or `zsh -c`. A command a
+ * `bash -c` or `sh -c` layer runs is skipped, since that shell passes an unmatched glob
+ * through. In `rewrite` mode a word in a top-level segment is quoted, and the command is
+ * refused instead when any glob word is nested, cannot be quoted safely, or the command did
+ * not tokenize cleanly.
+ */
+function zshGlobVerdictOf(
+  cmd: string,
+  tokenized: TokenizedCommand,
+  zshGlob: 'rewrite' | 'block' | 'off',
+): ZshGlobVerdict {
+  if (zshGlob === 'off') return { kind: 'none' };
+  if (!process.env.SHELL?.endsWith('/zsh')) return { kind: 'none' };
+  const topLevel: GlobFlagWord[] = [];
   for (const segment of tokenized.segments) {
-    if (segment.isNested) continue;
-    const word = segment.unquotedGlobFlags[0];
-    if (word === undefined) continue;
-    const equals = word.indexOf('=');
-    const quoted = `${word.slice(0, equals)}='${word.slice(equals + 1)}'`;
-    return `Blocked by houserules guard: \`${word}\` has an unquoted glob, and zsh drops the whole command with \`no matches found\` and exit 0. Quote the value: \`${quoted}\`.\n`;
+    if (!segment.runsInZsh) continue;
+    for (const word of segment.unquotedGlobFlags) {
+      const isRewritable =
+        zshGlob === 'rewrite' &&
+        tokenized.isClean &&
+        !segment.isNested &&
+        word.isQuotable;
+      if (!isRewritable) {
+        return { kind: 'refuse', message: formatGlobRefusal(word.text) };
+      }
+      topLevel.push(word);
+    }
   }
-  return null;
+  if (topLevel.length === 0) return { kind: 'none' };
+  return { kind: 'rewrite', command: quoteGlobValues(cmd, topLevel) };
+}
+
+function formatGlobRefusal(word: string): string {
+  const equals = word.indexOf('=');
+  const quoted = `${word.slice(0, equals)}='${word.slice(equals + 1)}'`;
+  return `Blocked by houserules guard: \`${word}\` has an unquoted glob, and zsh drops the whole command with \`no matches found\` and exit 0. Quote the value: \`${quoted}\`.\n`;
+}
+
+/** `cmd` with the value of each word in `words` single-quoted, located by source offset. */
+function quoteGlobValues(cmd: string, words: GlobFlagWord[]): string {
+  let rewritten = '';
+  let cursor = 0;
+  for (const word of [...words].sort((a, b) => a.start - b.start)) {
+    const equals = word.text.indexOf('=');
+    rewritten += cmd.slice(cursor, word.start);
+    rewritten += `${word.text.slice(0, equals + 1)}'${word.text.slice(equals + 1)}'`;
+    cursor = word.end;
+  }
+  return rewritten + cmd.slice(cursor);
 }
 
 /**
@@ -294,13 +348,35 @@ interface CommandSegment {
   separator: string;
   /** Whether it runs from a substitution, a heredoc expansion, `sh -c`, or `eval`. */
   isNested: boolean;
+  /** Whether zsh itself runs it, with no `bash -c` or `sh -c` layer between it and the top level. */
+  runsInZsh: boolean;
   /** The targets of its output redirections (`>`, `>>`, `>|`, `&>`), after quote removal. */
   redirectTargets: string[];
   /** Every `NAME=value` assignment made up to and including this command, in the same scan. */
   assignments: string[];
-  /** Its `--flag=value` words, as written after quote removal, with a glob character left unquoted in the value. */
-  unquotedGlobFlags: string[];
+  /** Its `--flag=value` words with a glob character left unquoted in the value. */
+  unquotedGlobFlags: GlobFlagWord[];
 }
+
+/** One `--flag=value` word whose value holds an unquoted glob character. */
+interface GlobFlagWord {
+  /** The word after quote removal. */
+  text: string;
+  /** Where the word begins in the source its scanner read. */
+  start: number;
+  /** The index just past the word's last character in that source. */
+  end: number;
+  /**
+   * Whether wrapping the value in single quotes keeps its meaning: the word is written with
+   * no quote, escape, or substitution, and its value has no expansion or redirection character.
+   */
+  isQuotable: boolean;
+}
+
+type ZshGlobVerdict =
+  | { kind: 'none' }
+  | { kind: 'refuse'; message: string }
+  | { kind: 'rewrite'; command: string };
 
 interface TokenizedCommand {
   segments: CommandSegment[];
@@ -334,6 +410,8 @@ const WORD_BREAK_RE = /[\s;&|]/g;
 const DOUBLE_QUOTE_ESCAPABLE = '$`"\\\n';
 const BACKTICK_ESCAPABLE = '$`\\';
 const UNQUOTED_GLOB_CHARS = '*?[';
+// A value holding one of these means something else once single-quoted: a parameter, a tilde, a brace expansion, or a redirection.
+const UNQUOTABLE_VALUE_RE = /[$`'"\\~{}<>]/;
 const HEREDOC_DELIMITER_END_RE = /[\s;&|<>()]/;
 
 /**
@@ -347,7 +425,7 @@ function tokenizeCommand(cmd: string): TokenizedCommand {
   for (const isLenient of [false, true]) {
     const segments: CommandSegment[] = [];
     try {
-      new ShellScanner(cmd, 0, segments, 0, isLenient).run(false);
+      new ShellScanner(cmd, 0, segments, 0, isLenient, true).run(false);
       return { segments, isClean: !isLenient };
     } catch {
       // A strict failure retries leniently. A lenient one falls through to the raw match.
@@ -368,6 +446,7 @@ class ShellScanner {
   private readonly out: CommandSegment[];
   private readonly depth: number;
   private readonly isLenient: boolean;
+  private readonly runsInZsh: boolean;
   private pos: number;
   private words: string[] = [];
   private word = '';
@@ -381,7 +460,9 @@ class ShellScanner {
   private assignments: string[] = [];
   /** Where the current word first holds an unquoted glob character, or null. */
   private globStart: number | null = null;
-  private unquotedGlobFlags: string[] = [];
+  /** Where the current word begins in the source. */
+  private wordStart = 0;
+  private unquotedGlobFlags: GlobFlagWord[] = [];
 
   constructor(
     source: string,
@@ -389,6 +470,7 @@ class ShellScanner {
     out: CommandSegment[],
     depth: number,
     isLenient: boolean,
+    runsInZsh: boolean,
   ) {
     if (depth > MAX_NESTING) throw new ShellSyntaxError('nesting too deep');
     this.source = source;
@@ -396,6 +478,7 @@ class ShellScanner {
     this.out = out;
     this.depth = depth;
     this.isLenient = isLenient;
+    this.runsInZsh = runsInZsh;
   }
 
   /**
@@ -420,6 +503,7 @@ class ShellScanner {
   }
 
   private step(char: string): void {
+    if (!this.hasWord) this.wordStart = this.pos;
     switch (char) {
       case '\\':
         return this.readEscape();
@@ -494,9 +578,17 @@ class ShellScanner {
   private noteUnquotedGlobFlag(): void {
     if (this.globStart === null || !this.word.startsWith('-')) return;
     const equals = this.word.indexOf('=');
-    if (equals !== -1 && equals < this.globStart) {
-      this.unquotedGlobFlags.push(this.word);
-    }
+    if (equals === -1 || equals >= this.globStart) return;
+    const start = this.wordStart;
+    const end = this.pos;
+    this.unquotedGlobFlags.push({
+      text: this.word,
+      start,
+      end,
+      isQuotable:
+        this.source.slice(start, end) === this.word &&
+        !UNQUOTABLE_VALUE_RE.test(this.word.slice(equals + 1)),
+    });
   }
 
   /** Records the word just ended as a redirection target, or arms the next word as one. */
@@ -542,6 +634,7 @@ class ShellScanner {
       words,
       separator,
       isNested: this.depth > 0,
+      runsInZsh: this.runsInZsh,
       redirectTargets,
       assignments: [...this.assignments],
       unquotedGlobFlags,
@@ -552,20 +645,28 @@ class ShellScanner {
   /** Scans the script a `bash -c`, `sh -c`, or `eval` runs as commands of its own. */
   private scanNestedShell(words: string[]): void {
     const [program = '', ...args] = words;
-    if (program === 'eval') return this.scanNested(args.join(' '));
+    if (program === 'eval') return this.scanNested(args.join(' '), true);
     if (!SHELL_PROGRAMS.has(basename(program))) return;
     const flagIndex = args.findIndex((arg) => SHELL_COMMAND_FLAG_RE.test(arg));
     if (flagIndex === -1) return;
     const script = args
       .slice(flagIndex + 1)
       .find((arg) => !arg.startsWith('-'));
-    if (script !== undefined) this.scanNested(script);
+    if (script !== undefined) {
+      this.scanNested(script, basename(program) === 'zsh');
+    }
   }
 
-  private scanNested(source: string): void {
-    new ShellScanner(source, 0, this.out, this.depth + 1, this.isLenient).run(
-      false,
-    );
+  /** @param isZshScript Whether zsh itself runs the script, given that it runs this scanner's source. */
+  private scanNested(source: string, isZshScript: boolean): void {
+    new ShellScanner(
+      source,
+      0,
+      this.out,
+      this.depth + 1,
+      this.isLenient,
+      this.runsInZsh && isZshScript,
+    ).run(false);
   }
 
   private readEscape(): void {
@@ -659,6 +760,7 @@ class ShellScanner {
       this.out,
       this.depth + 1,
       this.isLenient,
+      this.runsInZsh,
     );
     this.pos = inner.run(true);
     this.append(SUBSTITUTION_WORD);
@@ -680,7 +782,7 @@ class ShellScanner {
     }
     if (index >= this.source.length) this.fail('unclosed `');
     this.pos = index + 1;
-    this.scanNested(body);
+    this.scanNested(body, true);
     this.append(SUBSTITUTION_WORD);
   }
 
@@ -768,6 +870,7 @@ class ShellScanner {
         this.out,
         this.depth,
         this.isLenient,
+        this.runsInZsh,
       ).readUnquotedHeredocBody();
     }
   }
@@ -1535,8 +1638,9 @@ export function modWriteRefusalFor(
   for (const segment of tokenizeCommand(cmd).segments) {
     const [program, directory] = segment.words;
     const env = environmentAfter(segment.assignments);
-    const expand = (path: string): string =>
-      expandVariables(expandHome(path), env);
+    function expand(path: string): string {
+      return expandVariables(expandHome(path), env);
+    }
     if (program === 'cd') {
       if (directory !== '-') {
         const destination = expand(directory ?? '~');
@@ -1631,6 +1735,15 @@ function modRefusalOrNull(
   }
 }
 
+/** The zsh glob rewrite of `cmd`, or null. Fails open to the command as written. */
+function zshGlobRewriteOrNull(cmd: string): string | null {
+  try {
+    return zshGlobRewriteFor(cmd);
+  } catch {
+    return null;
+  }
+}
+
 function main(): void {
   if (process.argv[2] === '--diagnose') {
     const transcriptPath = process.argv[3];
@@ -1655,13 +1768,16 @@ function main(): void {
     process.exit(2);
   }
 
-  const modRefusal = modRefusalOrNull(cmd, input);
+  const rewritten = zshGlobRewriteOrNull(cmd);
+  const checked = rewritten ?? cmd;
+
+  const modRefusal = modRefusalOrNull(checked, input);
   if (modRefusal) {
     process.stderr.write(modRefusal);
     process.exit(2);
   }
 
-  const writeGateRefusal = writeGateRefusalFor(cmd);
+  const writeGateRefusal = writeGateRefusalFor(checked);
   if (
     writeGateRefusal &&
     typeof input?.agent_id === 'string' &&
@@ -1671,7 +1787,27 @@ function main(): void {
     process.exit(2);
   }
 
+  if (rewritten !== null) writeUpdatedInput(input, rewritten);
   process.exit(0);
+}
+
+/**
+ * Writes the PreToolUse output that swaps the Bash command for `command`. `updatedInput`
+ * replaces the whole tool input, so the other fields are carried over. No
+ * `permissionDecision` is set, which leaves the call in its normal permission flow.
+ */
+function writeUpdatedInput(
+  input: BashPayload | null | undefined,
+  command: string,
+): void {
+  process.stdout.write(
+    JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        updatedInput: { ...input?.tool_input, command },
+      },
+    }),
+  );
 }
 
 if (

@@ -28,28 +28,31 @@ interface LedgerRow {
   effort: string | null;
 }
 
-const isLedgerRow = (value: unknown): value is LedgerRow =>
-  typeof value === 'object' &&
-  value !== null &&
-  'kind' in value &&
-  typeof value.kind === 'string' &&
-  'agentType' in value &&
-  (typeof value.agentType === 'string' || value.agentType === null) &&
-  'effort' in value &&
-  (typeof value.effort === 'string' || value.effort === null);
+function isLedgerRow(value: unknown): value is LedgerRow {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'kind' in value &&
+    typeof value.kind === 'string' &&
+    'agentType' in value &&
+    (typeof value.agentType === 'string' || value.agentType === null) &&
+    'effort' in value &&
+    (typeof value.effort === 'string' || value.effort === null)
+  );
+}
 
-const rowsOf = (ledger: unknown): LedgerRow[] => {
+function rowsOf(ledger: unknown): LedgerRow[] {
   if (typeof ledger !== 'object' || ledger === null || !('rows' in ledger))
     throw new Error('ledger has no rows');
   if (!Array.isArray(ledger.rows))
     throw new Error('ledger rows is not an array');
   return ledger.rows.filter(isLedgerRow);
-};
+}
 
-const turn = (
+function turn(
   perTurnEffort: string | undefined,
   blocks: Record<string, unknown>[] = [{ type: 'text', text: 'ok' }],
-): Record<string, unknown> => {
+): Record<string, unknown> {
   counter += 1;
   const record: Record<string, unknown> = {
     type: 'assistant',
@@ -64,10 +67,11 @@ const turn = (
   };
   if (perTurnEffort !== undefined) record.perTurnEffort = perTurnEffort;
   return record;
-};
+}
 
-const jsonl = (records: Record<string, unknown>[]): string =>
-  records.map((record) => JSON.stringify(record)).join('\n') + '\n';
+function jsonl(records: Record<string, unknown>[]): string {
+  return records.map((record) => JSON.stringify(record)).join('\n') + '\n';
+}
 
 /** Runs the script over a one-session fixture and returns rows keyed by kind and agent type. */
 function run({
@@ -112,15 +116,17 @@ function run({
   };
 }
 
-const spawn = (
+function spawn(
   id: string,
   input: Record<string, unknown>,
-): Record<string, unknown> => ({
-  type: 'tool_use',
-  id,
-  name: 'Agent',
-  input: { prompt: 'x', ...input },
-});
+): Record<string, unknown> {
+  return {
+    type: 'tool_use',
+    id,
+    name: 'Agent',
+    input: { prompt: 'x', ...input },
+  };
+}
 
 describe('agent-ledger effort', () => {
   it('takes a main row effort from the recorded turns', () => {

@@ -49,8 +49,9 @@ function commandFamily(command: string): string {
 
 const REASON_REDACTED = '(reason redacted)';
 const READ_GUARD_PREFIX = 'houserules read guard: ';
-const READ_GUARD_ADVICE = (path: string): string =>
-  `. Don't read it whole — grep for what you need (\`grep -n '<pattern>' ${path}\`) then Read with offset+limit, or re-run this Read with an explicit limit if you truly need a window.`;
+function READ_GUARD_ADVICE(path: string): string {
+  return `. Don't read it whole — grep for what you need (\`grep -n '<pattern>' ${path}\`) then Read with offset+limit, or re-run this Read with an explicit limit if you truly need a window.`;
+}
 const READ_GUARD_DENYLISTED = 'matches a generated/denylisted pattern';
 const READ_GUARD_REASON = new RegExp(
   `^${escapeRegExp(READ_GUARD_PREFIX)}(.+?) (${escapeRegExp(READ_GUARD_DENYLISTED)} \\(.+?\\)|is large \\(\\d+ KB > \\d+ KB\\))${escapeRegExp(READ_GUARD_ADVICE('\u0000')).replace('\u0000', '(.+?)')}$`,

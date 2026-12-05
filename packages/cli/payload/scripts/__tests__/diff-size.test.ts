@@ -37,8 +37,9 @@ function write(path: string, text: string | Buffer): void {
   writeFileSync(path, text);
 }
 
-const numbered = (count: number, prefix = 'line'): string =>
-  Array.from({ length: count }, (_, n) => `${prefix} ${n}\n`).join('');
+function numbered(count: number, prefix = 'line'): string {
+  return Array.from({ length: count }, (_, n) => `${prefix} ${n}\n`).join('');
+}
 
 function repo(files: Record<string, string | Buffer>): string {
   const dir = mkdtempSync(join(tmpdir(), 'diff-size-'));
@@ -51,10 +52,10 @@ function repo(files: Record<string, string | Buffer>): string {
   return dir;
 }
 
-const line = (lines: number, files: number, limits = '600 lines, 50 files') => {
+function line(lines: number, files: number, limits = '600 lines, 50 files') {
   const [lineLimit, fileLimit] = limits.match(/\d+/g) ?? [];
   return `diff-size: ${lines} of ${lineLimit} lines, ${files} of ${fileLimit} files, within budget\n`;
-};
+}
 
 describe('diff-size', () => {
   it('counts added plus deleted lines of an edit as one file', () => {
@@ -383,8 +384,12 @@ describe('diff-size', () => {
     write(join(dir, 'a/x.txt'), 'x2\n');
     write(join(dir, 'b/y.txt'), 'y2\n');
     write(join(dir, 'c/z.txt'), 'z2\n');
-    const run = (...paths: string[]) =>
-      diffSize(['--base', 'HEAD', '--paths', ...paths, '--lines', '9'], dir);
+    function run(...paths: string[]) {
+      return diffSize(
+        ['--base', 'HEAD', '--paths', ...paths, '--lines', '9'],
+        dir,
+      );
+    }
 
     const comma = run('a,b');
 

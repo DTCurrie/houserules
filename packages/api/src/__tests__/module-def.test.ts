@@ -3,6 +3,7 @@ import { describe, expect, expectTypeOf, it } from 'vitest';
 import { hasModule } from '../index.js';
 import type {
   Answers,
+  Ctx,
   ModuleDef,
   ModuleOptionChoice,
   ModuleRequirement,
@@ -63,6 +64,17 @@ describe('module requirement types', () => {
       NonNullable<ModuleDef['skillTriggers']>
     >().returns.toEqualTypeOf<string[]>();
     expect(skillTriggers(answers)).toEqual(['- a trigger']);
+  });
+
+  it('a function member rejects a handler that takes a narrower context', () => {
+    function narrowHint(ctx: Ctx & { readonly marker: 'narrow' }) {
+      return ctx.marker;
+    }
+    // @ts-expect-error method shorthand would accept this parameter bivariantly
+    const hint: ModuleDef['hint'] = narrowHint;
+
+    expectTypeOf<ModuleDef['hint']>().parameters.toEqualTypeOf<[Ctx]>();
+    expect(hint).toBe(narrowHint);
   });
 
   it('contributedSkillTriggers is an optional string list', () => {

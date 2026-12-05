@@ -32,8 +32,9 @@ const FLAGS = [
 ];
 type Json = Record<string, unknown>;
 
-const isJson = (value: unknown): value is Json =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+function isJson(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
 /** The parsed manifest fields the report reads. */
 interface Manifest {
@@ -74,7 +75,9 @@ const opts: Record<string, string> = {};
   }
 }
 // Every flag is present: the missing-flag check above exits otherwise.
-const optionValue = (name: string): string => opts[name]!;
+function optionValue(name: string): string {
+  return opts[name]!;
+}
 const reportsDir = resolve(optionValue('reports'));
 const outPath = resolve(optionValue('out'));
 const projectsRoot = resolve(optionValue('projects-root'));
@@ -100,24 +103,32 @@ const countWord = NUMBER_WORDS[REPOS.length] ?? String(REPOS.length);
 
 const home = homedir();
 const user = userInfo().username;
-const mask = (s: string): string =>
-  s.split(home).join('~').split(`-Users-${user}-`).join('-Users-<user>-');
+function mask(s: string): string {
+  return s
+    .split(home)
+    .join('~')
+    .split(`-Users-${user}-`)
+    .join('-Users-<user>-');
+}
 
-const fail = (msg: string): never => {
+function fail(msg: string): never {
   console.error(`assemble-local-report: ${msg}`);
   process.exit(1);
-};
-const readJson = (p: string): unknown =>
-  existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
-const fmt = (n: number | string): string => Number(n).toLocaleString('en-US');
-const verLt = (a: string, b: string): boolean => {
+}
+function readJson(p: string): unknown {
+  return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null;
+}
+function fmt(n: number | string): string {
+  return Number(n).toLocaleString('en-US');
+}
+function verLt(a: string, b: string): boolean {
   const pa = a.split('.').map(Number);
   const pb = b.split('.').map(Number);
   for (let i = 0; i < 3; i++) {
     if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) < (pb[i] ?? 0);
   }
   return false;
-};
+}
 
 const latest = execFileSync('npm', ['view', '@houserules/cli', 'version'], {
   encoding: 'utf8',
@@ -166,10 +177,10 @@ function installInfo(root: string): {
   const pkgRaw = readJson(join(root, 'package.json'));
   const pkg = isJson(pkgRaw) ? pkgRaw : null;
   const cfg = readJson(join(root, '.claude', 'houserules.config.json'));
-  const depOf = (field: string): unknown => {
+  function depOf(field: string): unknown {
     const deps = pkg?.[field];
     return isJson(deps) ? deps['@houserules/cli'] : undefined;
-  };
+  }
   const pm = existsSync(join(root, 'pnpm-lock.yaml'))
     ? 'pnpm'
     : existsSync(join(root, 'yarn.lock'))

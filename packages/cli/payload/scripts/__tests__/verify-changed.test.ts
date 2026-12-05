@@ -1,11 +1,15 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
   appendFileSync,
+  existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { ConfigTarget } from '@houserules/payload/config';
@@ -465,11 +469,13 @@ describe('spawnTimedOut', () => {
 });
 
 describe('jobPlan', () => {
-  const eighteenCores = (): BudgetSignals => ({
-    ncpu: 18,
-    load1: 3,
-    availableMemory: 0,
-  });
+  function eighteenCores(): BudgetSignals {
+    return {
+      ncpu: 18,
+      load1: 3,
+      availableMemory: 0,
+    };
+  }
 
   it('runs 4 jobs on 18 cores, each child getting a fan-out of 1 and no vitest cap', () => {
     expect(
@@ -1388,6 +1394,114 @@ describe('verify-changed.mjs --run jobs', () => {
     expect(r.stdout).toBe('@fix/cityville: FAIL (verify)\n@fix/studio: PASS\n');
     expect(r.stderr).toBe(
       '\n--- @fix/cityville :: verify ---\n@fix/cityville broke: type error TS2322\n\n',
+    );
+  });
+});
+
+describe('verify-changed.mjs in a linked git worktree', () => {
+  const CITY_FILE = 'games/cityville/src/game.ts';
+  const CONFIG = '.claude/houserules.config.json';
+
+  /** A linked worktree of `root` holding no config, as a gitignored one is never checked out. */
+  function addWorktreeWithoutConfig(root: string): string {
+    const parent = mkdtempSync(join(tmpdir(), 'kit-worktree-'));
+    onTestFinished(() => rmSync(parent, { recursive: true, force: true }));
+    const worktree = join(parent, 'phase');
+    runIn(root, 'git', ['worktree', 'add', '-q', '-b', 'phase', worktree]);
+    rmSync(join(worktree, CONFIG), { force: true });
+    return worktree;
+  }
+
+  function runFrom(cwd: string, root: string, args: string[]) {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.NODE_PATH;
+    return spawnSync(process.execPath, [join(root, SCRIPT), ...args], {
+      cwd,
+      encoding: 'utf8',
+      env,
+    });
+  }
+
+  function scopeReasons(stdout: string): Record<string, string> {
+    const out = JSON.parse(stdout) as ScopeJson;
+    return Object.fromEntries(out.scope.map((s) => [s.package, s.reason]));
+  }
+
+  it('names the changed package and its dependents on a bare run, exiting 0', () => {
+    const root = repoWithStudioDependingOnCityville();
+    const worktree = addWorktreeWithoutConfig(root);
+    appendFileSync(join(worktree, CITY_FILE), 'export const y = 2;\n');
+
+    const r = runFrom(worktree, root, ['--json']);
+
+    expect(r.status, r.stderr).toBe(0);
+    expect(scopeReasons(r.stdout)).toEqual({
+      '@fix/cityville': 'changed',
+      '@fix/studio': 'dependent',
+    });
+  });
+
+  it('resolves --paths naming a worktree file to its package and dependents, exiting 0', () => {
+    const root = repoWithStudioDependingOnCityville();
+    const worktree = addWorktreeWithoutConfig(root);
+
+    const r = runFrom(worktree, root, ['--json', '--paths', CITY_FILE]);
+
+    expect(r.status, r.stderr).toBe(0);
+    expect(scopeReasons(r.stdout)).toEqual({
+      '@fix/cityville': 'changed',
+      '@fix/studio': 'dependent',
+    });
+  });
+
+  it('uses the worktree config over the main checkout config when the worktree has one', () => {
+    const root = repoWithStudioDependingOnCityville();
+    const worktree = addWorktreeWithoutConfig(root);
+    const mainConfig = readJson<Record<string, unknown>>(join(root, CONFIG));
+    writeFileSync(
+      join(worktree, CONFIG),
+      JSON.stringify({
+        ...mainConfig,
+        verify: { commands: ['worktree-only'] },
+      }),
+    );
+
+    const r = runFrom(worktree, root, ['--json', '--paths', CITY_FILE]);
+
+    expect(r.status, r.stderr).toBe(0);
+    const out = JSON.parse(r.stdout) as ScopeJson;
+    expect(out.scope.map((s) => s.argv)).toEqual([
+      [['--filter', '@fix/cityville', 'worktree-only']],
+      [['--filter', '@fix/studio', 'worktree-only']],
+    ]);
+  });
+
+  it('scopes a run from the main checkout to the main checkout changes while a worktree exists', () => {
+    const root = repoWithStudioDependingOnCityville();
+    const worktree = addWorktreeWithoutConfig(root);
+    appendFileSync(join(worktree, CITY_FILE), 'export const y = 2;\n');
+    writeFileSync(
+      join(root, 'apps/studio/src/extra.ts'),
+      'export const z = 3;\n',
+    );
+
+    const r = runFrom(root, root, ['--json']);
+
+    expect(r.status, r.stderr).toBe(0);
+    expect(scopeReasons(r.stdout)).toEqual({ '@fix/studio': 'changed' });
+  });
+
+  it('keeps the no-verify-block message for a repo that is no worktree and has no config', () => {
+    const root = useInstalledRepo('npm-single', { modules: 'verify-changed' });
+    rmSync(join(root, CONFIG), { force: true });
+    writeFileSync(join(root, 'notes.txt'), 'x\n');
+
+    const r = runFrom(root, root, ['--run']);
+
+    expect(existsSync(join(root, CONFIG))).toBe(false);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe(
+      'verify-changed: no "verify" block configured — add one to .claude/houserules.config.json (commands: [...]).\n',
     );
   });
 });

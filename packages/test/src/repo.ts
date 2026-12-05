@@ -437,8 +437,9 @@ function seedPluginConfig(
     .split(',')
     .map((t) => t.trim())
     .filter((t) => t && !t.startsWith('-'));
-  const hasToken = (bareId: string) =>
-    tokens.some((t) => t === bareId || t.endsWith(`/${bareId}`));
+  function hasToken(bareId: string) {
+    return tokens.some((t) => t === bareId || t.endsWith(`/${bareId}`));
+  }
   const targets = hasToken('ledger')
     ? facts.targets.map((t) => ({
         ...t,
@@ -829,7 +830,7 @@ function writeShape(shape: RepoShape, root: string): void {
 /** Content hash of a whole tree, ignoring `.git`. Asserts a dry run wrote nothing. */
 export function treeHash(root: string): string {
   const hash = createHash('sha256');
-  const walk = (dir: string): void => {
+  function walk(dir: string): void {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name),
     )) {
@@ -841,7 +842,7 @@ export function treeHash(root: string): string {
         hash.update(readFileSync(abs));
       }
     }
-  };
+  }
   walk(root);
   return hash.digest('hex');
 }

@@ -22,7 +22,7 @@ export interface RegisteredModule {
 export interface Registry {
   modules: RegisteredModule[];
   plugins: PluginSource[];
-  get(id: string): RegisteredModule | undefined;
+  get: (id: string) => RegisteredModule | undefined;
 }
 
 /**

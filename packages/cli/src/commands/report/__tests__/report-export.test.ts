@@ -384,9 +384,12 @@ describe('redactDocument', () => {
       }).guard[0]?.reason;
     }
 
-    const bash = (command: string) => realReason('guard-bash.mjs', { command });
-    const subagentBash = (command: string) =>
-      realReason('guard-bash.mjs', { command }, { agent_id: 'agent-1' });
+    function bash(command: string) {
+      return realReason('guard-bash.mjs', { command });
+    }
+    function subagentBash(command: string) {
+      return realReason('guard-bash.mjs', { command }, { agent_id: 'agent-1' });
+    }
 
     it.each([
       ['git commit', 'git commit -m x'],

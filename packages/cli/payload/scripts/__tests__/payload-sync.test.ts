@@ -163,8 +163,9 @@ function lines(stdout: string): string[] {
   return stdout.split('\n').filter(Boolean);
 }
 
-const sleep = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
 
 async function until(predicate: () => boolean): Promise<void> {
   const deadline = Date.now() + POLL_LIMIT_MS;
@@ -196,7 +197,9 @@ function cacheCheckedAt(root: string): string | undefined {
 
 function ageCache(root: string, ms: number): void {
   const cache = readCache(root);
-  const shift = (iso: string) => new Date(Date.parse(iso) - ms).toISOString();
+  function shift(iso: string) {
+    return new Date(Date.parse(iso) - ms).toISOString();
+  }
   cache.checkedAt = shift(cache.checkedAt);
   for (const entry of Object.values(cache.announced ?? {}))
     entry.at = shift(entry.at);
@@ -241,12 +244,13 @@ describe('payload-sync.mjs', () => {
     );
   }
 
-  const synced = (r: { stdout: string }, kit?: string) =>
-    expect(r.stdout.split('\n')).toEqual([
+  function synced(r: { stdout: string }, kit?: string) {
+    return expect(r.stdout.split('\n')).toEqual([
       '[houserules] synced 3 files',
       expect.stringContaining('Restart the session'),
       ...(kit ? [`[houserules] kit ${kit}`] : []),
     ]);
+  }
 
   it('spawns no sync and prints only the kit line on a current install', () => {
     writeManifest(root, current());
@@ -388,11 +392,11 @@ describe('payload-sync.mjs', () => {
       put(root, 'yarn.lock', '');
       registry.latest = { '@houserules/cli': '2.1.0' };
       const printed: string[] = [];
-      const runOnce = () => {
+      function runOnce() {
         const r = run(root, nodeDir(), {});
         expect(r.status).toBe(0);
         printed.push(...lines(r.stdout).filter((l) => l.includes('available')));
-      };
+      }
 
       runOnce();
       await until(() => cacheCheckedAt(root) !== undefined);

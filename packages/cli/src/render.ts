@@ -112,7 +112,9 @@ export function schemaRefFor(ctx: Ctx): string {
  * valid JSON, carrying no comments and never a raw placeholder.
  */
 export function renderHouseConfig(ctx: Ctx, answers: Answers): string {
-  const has = (id: string) => hasModule(answers.moduleIds, id);
+  function has(id: string) {
+    return hasModule(answers.moduleIds, id);
+  }
   const seededFix = fixDefaultsFor(ctx.packageManager, ctx.isMonorepo);
   const config: {
     $schema: string;
@@ -244,7 +246,9 @@ function scriptLines(ctx: Ctx): string[] {
  * description cannot: the prohibitions an agent can violate without ever invoking a skill.
  */
 function skillTriggersSection(answers: Answers): string[] {
-  const has = (id: string) => hasModule(answers.moduleIds, id);
+  function has(id: string) {
+    return hasModule(answers.moduleIds, id);
+  }
   const bullets: string[] = [];
   if (has('changesets'))
     bullets.push(
@@ -347,7 +351,9 @@ export function renderClaudeMd(ctx: Ctx, answers: Answers): string {
 /** The Conventions bullet naming the git actions the guard blocks. Absent config counts as on. */
 function userHandlesLine(ctx: Ctx): string[] {
   const guard = ctx.claude.houseConfig?.guard;
-  const isEnabled = (flag: boolean | undefined): boolean => flag !== false;
+  function isEnabled(flag: boolean | undefined): boolean {
+    return flag !== false;
+  }
   const commit = isEnabled(guard?.gitCommit);
   const push = isEnabled(guard?.gitPush);
   const prCreate = isEnabled(guard?.prCreate);

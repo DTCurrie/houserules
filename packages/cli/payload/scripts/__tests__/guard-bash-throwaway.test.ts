@@ -92,18 +92,25 @@ function localChain(base: string, hops: number): string {
   return repos[0]!;
 }
 
-const throwaway = (projectDir: string | undefined): ThrowawayContext => ({
-  projectDir,
-  tempRoots: TEMP_ROOTS,
-});
+function throwaway(projectDir: string | undefined): ThrowawayContext {
+  return {
+    projectDir,
+    tempRoots: TEMP_ROOTS,
+  };
+}
 
-const commitByC = (dir: string): string =>
-  `git -C ${dir} -c user.name= -c user.email= commit -m x`;
-const commitByCd = (dir: string): string =>
-  `cd ${dir} && git -c user.name= -c user.email= commit -m x`;
-const checkoutByC = (dir: string): string => `git -C ${dir} checkout -- a.txt`;
-const checkoutByCd = (dir: string): string =>
-  `cd ${dir} && git checkout -- a.txt`;
+function commitByC(dir: string): string {
+  return `git -C ${dir} -c user.name= -c user.email= commit -m x`;
+}
+function commitByCd(dir: string): string {
+  return `cd ${dir} && git -c user.name= -c user.email= commit -m x`;
+}
+function checkoutByC(dir: string): string {
+  return `git -C ${dir} checkout -- a.txt`;
+}
+function checkoutByCd(dir: string): string {
+  return `cd ${dir} && git checkout -- a.txt`;
+}
 
 const FIXTURE_COMMANDS: [string, (dir: string) => string][] = [
   ['a commit by -C', commitByC],
@@ -561,8 +568,9 @@ describe('guardRefusalFor with a quoted separator in a throwaway commit', () => 
   });
 
   describe('a chained init, add, and commit', () => {
-    const chain = (dir: string, commitDir = dir): string =>
-      `git -C ${dir} init -q && git -C ${dir} add -A && git -C ${commitDir} -c user.name= -c user.email= commit -m x`;
+    function chain(dir: string, commitDir = dir): string {
+      return `git -C ${dir} init -q && git -C ${dir} add -A && git -C ${commitDir} -c user.name= -c user.email= commit -m x`;
+    }
 
     it('allows the chain on a fresh directory the chain itself creates', () => {
       const dir = join(useBase(), 'fresh', 'nested');

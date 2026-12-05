@@ -186,10 +186,12 @@ function compareRecords(left: TableRecord, right: TableRecord): number {
  */
 export function buildTable(records: TableRecord[]): string {
   const sorted = [...records].sort(compareRecords);
-  const validText = (valid: boolean | null) =>
-    VALID_TEXT[String(valid)] ?? 'dry run';
-  const costText = (cost: number | null) =>
-    typeof cost === 'number' ? `$${cost.toFixed(2)}` : 'n/a';
+  function validText(valid: boolean | null) {
+    return VALID_TEXT[String(valid)] ?? 'dry run';
+  }
+  function costText(cost: number | null) {
+    return typeof cost === 'number' ? `$${cost.toFixed(2)}` : 'n/a';
+  }
   const lines = [
     '| arm | sample | valid | cost | wall s | runner image |',
     '| --- | --- | --- | --- | --- | --- |',

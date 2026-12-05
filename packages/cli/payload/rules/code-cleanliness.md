@@ -29,8 +29,42 @@ reference doc linked below.
   guess what it stands for.
 - **Name booleans as predicates.** `isActive`, `hasProduct`, not `active` or `productFlag`.
   A predicate name reads correctly at the call site: `if (isActive)`.
-- **Constants are `SCREAMING_SNAKE`, types are `PascalCase`.** These casings are the
-  convention readers scan by, so breaking them costs a re-read.
+- **A `const` whose value is deeply immutable is `SCREAMING_SNAKE`.** That means a
+  primitive, a `Symbol` key, or an `as const` table nobody mutates. An instance or anything
+  with behavior is camelCase, such as `Annotation.define(...)` or a table of functions. An
+  enum-like `as const` object whose type shares its name stays PascalCase. In specs, fixture
+  data a test renders is camelCase, and tuning numbers and config strings stay
+  `SCREAMING_SNAKE`. The casing is the convention readers scan by, so breaking it costs a
+  re-read.
+- **Types are `PascalCase`.** This casing is the convention readers scan by, so breaking it
+  costs a re-read.
+- **Functions start with a verb from a fixed vocabulary.**
+
+  | Verb      | Use                                  |
+  | --------- | ------------------------------------ |
+  | `query`   | DOM elements                         |
+  | `read`    | DOM text or attributes               |
+  | `measure` | rects, sizes, offsets                |
+  | `compute` | numbers from inputs                  |
+  | `find`    | a search that may return `undefined` |
+  | `collect` | lists gathered from nested data      |
+  | `build`   | fixtures and structures              |
+  | `format`  | strings                              |
+  | `wait`    | promises                             |
+  | `place`   | positions                            |
+  | `fetch`   | a network request                    |
+  | `resolve` | a value with a fallback              |
+  - **Other verbs:** fine where none of these fits.
+  - **Never `get`:** it reads as a getter.
+  - **Listeners:** named `on<event>` in lowercase, like the DOM, never `handle*`. When one
+    component listens for the same event on two elements, the name takes the element, as in
+    `onframekeydown`. A forwarded consumer handler of the same name is aliased where props
+    are destructured, and the listener keeps the plain name.
+  - **Attachments:** named for the behavior they attach, never with an `on` prefix.
+  - **Exempt:** `is`/`has` predicates, `create`/`provide`/`use`, thunks and getters in
+    options objects, names that mirror an external API, `aToB` conversions, and accessor
+    props that read a field off a consumer's object (the TanStack `getRowId` idiom).
+
 - **Generics get a descriptive `T`-prefixed name, never a bare `T`.** `TRequest`, not `T`.
   A bare letter carries no meaning once a generic function has more than one type
   parameter.
@@ -51,6 +85,16 @@ reference doc linked below.
 - **Prefer required parameters over optional ones.** A function that takes a bag of
   optional flags is usually two functions, or a discriminated union that makes the valid
   combinations explicit.
+- **No array callback nested inside another.** Use `for...of` with an early return. Never
+  `flatMap` first just to read flat, since that copies every element before the check.
+- **No nested ternary chains.** Use a lookup table with `.find(...)?.[key] ?? fallback`, or
+  early returns.
+- **An object used once goes inline at its use.** Name it when it is referenced twice, when
+  its identity matters, or when inlining hurts reading.
+- **Do not wrap an object of getters in another one to add or override a field.** The
+  producer builds the final shape.
+- **Config and manifest schemas grow additively.** Prefer keyed maps, and enums over
+  booleans for which-variant fields. Opt out with a sentinel value.
 
 ### Magic values
 
@@ -74,8 +118,9 @@ reference doc linked below.
   These names describe how a file was filled, not what it is responsible for, so nothing
   is ever out of place in one. They accumulate unrelated behavior until every module
   imports them and none can be read on its own.
-- **Put the code in the unit that uses it.** A type, constant, or helper with one consumer
-  belongs in that consumer. Proximity is what makes it findable, and a grep for the symbol
+- **Code lives in the module that owns its domain**, not the first module that needed it.
+  A pure helper with an obvious second use moves out early. A type, constant, or helper
+  with one consumer belongs in that consumer. Proximity is what makes it findable, and a grep for the symbol
   lands the reader somewhere that explains it.
 - **Genuinely shared code gets its own module, named for its responsibility.** Name it for
   what it does, not for the fact that several places need it. `retry-policy.ts` and

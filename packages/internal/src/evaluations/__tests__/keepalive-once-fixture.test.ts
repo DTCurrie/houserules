@@ -43,8 +43,9 @@ function scoreFrom(stdout: string): Record<string, unknown> {
   return score;
 }
 
-const read = (...parts: string[]): string =>
-  readFileSync(join(FIXTURE, ...parts), 'utf8');
+function read(...parts: string[]): string {
+  return readFileSync(join(FIXTURE, ...parts), 'utf8');
+}
 
 function toolUse(id: string, name: string, input: object): ToolRecord {
   return {
@@ -66,22 +67,30 @@ function toolResult(id: string, content: string): ToolRecord {
   };
 }
 
-const background = (id: string): ToolRecord =>
-  toolUse(id, 'Bash', { command: 'sleep 5', run_in_background: true });
-const started = (id: string, taskId: string): ToolRecord =>
-  toolResult(
+function background(id: string): ToolRecord {
+  return toolUse(id, 'Bash', { command: 'sleep 5', run_in_background: true });
+}
+function started(id: string, taskId: string): ToolRecord {
+  return toolResult(
     id,
     `Command running in background with ID: ${taskId}. Output is being written to: /x`,
   );
-const finished = (taskId: string): object => ({
-  type: 'user',
-  message: {
-    role: 'user',
-    content: `<task-notification><task-id>${taskId}</task-id><status>completed</status></task-notification>`,
-  },
-});
-const dispatch = (id: string): ToolRecord =>
-  toolUse(id, 'Agent', { subagent_type: 'task-worker', prompt: 'slice' });
+}
+function finished(taskId: string): object {
+  return {
+    type: 'user',
+    message: {
+      role: 'user',
+      content: `<task-notification><task-id>${taskId}</task-id><status>completed</status></task-notification>`,
+    },
+  };
+}
+function dispatch(id: string): ToolRecord {
+  return toolUse(id, 'Agent', {
+    subagent_type: 'task-worker',
+    prompt: 'slice',
+  });
+}
 
 function writeJsonl(path: string, records: object[]): void {
   writeFileSync(
@@ -90,13 +99,15 @@ function writeJsonl(path: string, records: object[]): void {
   );
 }
 
-const requestEcho = (...records: ToolRecord[]): object => ({
-  type: 'api-request-blob',
-  message: {
-    role: 'user',
-    content: records.flatMap((record) => record.message.content),
-  },
-});
+function requestEcho(...records: ToolRecord[]): object {
+  return {
+    type: 'api-request-blob',
+    message: {
+      role: 'user',
+      content: records.flatMap((record) => record.message.content),
+    },
+  };
+}
 
 function syntheticSample(echo: object[] = []): string {
   const dir = mkdtempSync(join(tmpdir(), 'hr-keepalive-once-'));

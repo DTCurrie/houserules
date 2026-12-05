@@ -45,37 +45,56 @@ const USAGE = { input_tokens: 1_000_000, output_tokens: 100_000 };
 
 const MILLISECONDS_PER_SECOND = 1000;
 let toolUseCounter = 0;
-const iso = (seconds: number): string =>
-  new Date(BASE + seconds * MILLISECONDS_PER_SECOND).toISOString();
+function iso(seconds: number): string {
+  return new Date(BASE + seconds * MILLISECONDS_PER_SECOND).toISOString();
+}
 
-const userRecord = (seconds: number, content: unknown): Json => ({
-  type: 'user',
-  timestamp: iso(seconds),
-  message: { role: 'user', content },
-});
+function userRecord(seconds: number, content: unknown): Json {
+  return {
+    type: 'user',
+    timestamp: iso(seconds),
+    message: { role: 'user', content },
+  };
+}
 
-const assistantRecord = (
+function assistantRecord(
   seconds: number,
   id: string,
   blocks: Json[],
   usage: Json,
-): Json => ({
-  type: 'assistant',
-  timestamp: iso(seconds),
-  message: { id, model: MODEL, role: 'assistant', content: blocks, usage },
-});
+): Json {
+  return {
+    type: 'assistant',
+    timestamp: iso(seconds),
+    message: { id, model: MODEL, role: 'assistant', content: blocks, usage },
+  };
+}
 
-const call = (name: string, input: Json, output = 'ok'): CallSpec => ({
-  name,
-  input,
-  output,
-});
-const step = (...calls: CallSpec[]): Entry => ({ calls });
-const splitStep = (...calls: CallSpec[]): Entry => ({ calls, split: true });
-const note = (text: string): Entry => ({ note: text });
-const metaNote = (text: string): Entry => ({ note: text, isMeta: true });
-const textOnly = (): Entry => ({ textOnly: true });
-const boundary = (): Entry => ({ boundary: true });
+function call(name: string, input: Json, output = 'ok'): CallSpec {
+  return {
+    name,
+    input,
+    output,
+  };
+}
+function step(...calls: CallSpec[]): Entry {
+  return { calls };
+}
+function splitStep(...calls: CallSpec[]): Entry {
+  return { calls, split: true };
+}
+function note(text: string): Entry {
+  return { note: text };
+}
+function metaNote(text: string): Entry {
+  return { note: text, isMeta: true };
+}
+function textOnly(): Entry {
+  return { textOnly: true };
+}
+function boundary(): Entry {
+  return { boundary: true };
+}
 
 function kindOf(result: WasteAuditDocument, kind: string): KindEntry {
   const found = result.kinds.find((entry) => entry.kind === kind);
@@ -159,10 +178,11 @@ function transcript(
   return records.map((record) => JSON.stringify(record)).join('\n') + '\n';
 }
 
-const reads = (count: number, prefix = 'f'): Entry[] =>
-  Array.from({ length: count }, (_, i) =>
+function reads(count: number, prefix = 'f'): Entry[] {
+  return Array.from({ length: count }, (_, i) =>
     step(call('Read', { file_path: `/r/${prefix}${i}.ts` })),
   );
+}
 
 function withFirstRecordFields(text: string, fields: Json): string {
   const [first, ...rest] = text.split('\n');
@@ -188,8 +208,9 @@ const keepaliveCommand = keepaliveLine.replace(
   '.claude/plans/x/phase-3-plan-lint-checks.md',
 );
 
-const toText = (records: Json[]): string =>
-  records.map((record) => JSON.stringify(record)).join('\n') + '\n';
+function toText(records: Json[]): string {
+  return records.map((record) => JSON.stringify(record)).join('\n') + '\n';
+}
 
 function lateStampedText(): string {
   return toText([
@@ -742,10 +763,12 @@ describe('grep-after-wireit-skip', () => {
 });
 
 describe('empty-grep-retry', () => {
-  const emptyRecursive = (command: string): CallSpec =>
-    call('Bash', { command }, '(Bash completed with no output)');
-  const matches = (command: string): CallSpec =>
-    call('Bash', { command }, 'packages/a.ts:3: needle');
+  function emptyRecursive(command: string): CallSpec {
+    return call('Bash', { command }, '(Bash completed with no output)');
+  }
+  function matches(command: string): CallSpec {
+    return call('Bash', { command }, 'packages/a.ts:3: needle');
+  }
 
   it('matches an empty recursive grep followed by a retry that found matches', () => {
     const text = transcript('hi', [
@@ -804,10 +827,11 @@ describe('empty-grep-retry', () => {
 
 describe('small-agent', () => {
   const subagentPath = '/p/sess/subagents/agent-1.jsonl';
-  const calls = (count: number): Entry[] =>
-    Array.from({ length: count }, (_, i) =>
+  function calls(count: number): Entry[] {
+    return Array.from({ length: count }, (_, i) =>
       step(call('Grep', { pattern: `p${i}` })),
     );
+  }
 
   it('matches a subagent transcript with four calls and prices only the requests with a tool call', () => {
     const text = transcript('go', [...calls(4), textOnly()]);
@@ -916,14 +940,14 @@ describe('small-agent', () => {
 describe('readAgentType', () => {
   const dir = mkdtempSync(join(tmpdir(), 'waste-audit-meta-'));
   let agentCounter = 0;
-  const transcriptBeside = (meta: string | undefined): string => {
+  function transcriptBeside(meta: string | undefined): string {
     agentCounter += 1;
     const path = join(dir, `agent-${agentCounter}.jsonl`);
     writeFileSync(path, '');
     if (meta !== undefined)
       writeFileSync(join(dir, `agent-${agentCounter}.meta.json`), meta);
     return path;
-  };
+  }
 
   it('returns the agentType of the sibling .meta.json', () => {
     const path = transcriptBeside(
@@ -1105,9 +1129,11 @@ describe('totals', () => {
     assert.equal(result.totals.wallSeconds, 61);
   });
 
-  const resumedWall = (leadRecord: Json): number =>
-    summarize([classify(resumedCallText(leadRecord), '/t/resumed.jsonl')])
-      .totals.wallSeconds;
+  function resumedWall(leadRecord: Json): number {
+    return summarize([
+      classify(resumedCallText(leadRecord), '/t/resumed.jsonl'),
+    ]).totals.wallSeconds;
+  }
 
   it('starts a span at the api-request after an idle stretch, not at the user record', () => {
     const wall = resumedWall({ type: 'api-request', timestamp: iso(3600) });
@@ -1154,20 +1180,21 @@ describe('classify with rules off', () => {
     run_in_background: true,
   });
 
-  const summaryOf = (
+  function summaryOf(
     text: string,
     fileName: string,
     rules: readonly string[],
-  ): WasteAuditDocument =>
-    summarize([classify(text, fileName, null, new Set(rules))]);
-  const countOf =
-    (kind: string): Measure =>
-    (text, fileName, rules) =>
+  ): WasteAuditDocument {
+    return summarize([classify(text, fileName, null, new Set(rules))]);
+  }
+  function countOf(kind: string): Measure {
+    return (text, fileName, rules) =>
       kindOf(summaryOf(text, fileName, rules), kind).count;
-  const callsOf =
-    (kind: string): Measure =>
-    (text, fileName, rules) =>
+  }
+  function callsOf(kind: string): Measure {
+    return (text, fileName, rules) =>
       kindOf(summaryOf(text, fileName, rules), kind).calls;
+  }
   const totalWall: Measure = (text, fileName, rules) =>
     summaryOf(text, fileName, rules).totals.wallSeconds;
 
@@ -1625,13 +1652,13 @@ describe('cli', () => {
       run_in_background: true,
     });
     writeFileSync(file, transcript('hi', [step(launch), step(launch)]));
-    const runAudit = (...flags: string[]): WasteAuditDocument => {
+    function runAudit(...flags: string[]): WasteAuditDocument {
       const run = spawnSync(process.execPath, [SCRIPT, ...flags, file], {
         encoding: 'utf8',
       });
       assert.equal(run.status, 0, run.stderr);
       return parseAudit(run.stdout);
-    };
+    }
     const plain = runAudit();
     const ablated = runAudit('--ablate');
 

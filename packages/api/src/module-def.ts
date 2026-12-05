@@ -106,8 +106,8 @@ export interface ModuleDef {
   group: ModuleGroup;
   locked?: boolean;
   /** One-line rationale shown next to the checkbox. */
-  hint(ctx: Ctx): string;
-  defaultEnabled(ctx: Ctx): boolean;
+  hint: (ctx: Ctx) => string;
+  defaultEnabled: (ctx: Ctx) => boolean;
   /**
    * A follow-up question asked only when this module is enabled. Omit it, which nearly every
    * module does, and the module takes no options at all.
@@ -131,12 +131,12 @@ export interface ModuleDef {
    * CLAUDE.md region, already wrapped, or an empty array for none. Called only when the module
    * is selected. Read sibling modules from `answers.moduleIds`, qualified by your plugin's alias.
    */
-  skillTriggers?(answers: Answers): string[];
-  plan(ctx: Ctx, answers: Answers): Action[];
+  skillTriggers?: (answers: Answers) => string[];
+  plan: (ctx: Ctx, answers: Answers) => Action[];
   /**
    * Health check for an INSTALLED module. Pure and read-only: never writes, spawns, or
    * throws. Returns both the findings doctor should report and the module's readout
    * lines. Doctor decides the severity rollup.
    */
-  check?(ctx: Ctx): CheckResult;
+  check?: (ctx: Ctx) => CheckResult;
 }

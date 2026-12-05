@@ -80,9 +80,12 @@ describe('preflight priceTranscripts', () => {
 });
 
 describe('preflight judgeProbeB', () => {
-  const margin = (total: number) =>
-    judgeProbeB({ resultEvent: { total_cost_usd: total }, pricedUsd: total })
-      .margin;
+  function margin(total: number) {
+    return judgeProbeB({
+      resultEvent: { total_cost_usd: total },
+      pricedUsd: total,
+    }).margin;
+  }
 
   it('derives the margin rounded up to a tenth, at least 0.1', () => {
     assert.equal(margin(0.021), 0.1);
@@ -92,8 +95,12 @@ describe('preflight judgeProbeB', () => {
   });
 
   it('matches the ratio from 0.90 to 1.25 inclusive', () => {
-    const ratio = (total: number) =>
-      judgeProbeB({ resultEvent: { total_cost_usd: total }, pricedUsd: 1 });
+    function ratio(total: number) {
+      return judgeProbeB({
+        resultEvent: { total_cost_usd: total },
+        pricedUsd: 1,
+      });
+    }
     assert.equal(ratio(0.89).isMatch, false);
     assert.equal(ratio(0.9).isMatch, true);
     assert.equal(ratio(1.25).isMatch, true);

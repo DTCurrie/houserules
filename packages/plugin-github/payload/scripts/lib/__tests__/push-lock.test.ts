@@ -198,10 +198,10 @@ describe('push lock', () => {
 
       const releaseFile = join(dir, 'release');
       let reported = 0;
-      const onResult = () => {
+      function onResult() {
         reported += 1;
         if (reported === ROUNDS * RACERS) writeFileSync(releaseFile, '');
-      };
+      }
 
       const rounds = await Promise.all(
         lockFiles.map((roundLock) =>

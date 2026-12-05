@@ -83,7 +83,9 @@ export function apply(
   const files: Record<string, string | BodyHashes> = {
     ...(previousManifest?.files ?? {}),
   };
-  const wanted = (dest: string) => paths === undefined || paths.has(dest);
+  function wanted(dest: string) {
+    return paths === undefined || paths.has(dest);
+  }
 
   for (const {
     action,

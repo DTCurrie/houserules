@@ -18,10 +18,13 @@ type Row = [metric: string, ...values: (string | number)[]];
 
 const MISSING = '-';
 
-const formatCount = (value: number) => value.toLocaleString('en-US');
+function formatCount(value: number) {
+  return value.toLocaleString('en-US');
+}
 
-const sum = (values: number[]) =>
-  values.reduce((total, value) => total + value, 0);
+function sum(values: number[]) {
+  return values.reduce((total, value) => total + value, 0);
+}
 
 function row(
   metric: string,
@@ -46,8 +49,9 @@ function optionalRow(
   ];
 }
 
-const stopTotal = (doc: ReportDocument) =>
-  doc.hooks.stopHooks?.find((stop) => stop.hook === STOP_TOTAL_LABEL);
+function stopTotal(doc: ReportDocument) {
+  return doc.hooks.stopHooks?.find((stop) => stop.hook === STOP_TOTAL_LABEL);
+}
 
 function listPriceRow(documents: ReportDocument[]): Row {
   return [
@@ -113,10 +117,10 @@ function tokenRows(documents: ReportDocument[]): Row[] {
 }
 
 function hookRows(documents: ReportDocument[]): Row[] {
-  const total =
-    (pick: 'fires' | 'nonZero' | 'crashes' | 'blocks') =>
-    (doc: ReportDocument) =>
+  function total(pick: 'fires' | 'nonZero' | 'crashes' | 'blocks') {
+    return (doc: ReportDocument) =>
       sum(doc.hooks.rows.map((hook) => hook[pick]));
+  }
   return [
     row('fires', documents, total('fires')),
     row('non-zero', documents, total('nonZero')),
@@ -147,8 +151,8 @@ function hookRows(documents: ReportDocument[]): Row[] {
 
 /** Run-log rows: a document without `runLog` shows `-`, since it never recorded the figure. */
 function runLogRows(documents: ReportDocument[]): Row[] {
-  const stopFigures =
-    (pick: 'runs' | 'medianMilliseconds') => (doc: ReportDocument) =>
+  function stopFigures(pick: 'runs' | 'medianMilliseconds') {
+    return (doc: ReportDocument) =>
       doc.hooks.runLog
         ? new Map(
             doc.hooks.runLog.stopPaths.map((path) => [
@@ -157,6 +161,7 @@ function runLogRows(documents: ReportDocument[]): Row[] {
             ]),
           )
         : new Map<string, number>();
+  }
   return [
     ...unionRows(
       documents,
@@ -204,8 +209,12 @@ function skillRows(documents: ReportDocument[]): Row[] {
 }
 
 function outcomeRows(documents: ReportDocument[]): Row[] {
-  const ledgerValue = (pick: 'fires' | 'matched') => (doc: ReportDocument) =>
-    new Map(doc.outcomes.ledgers.map((ledger) => [ledger.skill, ledger[pick]]));
+  function ledgerValue(pick: 'fires' | 'matched') {
+    return (doc: ReportDocument) =>
+      new Map(
+        doc.outcomes.ledgers.map((ledger) => [ledger.skill, ledger[pick]]),
+      );
+  }
   const fires = unionRows(
     documents,
     ledgerValue('fires'),
@@ -292,7 +301,9 @@ function residentRows(documents: ReportDocument[]): Row[] {
 const TOP_FAMILIES = 5;
 const SECONDS_DIGITS = 2;
 
-const formatSeconds = (value: number) => value.toFixed(SECONDS_DIGITS);
+function formatSeconds(value: number) {
+  return value.toFixed(SECONDS_DIGITS);
+}
 
 function topFamilies(doc: ReportDocument) {
   return (doc.bashWall?.families ?? []).slice(0, TOP_FAMILIES);

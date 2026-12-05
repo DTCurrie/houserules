@@ -122,33 +122,39 @@ describe('renderComparison', () => {
 });
 
 describe('renderComparison bash wall and kit versions', () => {
-  const family = (name: string, seconds: number, calls: number) => ({
-    family: name,
-    calls,
-    subagentCalls: 0,
-    unscopedCalls: 0,
-    seconds,
-    medianSeconds: 1,
-    p90Seconds: 1,
-  });
-  const wall = (families: ReturnType<typeof family>[]) => ({
-    calls: 10,
-    timed: 8,
-    background: 1,
-    unanswered: 1,
-    includesSubagents: false,
-    families,
-    slowest: [],
-  });
-  const kitRows = (
+  function family(name: string, seconds: number, calls: number) {
+    return {
+      family: name,
+      calls,
+      subagentCalls: 0,
+      unscopedCalls: 0,
+      seconds,
+      medianSeconds: 1,
+      p90Seconds: 1,
+    };
+  }
+  function wall(families: ReturnType<typeof family>[]) {
+    return {
+      calls: 10,
+      timed: 8,
+      background: 1,
+      unanswered: 1,
+      includesSubagents: false,
+      families,
+      slowest: [],
+    };
+  }
+  function kitRows(
     rows: [string, string | undefined, 'banner' | 'recorded' | 'unknown'][],
-  ) => ({
-    rows: rows.map(([sessionId, version, source]) => ({
-      sessionId,
-      ...(version === undefined ? {} : { version }),
-      source,
-    })),
-  });
+  ) {
+    return {
+      rows: rows.map(([sessionId, version, source]) => ({
+        sessionId,
+        ...(version === undefined ? {} : { version }),
+        source,
+      })),
+    };
+  }
   const first: ReportDocument = {
     ...documentFor('before', assistantTurns(1)),
     bashWall: wall([family('pnpm', 30.5, 4), family('git', 2, 3)]),

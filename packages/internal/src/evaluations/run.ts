@@ -895,8 +895,9 @@ async function runArmSession(
 async function armLoop(context: ArmContext): Promise<number> {
   const { fixture, options } = context;
   const armOut = join(context.out, fixture.arm);
-  const judge = (dir: string) =>
-    judgeArmValidity(loadSample(dir), fixture.validityAgent);
+  function judge(dir: string) {
+    return judgeArmValidity(loadSample(dir), fixture.validityAgent);
+  }
   const existing = sampleDirs(armOut);
   const validCount = existing.filter(({ dir }) => judge(dir).valid).length;
   const highest = existing.at(-1)?.number ?? 0;

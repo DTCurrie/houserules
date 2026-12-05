@@ -20,16 +20,16 @@ const THEME_OPTION_DEFAULT = 4;
 
 export interface TailwindTheme {
   size: number;
-  get(candidateKeys: string[]): string | null;
-  getOptions(key: string): number;
-  namespace(prefix: string): Map<string | null, string>;
+  get: (candidateKeys: string[]) => string | null;
+  getOptions: (key: string) => number;
+  namespace: (prefix: string) => Map<string | null, string>;
 }
 
 export interface LoadedDesignSystem {
   entryCssPath: string;
   tailwindVersion: string;
   theme: TailwindTheme;
-  candidatesToCss(candidates: string[]): (string | null)[];
+  candidatesToCss: (candidates: string[]) => (string | null)[];
 }
 
 export interface ThemeEntryCss {

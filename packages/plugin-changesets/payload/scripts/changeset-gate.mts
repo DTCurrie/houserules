@@ -47,7 +47,8 @@ function isChangesetMd(path: string): boolean {
   return CHANGESET_MD.test(`/${path}`) && !/\/readme\.md$/i.test(path);
 }
 
-const RELEASE_LINE = /^\s*['"]?([^'"]+?)['"]?\s*:\s*(patch|minor|major)\s*$/;
+const RELEASE_LINE =
+  /^\s*['"]?([^'"]+?)['"]?\s*:\s*(patch|minor|major|none)\s*$/;
 
 /** Package names an already-written changeset file declares. */
 export function parseDeclaredPackages(content: string): string[] {
@@ -269,10 +270,12 @@ function packageDriftFindings(
     turnStart === undefined
       ? branchIds
       : writtenSinceTurnStart(root, branchIds, turnStart);
-  const toPending = (id: string): PendingChangeset => ({
-    id,
-    declaredPkgs: parseDeclaredPackages(pendingFiles.get(id)!),
-  });
+  function toPending(id: string): PendingChangeset {
+    return {
+      id,
+      declaredPkgs: parseDeclaredPackages(pendingFiles.get(id)!),
+    };
+  }
   const pending = [...newIds]
     .filter((id) => pendingFiles.has(id))
     .map(toPending);

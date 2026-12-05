@@ -161,8 +161,9 @@ describe('child invocation', () => {
 
   it('passes --permission-mode default when asked and auto otherwise', () => {
     const common = { prompt: 'x', model: 'haiku', perRun: 1 };
-    const modeOf = (argv: string[]) =>
-      argv[argv.indexOf('--permission-mode') + 1];
+    function modeOf(argv: string[]) {
+      return argv[argv.indexOf('--permission-mode') + 1];
+    }
     assert.equal(modeOf(childArgv(common)), 'auto');
     assert.equal(
       modeOf(childArgv({ ...common, permissionMode: 'auto' })),
@@ -180,10 +181,10 @@ describe('child invocation', () => {
       permissions: { allow: ['Bash(curl:*)'] },
       env: { A: '1' },
     };
-    const settingsOf = (argv: string[]) => {
+    function settingsOf(argv: string[]) {
       assert.equal(argv.filter((arg) => arg === '--settings').length, 1);
       return JSON.parse(argv[argv.indexOf('--settings') + 1]!);
-    };
+    }
     assert.deepEqual(
       settingsOf(childArgv({ ...common, isNetworkAllowed: false, settings })),
       {

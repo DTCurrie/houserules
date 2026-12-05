@@ -758,9 +758,12 @@ async function runUpdate(root: string, flags: Flags): Promise<UpdateOutcome> {
     if (configProblems.length) {
       return failed(
         EXIT.badConfig,
-        configProblems
-          .map((problem) => `houserules.config.json: ${problem}`)
-          .join('\n'),
+        [
+          ...configProblems.map(
+            (problem) => `houserules.config.json: ${problem}`,
+          ),
+          'Fix the problems above in .claude/houserules.config.json, then run update again.',
+        ].join('\n'),
       );
     }
   }

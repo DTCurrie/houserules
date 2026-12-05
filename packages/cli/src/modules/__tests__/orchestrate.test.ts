@@ -247,7 +247,9 @@ describe('orchestrate', () => {
     it('treats a build-cache hit on declared inputs a verify passed as the pass, in the orchestrator and the milestone reference', () => {
       const sentence =
         'A build-cache hit on declared inputs that a verify this session passed is the pass,';
-      const unwrapped = (text: string): string => text.replace(/\s+/g, ' ');
+      function unwrapped(text: string): string {
+        return text.replace(/\s+/g, ' ');
+      }
       const milestone = unwrapped(
         readFileSync(
           join(root, '.claude/skills/orchestrate/references/milestone.md'),
@@ -386,7 +388,9 @@ describe('orchestrate', () => {
     });
 
     describe('a phase close and the milestone step barrier', () => {
-      const unwrapped = (text: string): string => text.replace(/\s+/g, ' ');
+      function unwrapped(text: string): string {
+        return text.replace(/\s+/g, ' ');
+      }
       let phaseClose: string;
       let milestone: string;
 

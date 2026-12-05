@@ -53,6 +53,8 @@ editing on the user's behalf in their voice.
   beats "does not handle certain edge cases well".
 - **Never reword exact content.** Code, commands, file paths, URLs, identifiers, error
   messages, and version numbers are copied byte for byte.
+- **Committed docs state the present.** No history, no "as of version X". A section about a
+  retired workaround is deleted, not narrated.
 - **American English.** `color`, `gray`, `center`, `behavior`, `analyze`, `labeled`,
   `license`, `-ize`. British spellings already in the tree are debt, not a convention to
   match. A third party's identifier is exact content and keeps its spelling.

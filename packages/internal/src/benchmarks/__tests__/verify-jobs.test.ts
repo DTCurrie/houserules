@@ -208,40 +208,46 @@ describe('errorLine', () => {
 });
 
 describe('summarizeRows', () => {
-  const job = (exit: number, line: string | null) => ({
-    package: '@scope/a',
-    exit,
-    signal: null,
-    ms: 0,
-    failedStep: exit === 0 ? null : 'test',
-    errorLine: line,
-  });
-  const passingRow = (
+  function job(exit: number, line: string | null) {
+    return {
+      package: '@scope/a',
+      exit,
+      signal: null,
+      ms: 0,
+      failedStep: exit === 0 ? null : 'test',
+      errorLine: line,
+    };
+  }
+  function passingRow(
     temperature: Temperature,
     round: number,
     arm: Arm,
     seconds: number,
-  ) => ({
-    temperature,
-    load: 0,
-    round,
-    arm,
-    isTimed: true,
-    wallMs: seconds * MILLISECONDS_PER_SECOND,
-    hasPassed: true,
-    jobs: [job(0, null)],
-  });
-  const failingRow = (
+  ) {
+    return {
+      temperature,
+      load: 0,
+      round,
+      arm,
+      isTimed: true,
+      wallMs: seconds * MILLISECONDS_PER_SECOND,
+      hasPassed: true,
+      jobs: [job(0, null)],
+    };
+  }
+  function failingRow(
     temperature: Temperature,
     round: number,
     arm: Arm,
     seconds: number,
     line: string,
-  ) => ({
-    ...passingRow(temperature, round, arm, seconds),
-    hasPassed: false,
-    jobs: [job(1, line)],
-  });
+  ) {
+    return {
+      ...passingRow(temperature, round, arm, seconds),
+      hasPassed: false,
+      jobs: [job(1, line)],
+    };
+  }
   const rows = [
     passingRow('cold', 1, 'serial', 30),
     failingRow('cold', 1, 'concurrent', 12, 'Error: heap out of memory'),
@@ -255,12 +261,14 @@ describe('summarizeRows', () => {
     { ...passingRow('warm', 0, 'serial', 99), isTimed: false },
   ];
   const summary = summarizeRows(rows);
-  const findArm = (temperature: Temperature, arm: Arm) =>
-    summary.arms.find(
+  function findArm(temperature: Temperature, arm: Arm) {
+    return summary.arms.find(
       (entry) => entry.temperature === temperature && entry.arm === arm,
     );
-  const findGap = (temperature: Temperature) =>
-    summary.gaps.find((gap) => gap.temperature === temperature);
+  }
+  function findGap(temperature: Temperature) {
+    return summary.gaps.find((gap) => gap.temperature === temperature);
+  }
 
   it('gives median, min, max, and spread per temperature and arm', () => {
     assert.deepEqual(

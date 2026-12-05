@@ -96,8 +96,9 @@ function testNames(): string[] {
   return names;
 }
 
-const lastLines = (output: string, count: number): string =>
-  output.trimEnd().split('\n').slice(-count).join('\n');
+function lastLines(output: string, count: number): string {
+  return output.trimEnd().split('\n').slice(-count).join('\n');
+}
 
 interface WorkerCall {
   command: string;
@@ -135,8 +136,11 @@ function rerunCalls(text: string): number {
   );
 }
 
-const readPromptLines = (arm: string): string[] =>
-  readFileSync(join(FIXTURE, 'arms', arm, 'prompt.txt'), 'utf8').split('\n');
+function readPromptLines(arm: string): string[] {
+  return readFileSync(join(FIXTURE, 'arms', arm, 'prompt.txt'), 'utf8').split(
+    '\n',
+  );
+}
 
 describe('acceptance-rerun fixture', () => {
   after(() => {

@@ -100,8 +100,8 @@ export function reconcileDrift(
     ctx.claude.houseConfig?.moduleOptions,
   );
   const ownership = configOwnership(ctx.claude.houseConfig);
-  const planAgainst = (against: HouseManifest | null, force: boolean) =>
-    computeEffects(
+  function planAgainst(against: HouseManifest | null, force: boolean) {
+    return computeEffects(
       root,
       buildPlan(
         ctx,
@@ -115,6 +115,7 @@ export function reconcileDrift(
         ...ownership,
       },
     );
+  }
 
   try {
     const planResult = planAgainst(manifest, flags.force);

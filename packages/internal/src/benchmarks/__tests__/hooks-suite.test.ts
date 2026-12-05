@@ -251,16 +251,18 @@ describe('hooks suite', () => {
           .map(([event]) => event),
       ),
     ];
-    const eventsOf = (script: string): number =>
-      wired.filter((entry) => entry.script === script).length;
-    const casesFor = ({ event, script }: WiredScript): BenchCase[] =>
-      suite.filter(
+    function eventsOf(script: string): number {
+      return wired.filter((entry) => entry.script === script).length;
+    }
+    function casesFor({ event, script }: WiredScript): BenchCase[] {
+      return suite.filter(
         (benchCase) =>
           scriptArg(benchCase).includes(`/${script}`) &&
           !dispatcherCases.includes(benchCase) &&
           (eventsOf(script) === 1 ||
             benchCase.name.startsWith(`${kebabCase(event)}-`)),
       );
+    }
 
     const observed = wired.map(
       (entry) => `${entry.event} ${entry.script} x${casesFor(entry).length}`,
@@ -567,12 +569,12 @@ describe('scope cases', () => {
     if (armWorkDir) rmSync(armWorkDir, { recursive: true, force: true });
   });
 
-  const byName = (name: string): BenchCase => {
+  function byName(name: string): BenchCase {
     const found = suite.find((benchCase) => benchCase.name === name);
     assert.ok(found, `no case ${name}`);
     return found;
-  };
-  const configOf = (benchCase: BenchCase): ScopeConfig => {
+  }
+  function configOf(benchCase: BenchCase): ScopeConfig {
     const config: unknown = JSON.parse(
       readFileSync(
         join(benchCase.cwd, '.claude/houserules.config.json'),
@@ -581,8 +583,8 @@ describe('scope cases', () => {
     );
     assert.ok(isScopeConfig(config), `${benchCase.name} has a fix config`);
     return config;
-  };
-  const scriptsOf = (benchCase: BenchCase): Record<string, unknown> => {
+  }
+  function scriptsOf(benchCase: BenchCase): Record<string, unknown> {
     const manifest: unknown = JSON.parse(
       readFileSync(join(benchCase.cwd, 'package.json'), 'utf8'),
     );
@@ -591,7 +593,7 @@ describe('scope cases', () => {
       `${benchCase.name} has package scripts`,
     );
     return manifest.scripts;
-  };
+  }
 
   it('refuses to run against the live repository as its own build', () => {
     assert.throws(
@@ -699,7 +701,7 @@ describe('scope cases', () => {
     ]);
   });
 
-  const armCase = async (name: string): Promise<BenchCase> => {
+  async function armCase(name: string): Promise<BenchCase> {
     if (!armSuite) {
       armWorkDir = mkdtempSync(join(tmpdir(), 'bench-scope-arm-test-'));
       armSuite = toBenchCases(
@@ -713,7 +715,7 @@ describe('scope cases', () => {
     const benchCase = armSuite.find((candidate) => candidate.name === name);
     assert.ok(benchCase, `no case ${name}`);
     return benchCase;
-  };
+  }
 
   it('stop-lint-format-fix-scope-off leaves the edit as written', async () => {
     const benchCase = await armCase('stop-lint-format-fix-scope-off');
@@ -730,10 +732,10 @@ describe('scope cases', () => {
     );
   });
 
-  const runArmCase = (
+  function runArmCase(
     t: TestContext,
     benchCase: BenchCase,
-  ): { result: SpawnSyncReturns<string>; source: string } => {
+  ): { result: SpawnSyncReturns<string>; source: string } {
     const startedAt = process.hrtime.bigint();
     const result = runCase(benchCase);
     const wallMs =
@@ -746,7 +748,7 @@ describe('scope cases', () => {
       result,
       source: readFileSync(join(benchCase.cwd, edited), 'utf8'),
     };
-  };
+  }
 
   it('stop-lint-format-fix-scope-on reformats the edit', async (t) => {
     const benchCase = await armCase('stop-lint-format-fix-scope-on');

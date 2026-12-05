@@ -26,11 +26,13 @@ function show(root: string, workspace: string) {
   return runScript(root, SCRIPT, { args: ['show', workspace, '--json'] });
 }
 
-const roadmapLine = (n: number, slug: string, status: string) =>
-  `- **Phase ${n} · ${slug}** · Status: ${status} · [sub-plan](phase-${n}-${slug}.md)`;
+function roadmapLine(n: number, slug: string, status: string) {
+  return `- **Phase ${n} · ${slug}** · Status: ${status} · [sub-plan](phase-${n}-${slug}.md)`;
+}
 
-const subplan = (status: string, table = '') =>
-  `# Phase\n\n**Status:** ${status}\n\n${table}`;
+function subplan(status: string, table = '') {
+  return `# Phase\n\n**Status:** ${status}\n\n${table}`;
+}
 
 const TABLE = `## Slices
 
@@ -805,13 +807,16 @@ describe('plan-state set output passes plan-lint', () => {
 
 const MS_DIR = '.claude/plans/launch';
 
-const memberRoadmap = (slug: string) =>
-  `# ROADMAP: ${slug}\n\n**Status:** IN PROGRESS\n\n## Phases\n\n- [ ] **Phase 1: ${slug}** · Status: TODO · [sub-plan](phase-1-${slug}.md)\n`;
+function memberRoadmap(slug: string) {
+  return `# ROADMAP: ${slug}\n\n**Status:** IN PROGRESS\n\n## Phases\n\n- [ ] **Phase 1: ${slug}** · Status: TODO · [sub-plan](phase-1-${slug}.md)\n`;
+}
 
-const memberPhase = (domain: string) =>
-  `# Phase 1\n\n**Status:** TODO\n**Domain:** \`${domain}\`\n**Signals:** none\n\n`;
+function memberPhase(domain: string) {
+  return `# Phase 1\n\n**Status:** TODO\n**Domain:** \`${domain}\`\n**Signals:** none\n\n`;
+}
 
-const milestoneFile = (gateState: string, needs: string) => `# MILESTONE: launch
+function milestoneFile(gateState: string, needs: string) {
+  return `# MILESTONE: launch
 
 **Status:** IN PROGRESS · **Started:** 2026-11-01 · **Updated:** 2026-11-19
 
@@ -844,6 +849,7 @@ Both surfaces render.
 
 - 2026-11-19: scaffolded. Bar: two members share a contract.
 `;
+}
 
 function milestoneRepo(gateState: string, needs: string): string {
   const root = useInstalledRepo('pnpm-monorepo', { modules: 'orchestrate' });

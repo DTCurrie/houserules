@@ -55,8 +55,9 @@ function stubStart(stdoutLines: string[]) {
   return { start, counter };
 }
 
-const resultLine = (fields: Record<string, unknown>) =>
-  JSON.stringify({ type: 'result', session_id: 's1', ...fields });
+function resultLine(fields: Record<string, unknown>) {
+  return JSON.stringify({ type: 'result', session_id: 's1', ...fields });
+}
 
 function meterOptions(
   out: string,

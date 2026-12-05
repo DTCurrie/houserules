@@ -47,8 +47,8 @@ const classes = $derived(['btn', `btn-${variant}`, disabled && 'btn-disabled']);
 
 <button
   {...restProps}
-  aria-disabled={disabled || undefined}
   class={classes}
+  aria-disabled={disabled || undefined}
 >
   {@render children?.()}
 </button>
@@ -56,6 +56,8 @@ const classes = $derived(['btn', `btn-${variant}`, disabled && 'btn-disabled']);
 
 - Typed `Props` interface, extending the relevant HTML attributes type when wrapping a
   native element.
+- A component's `class` prop is typed `ClassValue` from `svelte/elements`, never `string`, so
+  a caller can pass the array and object forms. `ClassValue` needs Svelte 5.19 or later.
 - `$props()` with defaults and a rest spread onto the element.
 - `$derived` for computed values. **Never derive state in an `$effect`.** `$effect` is for
   side effects only: DOM mutations, subscriptions.
@@ -63,10 +65,52 @@ const classes = $derived(['btn', `btn-${variant}`, disabled && 'btn-disabled']);
 - `$state.raw` for values that need no deep reactivity, such as a large array or buffer
   replaced wholesale, or a class instance the framework should not proxy. `untrack(() =>
 value)` to read reactive state without taking a dependency.
-- `$bindable()` on a prop the parent binds to with `bind:`. Default it, and document why the
-  binding exists if the reason is not obvious from the prop name.
+- `$bindable()` on a prop the parent binds to with `bind:`. **Give it no fallback.** Svelte
+  throws `props_invalid_value` when a parent binds `undefined` to a prop that has one. Supply
+  the fallback where the value is read, as in `hidden ?? false`, or through a function
+  binding. Document why the binding exists if the reason is not obvious from the prop name.
 - Never touch `window` or `document` at module scope. That code runs on the server too,
   where those globals do not exist.
+
+## Instance Script
+
+- **No constants or types at the top of the instance script.** That script runs once per
+  instance. They go in a sibling module named for the component in kebab case, or for their
+  domain. `Props` stays in the component, and so does a type that uses the component's
+  `generics`. `<script module>` holds a constant only that component uses.
+- **The instance script reads in this order:** `Props`, `$props()`, `use*` hooks, `$state`,
+  `$derived`, then effects and registrations. A plain value that is neither `$state` nor
+  `$derived` sits right after `$props()`. This order is the default. A reactive dependency
+  that needs another order wins.
+- **A function in the instance script is a `function` declaration.** Arrows are for markup
+  handlers and callbacks. Hoisting keeps any order safe.
+
+## Attribute Order
+
+Attributes and props on an element or a component read in this order:
+
+1. The rest spread.
+2. `bind:this`.
+3. Other `bind:` directives.
+4. `id`.
+5. The label group: `label`, `aria-label`, `aria-labelledby`, `title`.
+6. `class`.
+7. `style` and `style:`.
+8. Other attributes.
+9. `role`, then other `aria-*`.
+10. `data-*`.
+11. Events.
+12. Snippet props.
+13. Attachments and `use:`, then `transition:`, `in:`, `out:`, and `animate:`.
+
+- **Overriding spreads:** a spread that must override an attribute sits right after it, since
+  a later attribute wins.
+- **Other attributes:** these start with `type` and group by meaning.
+- **Bounds before `value`:** `min`, `max`, and `step` come before `value`. Svelte applies
+  attributes in source order, and a range input clamps a `value` set before its bounds.
+- **Not enforced:** this order is document-only. `svelte/sort-attributes` matches attributes
+  by name or pattern, so it cannot tell a snippet prop from another prop, and it reports
+  nothing across a spread.
 
 ## Context Providers
 
@@ -78,17 +122,17 @@ at module scope: on the server it is one instance shared across every request an
 create it inside `provide*` instead.
 
 ```typescript
-// theme-context.svelte.ts, Svelte 5.40 and later
+// useTheme.svelte.ts, Svelte 5.40 and later
 import { createContext } from 'svelte';
+
+const [getTheme, setTheme] = createContext<ThemeContext>();
 
 interface ThemeContext {
   readonly current: 'light' | 'dark';
   toggle: () => void;
 }
 
-const [getTheme, setTheme] = createContext<ThemeContext>();
-
-export const provideTheme = () => {
+export function provideTheme() {
   let theme = $state<'light' | 'dark'>('light');
   const context: ThemeContext = {
     get current() {
@@ -100,25 +144,27 @@ export const provideTheme = () => {
   };
   setTheme(context);
   return context;
-};
+}
 
-export const useTheme = (): ThemeContext => getTheme();
+export function useTheme(): ThemeContext {
+  return getTheme();
+}
 ```
 
 Before 5.40, the same file keys the context with a `Symbol` instead:
 
 ```typescript
-// theme-context.svelte.ts, Svelte before 5.40
+// useTheme.svelte.ts, Svelte before 5.40
 import { getContext, setContext } from 'svelte';
 
-const key = Symbol('theme');
+const THEME_KEY = Symbol('theme');
 
 interface ThemeContext {
   readonly current: 'light' | 'dark';
   toggle: () => void;
 }
 
-export const provideTheme = () => {
+export function provideTheme() {
   let theme = $state<'light' | 'dark'>('light');
   const context: ThemeContext = {
     get current() {
@@ -128,17 +174,26 @@ export const provideTheme = () => {
       theme = theme === 'light' ? 'dark' : 'light';
     },
   };
-  setContext(key, context);
+  setContext(THEME_KEY, context);
   return context;
-};
+}
 
-export const useTheme = (): ThemeContext => getContext(key);
+export function useTheme(): ThemeContext {
+  return getContext(THEME_KEY);
+}
 ```
 
 - `.svelte.ts` for any file using runes outside a `.svelte` component.
 - `Symbol()` keys, for the pre-5.40 form, prevent collisions.
 - Return **getters**, not plain properties, to preserve reactivity.
-- Name `provide*` to inject, `use*` or `create*` to consume.
+- **A hook file is `use<X>.svelte.ts`** when the module uses runes, and `use<X>.ts` when it
+  does not. It holds `provide<X>`, which injects the context, and `use<X>`, which returns it.
+  The hook is never named `use<X>Context`. `<X>Context` names the type only.
+- **A hook checks its own placement.** A hook that needs its provider takes the name of the
+  part that calls it, and throws `<part> must be rendered inside a <Root>.` when no provider
+  set the context. A caller never pairs a hook with an assertion of its own. `getContext`
+  returns `undefined` in that case, so the hook tests for it. `createContext`'s `get` throws
+  a generic error instead, and its `has` function, from Svelte 5.57, lets the hook test first.
 
 ## Lifecycle
 
@@ -161,11 +216,11 @@ import { onDestroy } from 'svelte';
 const { topic }: { topic: string } = $props();
 
 // WRONG: the subscription never follows `topic`.
-const unsubscribe = bus.subscribe(topic, handle);
+const unsubscribe = bus.subscribe(topic, onmessage);
 onDestroy(unsubscribe);
 
 // RIGHT: teardown runs before each re-run and on destroy.
-$effect(() => bus.subscribe(topic, handle));
+$effect(() => bus.subscribe(topic, onmessage));
 </script>
 ```
 
@@ -175,11 +230,36 @@ Array and object syntax for conditional classes, which is Svelte's own idiom rat
 string template:
 
 ```svelte
-<button class={[
-  'inline-flex items-center font-medium rounded',
-  { 'bg-blue-600': variant === 'primary', 'bg-red-600': variant === 'danger' },
-  disabled && 'opacity-50 cursor-not-allowed',
-]}>
+<button
+  class={[
+    'inline-flex items-center font-medium rounded',
+    { 'bg-blue-600': variant === 'primary', 'bg-red-600': variant === 'danger' },
+    disabled && 'opacity-50 cursor-not-allowed',
+  ]}
+>
+  {@render children?.()}
+</button>
+```
+
+## Prettier Configuration
+
+Set `htmlWhitespaceSensitivity: "ignore"` in the `*.svelte` override. A tag's content then
+sits on its own lines, in place of the `>{label}</span\n>` workaround. Svelte 5 drops
+whitespace at the start and end of a tag, so those line breaks never render.
+
+Whitespace between two nodes still collapses to one space. Where Prettier breaks a line
+between two inline siblings that touched, such as `<strong>` followed by `<em>`, a space
+appears between them. Read the diff of the first reformat for that case.
+
+```json
+{
+  "overrides": [
+    {
+      "files": "*.svelte",
+      "options": { "htmlWhitespaceSensitivity": "ignore" }
+    }
+  ]
+}
 ```
 
 ## ESLint Configuration

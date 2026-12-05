@@ -232,10 +232,11 @@ function slug(name: string): string {
 }
 
 function seedExistingBoards(root: string): void {
-  const fieldsFor = (names: readonly string[]) =>
-    Object.fromEntries(
+  function fieldsFor(names: readonly string[]) {
+    return Object.fromEntries(
       [...BUILTIN_FIELDS, ...names].map((name) => [name, slug(name)]),
     );
+  }
   const state: GhState = {
     counter: 2,
     projects: {

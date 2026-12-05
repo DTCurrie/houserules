@@ -352,7 +352,9 @@ const ALL_RULES = 'all';
 export const ABLATION_IDS = [...RULE_IDS, ALL_RULES];
 const NO_RULES_OFF: ReadonlySet<string> = new Set<string>();
 
-const normalize = (text: string): string => text.replace(/\s+/g, ' ').trim();
+function normalize(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
 
 function resultText(content: unknown): string {
   if (typeof content === 'string') return content;
@@ -363,8 +365,9 @@ function resultText(content: unknown): string {
   return texts.join('\n');
 }
 
-const tokenCount = (value: unknown): number =>
-  typeof value === 'number' ? value : 0;
+function tokenCount(value: unknown): number {
+  return typeof value === 'number' ? value : 0;
+}
 
 /** The token counts in `message.usage`, or undefined when it is not an object. */
 function readUsage(value: unknown): Usage | undefined {
@@ -652,22 +655,32 @@ function attribute(parsed: ParsedTranscript, unpriced: Set<string>): void {
   }
 }
 
-const isWrite = (call: Call): boolean => WRITE_TOOLS.has(call.name);
-const writePath = (call: Call): unknown =>
-  call.input.file_path ?? call.input.notebook_path ?? call.input.path;
-const bashCommand = (call: Call): string | undefined =>
-  call.name === 'Bash' && typeof call.input.command === 'string'
+function isWrite(call: Call): boolean {
+  return WRITE_TOOLS.has(call.name);
+}
+function writePath(call: Call): unknown {
+  return call.input.file_path ?? call.input.notebook_path ?? call.input.path;
+}
+function bashCommand(call: Call): string | undefined {
+  return call.name === 'Bash' && typeof call.input.command === 'string'
     ? normalize(call.input.command)
     : undefined;
+}
 
-const isClassifierBlock = (event: ResultEvent): boolean =>
-  event.call.name === 'Bash' &&
-  event.text.trimStart().startsWith(CLASSIFIER_NO_VERDICT);
+function isClassifierBlock(event: ResultEvent): boolean {
+  return (
+    event.call.name === 'Bash' &&
+    event.text.trimStart().startsWith(CLASSIFIER_NO_VERDICT)
+  );
+}
 
 // isKeepaliveCommand never reads run_in_background, so this checks it.
-const isKeepaliveLaunch = (call: Call): boolean =>
-  call.input.run_in_background === true &&
-  isKeepaliveCommand(call.input.command);
+function isKeepaliveLaunch(call: Call): boolean {
+  return (
+    call.input.run_in_background === true &&
+    isKeepaliveCommand(call.input.command)
+  );
+}
 
 function findRerunUnchanged({
   parsed: { events },
@@ -737,10 +750,13 @@ function findRereadUnchanged({
   return episodes;
 }
 
-const isMutating = (call: Call): boolean =>
-  isWrite(call) ||
-  (call.name === 'Bash' &&
-    MUTATING_BASH.test(String(call.input.command ?? '')));
+function isMutating(call: Call): boolean {
+  return (
+    isWrite(call) ||
+    (call.name === 'Bash' &&
+      MUTATING_BASH.test(String(call.input.command ?? '')))
+  );
+}
 
 function findAskToActGap({
   parsed: { events },
@@ -780,8 +796,9 @@ function findAskToActGap({
 }
 
 // split always yields a first element, so the text before the first pipe exists.
-const withoutPipeFilters = (command: string): string =>
-  normalize(command.split(PIPE)[0]!);
+function withoutPipeFilters(command: string): string {
+  return normalize(command.split(PIPE)[0]!);
+}
 
 /** The text of a worker report when `event` is one, else undefined. */
 function reportTextOf(
@@ -800,8 +817,9 @@ function reportTextOf(
   return undefined;
 }
 
-const isUnnamedFailure = (text: string): boolean =>
-  FAILED_RESULT.test(text) && !NAMED_FAILURE.test(text);
+function isUnnamedFailure(text: string): boolean {
+  return FAILED_RESULT.test(text) && !NAMED_FAILURE.test(text);
+}
 
 /**
  * Claims a run of a command the last worker report quotes, and a rerun after a failing run that
@@ -946,10 +964,10 @@ function findEmptyGrepRetry({
       if (command !== undefined) bashCalls.push({ call: event.call, command });
     }
   }
-  const hasOutput = (call: Call): boolean => {
+  function hasOutput(call: Call): boolean {
     const output = outputOf.get(call.index);
     return output !== undefined && !EMPTY_OUTPUT.test(output);
-  };
+  }
   const episodes: Episode[] = [];
   bashCalls.forEach(({ call, command }, position) => {
     const grep = parseGrepCommand(command);
@@ -1125,9 +1143,12 @@ function episodeFigures(
   episode: Episode,
   fileName: string,
 ): EpisodeFigures {
-  const sum = (field: NumericField): number =>
-    episode.override?.[field] ??
-    episode.calls.reduce((total, call) => total + call[field], 0);
+  function sum(field: NumericField): number {
+    return (
+      episode.override?.[field] ??
+      episode.calls.reduce((total, call) => total + call[field], 0)
+    );
+  }
   return {
     pointer: `${fileName}:${episode.line}`,
     calls: episode.calls.length,
@@ -1181,10 +1202,10 @@ export function classify(
   };
 }
 
-const round = (value: number, decimals: number): number => {
+function round(value: number, decimals: number): number {
   const factor = 10 ** decimals;
   return Math.round(value * factor) / factor;
-};
+}
 
 /** Sums `small-agent` episodes per agent type, `null` as its own type, ranked by cost. */
 function agentTypeShares(
@@ -1215,16 +1236,18 @@ function agentTypeShares(
     .toSorted((left, right) => right.costUsd - left.costUsd);
 }
 
-const emptyAccumulator = (): Accumulator => ({
-  count: 0,
-  calls: 0,
-  wallSeconds: 0,
-  inputTokens: 0,
-  outputTokens: 0,
-  costUsd: 0,
-  files: new Set(),
-  episodes: [],
-});
+function emptyAccumulator(): Accumulator {
+  return {
+    count: 0,
+    calls: 0,
+    wallSeconds: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsd: 0,
+    files: new Set(),
+    episodes: [],
+  };
+}
 
 /** Adds one file's episodes of one kind to that kind's accumulator. */
 function addEpisodes(
@@ -1331,17 +1354,19 @@ function parseSessionsList(text: string): string[] {
 }
 
 /** Keeps a summarized kind's figures and pointers, without its `rule` or `agentTypes`. */
-const ablatedFigures = (entry: KindSummary): AblatedKind => ({
-  kind: entry.kind,
-  count: entry.count,
-  calls: entry.calls,
-  wallSeconds: entry.wallSeconds,
-  inputTokens: entry.inputTokens,
-  outputTokens: entry.outputTokens,
-  costUsd: entry.costUsd,
-  sessionsAffected: entry.sessionsAffected,
-  pointers: entry.pointers,
-});
+function ablatedFigures(entry: KindSummary): AblatedKind {
+  return {
+    kind: entry.kind,
+    count: entry.count,
+    calls: entry.calls,
+    wallSeconds: entry.wallSeconds,
+    inputTokens: entry.inputTokens,
+    outputTokens: entry.outputTokens,
+    costUsd: entry.costUsd,
+    sessionsAffected: entry.sessionsAffected,
+    pointers: entry.pointers,
+  };
+}
 
 const USAGE =
   'Usage: node waste-audit.ts [--ablate] [--sessions <sessions.txt>] [<transcript.jsonl> ...]';

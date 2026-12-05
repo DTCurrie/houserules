@@ -81,7 +81,9 @@ describe('scripts suite', () => {
       await cases({ root: BUILD.root, repoDir: REPO_DIR, workDir }),
     );
     const outputs = new Map<string, string>();
-    const output = (name: string): string => outputs.get(name) ?? '';
+    function output(name: string): string {
+      return outputs.get(name) ?? '';
+    }
     for (const benchCase of list) {
       const expected = benchCase.expectExit ?? [0];
       for (let run = 1; run <= RUNS_PER_CASE; run += 1) {

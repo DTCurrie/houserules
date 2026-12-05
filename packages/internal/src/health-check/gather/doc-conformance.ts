@@ -10,7 +10,7 @@
  * `{ schema: "doc-conformance@1", kinds: [{ kind, documents, passed, share, warned, checkers, rules }] }`
  * where `checkers` lists every checker the kind maps to, sorted, whether or not any failed, and each rule is `{ checker, rule, failures, examples }`, `failures` counts documents,
  * and `examples` holds at most three paths or ids. `warned` counts documents with at least one
- * warning. Nothing else is written. Checkers come from this repo's `.claude/scripts/`, never
+ * warning. Nothing else is written. Checkers load from this repo's payload sources under `packages/`, never
  * from `--repo`, and none is edited.
  *
  * A document passes a kind when every mapped checker reports no error-level defect on it.
@@ -61,7 +61,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SCRIPTS = resolve(HERE, '../../../../../.claude/scripts');
+const PACKAGES = resolve(HERE, '../../../..');
 
 type Callable = (...args: unknown[]) => unknown;
 
@@ -82,7 +82,7 @@ function isStringArray(value: unknown): value is string[] {
 async function importScript(
   relativePath: string,
 ): Promise<Record<string, unknown>> {
-  const loaded: unknown = await import(join(SCRIPTS, relativePath));
+  const loaded: unknown = await import(join(PACKAGES, relativePath));
   if (!isRecord(loaded))
     throw new Error(`${relativePath} did not load as a module`);
   return loaded;
@@ -111,9 +111,15 @@ function isProseFinding(value: unknown): value is ProseFinding {
   );
 }
 
-const proseLintExports = await importScript('prose-lint.mjs');
-const findingBlockExports = await importScript('lib/finding-blocks.mjs');
-const backlogIdExports = await importScript('lib/backlog-id.mjs');
+const proseLintExports = await importScript(
+  'plugin-prose/payload/scripts/prose-lint.mts',
+);
+const findingBlockExports = await importScript(
+  'payload/payload/scripts/lib/finding-blocks.mts',
+);
+const backlogIdExports = await importScript(
+  'payload/payload/scripts/lib/backlog-id.mts',
+);
 
 const checkProseExport = requireExport(proseLintExports, 'checkProse');
 const checkFindingsExport = requireExport(findingBlockExports, 'checkFindings');
@@ -251,15 +257,13 @@ const PERCENT = 100;
 const MAX_CHILD_OUTPUT_BYTES = 256 * 1024 * 1024;
 
 /** A defect list entry: `{ checker, rule, level }`. */
-const makeDefect = (
-  checker: string,
-  rule: string,
-  level = 'error',
-): Defect => ({
-  checker,
-  rule,
-  level,
-});
+function makeDefect(checker: string, rule: string, level = 'error'): Defect {
+  return {
+    checker,
+    rule,
+    level,
+  };
+}
 
 function proseDefects(name: string, text: string): Defect[] {
   return checkProse(name, text).map((finding) =>
@@ -360,7 +364,7 @@ function walk(
   return out;
 }
 
-const subdirs = (dir: string): string[] => {
+function subdirs(dir: string): string[] {
   try {
     return readdirSync(dir, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
@@ -368,7 +372,7 @@ const subdirs = (dir: string): string[] => {
   } catch {
     return [];
   }
-};
+}
 
 /**
  * Builds a temp root whose top-level entries are symlinks to the repo, except `.claude/plans`,
@@ -427,7 +431,7 @@ function stagePlans(repo: string): { root: string; docs: PlanDocument[] } {
   const plansDir = join(repo, '.claude/plans');
   const docs: PlanDocument[] = [];
   const root = buildSymlinkedRoot(repo);
-  const copy = (originalRelative: string, tempRelative: string): void =>
+  function copy(originalRelative: string, tempRelative: string): void {
     cpSync(
       join(plansDir, originalRelative),
       join(root, '.claude/plans', tempRelative),
@@ -438,8 +442,9 @@ function stagePlans(repo: string): { root: string; docs: PlanDocument[] } {
           (!/\.[a-z0-9]+$/i.test(source) || source.endsWith('.md')),
       },
     );
-  const addDoc = (originalRelative: string, tempRelative: string) =>
-    docs.push({
+  }
+  function addDoc(originalRelative: string, tempRelative: string) {
+    return docs.push({
       id: join('.claude/plans', originalRelative),
       tempRelative,
       originalRelative,
@@ -447,16 +452,21 @@ function stagePlans(repo: string): { root: string; docs: PlanDocument[] } {
         fileName.endsWith('.md'),
       ),
     });
+  }
   classifyWorkspaces(plansDir, copy, addDoc);
   return { root, docs };
 }
 
 function runPlanLint(root: string): string {
-  const run = spawnSync('node', [join(SCRIPTS, 'plan-lint.mjs')], {
-    cwd: root,
-    encoding: 'utf8',
-    maxBuffer: MAX_CHILD_OUTPUT_BYTES,
-  });
+  const run = spawnSync(
+    'node',
+    [join(PACKAGES, 'cli/payload/scripts/plan-lint.mts')],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      maxBuffer: MAX_CHILD_OUTPUT_BYTES,
+    },
+  );
   return run.stdout ?? '';
 }
 
@@ -604,8 +614,9 @@ function findingsDocuments(repo: string): ConformanceDocument[] {
 }
 
 function summarize(kind: Kind, docs: ConformanceDocument[]): KindSummary {
-  const errorDefects = (doc: ConformanceDocument): Defect[] =>
-    doc.defects.filter((defect) => defect.level === 'error');
+  function errorDefects(doc: ConformanceDocument): Defect[] {
+    return doc.defects.filter((defect) => defect.level === 'error');
+  }
   const passed = docs.filter((doc) => errorDefects(doc).length === 0).length;
   const rules = new Map<string, RuleRow>();
   for (const doc of docs) {
@@ -655,10 +666,10 @@ function render(kinds: readonly KindSummary[]): string {
 }
 
 function parseOptions(argv: readonly string[]): Options {
-  const flag = (name: string): string | undefined => {
+  function flag(name: string): string | undefined {
     const at = argv.indexOf(name);
     return at === -1 ? undefined : argv[at + 1];
-  };
+  }
   const repoArg = flag('--repo');
   const issuesPath = flag('--issues');
   if (!repoArg || !issuesPath) {

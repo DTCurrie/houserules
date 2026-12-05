@@ -374,10 +374,11 @@ async function disableModules(
     throw error;
   }
 
-  const fragmentsOf = (moduleIds: string[]) =>
-    buildPlan(ctx, { ...base, moduleIds }, registry)
+  function fragmentsOf(moduleIds: string[]) {
+    return buildPlan(ctx, { ...base, moduleIds }, registry)
       .filter((a) => a.kind === 'merge-settings')
       .map((a) => a.fragment);
+  }
 
   let planResult: PlanResult;
   try {

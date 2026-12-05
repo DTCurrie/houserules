@@ -102,10 +102,10 @@ function readSlices(markdown: string): SliceState[] {
   const table = parseSliceTable(markdown);
   if (table === null) return [];
   const names = table.header.map((cell) => cell.toLowerCase());
-  const cellOf = (row: string[], name: string): string => {
+  function cellOf(row: string[], name: string): string {
     const index = names.indexOf(name);
     return index === -1 ? '' : (row[index] ?? '').trim();
-  };
+  }
   return table.rows.map((row) => ({
     id: cellOf(row, 'id'),
     owns: cellOf(row, 'owns'),

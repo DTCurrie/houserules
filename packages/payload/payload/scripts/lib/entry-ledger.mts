@@ -23,13 +23,19 @@ const TRANSCRIPT_TAIL_BYTES = 16384;
 const METADATA_LINE = /^\*\*([A-Za-z][A-Za-z ]*):\*\*\s+(.+)$/;
 const METADATA_JOIN = ' · ';
 
-export const nowIso = () => new Date().toISOString();
-export const todayDate = () => nowIso().slice(0, 10);
+export function nowIso() {
+  return new Date().toISOString();
+}
+export function todayDate() {
+  return nowIso().slice(0, 10);
+}
 
-export const encodeBody = (s?: string) =>
-  gzipSync(Buffer.from(s ?? '', 'utf8')).toString('base64');
-export const decodeBody = (s: string) =>
-  gunzipSync(Buffer.from(s, 'base64')).toString('utf8');
+export function encodeBody(s?: string) {
+  return gzipSync(Buffer.from(s ?? '', 'utf8')).toString('base64');
+}
+export function decodeBody(s: string) {
+  return gunzipSync(Buffer.from(s, 'base64')).toString('utf8');
+}
 
 interface TranscriptRecord {
   sessionId?: string;

@@ -197,6 +197,12 @@ const HouseConfigSchema = z.strictObject({
       gitStash: z.boolean().optional(),
       gitDiscard: z.boolean().optional(),
       prCreate: z.boolean().optional(),
+      zshGlob: z
+        .enum(['rewrite', 'block', 'off'])
+        .optional()
+        .describe(
+          'How the Bash guard handles an unquoted `--flag=GLOB` word under zsh, which drops the command with `no matches found`. `rewrite` quotes the word in a top-level segment and refuses it in a nested one, `block` refuses it, `off` allows it. Defaults to `rewrite`.',
+        ),
       custom: z
         .array(z.strictObject({ pattern: z.string(), message: z.string() }))
         .optional(),

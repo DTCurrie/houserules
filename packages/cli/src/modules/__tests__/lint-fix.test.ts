@@ -365,10 +365,11 @@ describe('passPaths default: today', () => {
     'lint:fix': 'eslint . --fix',
     format: 'prettier --write .',
   };
-  const passPathsAdvises = (actions: ReturnType<typeof plan>) =>
-    actions.filter(
+  function passPathsAdvises(actions: ReturnType<typeof plan>) {
+    return actions.filter(
       (a) => a.kind === 'advise' && a.text.includes('fix.passPaths'),
     );
+  }
 
   it('advises nothing about fix.passPaths on a new install whose scripts take paths', () => {
     expect(passPathsAdvises(newInstall(pathScripts))).toEqual([]);

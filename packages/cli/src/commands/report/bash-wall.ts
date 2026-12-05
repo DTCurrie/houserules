@@ -27,9 +27,9 @@ export interface SessionBashCall extends BashCall {
 
 /** Feeds a transcript's parsed records one at a time, in file order. */
 export interface BashCallCollector {
-  add(record: unknown): void;
+  add: (record: unknown) => void;
   /** Every Bash call seen, in `tool_use` order, answered or not. */
-  finish(): BashCall[];
+  finish: () => BashCall[];
 }
 
 export interface BashCallOptions {

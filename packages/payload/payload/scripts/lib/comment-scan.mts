@@ -106,10 +106,10 @@ export function scanComments(source: string): Comment[] {
   let prevAllowsRegex = true;
   let i = 0;
 
-  const advance = () => {
+  function advance() {
     if (source[i] === '\n') line++;
     i++;
-  };
+  }
 
   /**
    * Consumes a single or double quoted string, including its closing quote.
@@ -118,7 +118,7 @@ export function scanComments(source: string): Comment[] {
    * levels of nesting. A backslash consumes the next character whatever it is, which is what
    * keeps an escaped quote from ending the string early.
    */
-  const skipQuoted = (quote: string): void => {
+  function skipQuoted(quote: string): void {
     advance();
     while (i < source.length && source[i] !== quote) {
       if (source[i] === '\\') {
@@ -129,7 +129,7 @@ export function scanComments(source: string): Comment[] {
       advance();
     }
     if (i < source.length) advance();
-  };
+  }
 
   while (i < source.length) {
     const top = frames[frames.length - 1];

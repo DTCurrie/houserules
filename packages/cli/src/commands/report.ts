@@ -129,9 +129,9 @@ export async function report(dir: string, flags: Flags): Promise<number> {
     ...(flags.slug ?? []),
   ];
   const corpus = readCorpus(join(base, 'projects'), slugs, { since });
-  const say = (line: string) => {
+  function say(line: string) {
     if (!flags.json) console.log(line);
-  };
+  }
 
   say(`\n=== houserules report — ${top} ===\n`);
   if (slugs.length > 1) say(`transcript dirs: ${slugs.join(', ')}`);

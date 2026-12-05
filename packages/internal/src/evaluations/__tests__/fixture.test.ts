@@ -230,10 +230,13 @@ describe('fixture assembly', () => {
   });
 
   it('writes the two ROADMAP status lines', () => {
-    const status = (plan: string): string =>
-      readFileSync(join(root, '.claude', 'plans', plan, 'ROADMAP.md'), 'utf8')
-        .split('\n')
-        .find((line) => line.startsWith('**Status:**')) ?? '';
+    function status(plan: string): string {
+      return (
+        readFileSync(join(root, '.claude', 'plans', plan, 'ROADMAP.md'), 'utf8')
+          .split('\n')
+          .find((line) => line.startsWith('**Status:**')) ?? ''
+      );
+    }
     assert.match(status(FIXTURE_PLAN), /^\*\*Status:\*\* IN PROGRESS/);
     assert.match(status(DECOY_PLAN), /^\*\*Status:\*\* TODO/);
   });

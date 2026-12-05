@@ -41,10 +41,12 @@ feature is one bullet there, however many commits it took.
    - `patch`: fixes, internal refactors with no API change. The default.
    - `minor`: new user-facing capability, backward-compatible.
    - `major`: breaking change. **Propose a major and get the user's answer before writing it.**
+   - `none`: the package is touched but consumers see no change. It declares the package and
+     bumps nothing.
 5. **Write the summary.** This is the canonical spec, and the `changeset-writer` agent follows it
    too.
    - **One short sentence**, 20 words or fewer, in changelog voice, naming what changed as the
-     package's users read it.
+     package's users read it. Write a headline rather than a parts list.
    - Describe the change, not its mechanism, its rationale, or what stayed the same.
    - When amending, write the sentence for the whole feature as it now stands, not for the part
      you just added. The old summary is replaced, so it has to cover everything.
@@ -82,7 +84,10 @@ installed, so files match the version; the zero-dep writer remains as fallback.`
    `--pkg` for a package it already names raises the level but never lowers it, so pass only what
    the pending file is missing.
 
-   Nothing release-worthy (tests, tooling, docs)? Record that decision instead:
+   Nothing release-worthy (tests, tooling, docs)? Record that decision instead. A change
+   consumers cannot see, meaning the same rendering and behavior even if the published bytes
+   change, needs no release. When such a change touches a package the feature also releases,
+   declare it with `--pkg <name>:none` so the gate counts it as declared.
 
    ```
    node .claude/scripts/changeset-write.mjs --empty --summary "<why no release is needed>"

@@ -273,8 +273,9 @@ describe('resolveSurfaceArg', () => {
   const LEDGERS = '/repo/.claude/ledgers';
   const TARGETS = [{ name: 'tower-push', pathPrefix: 'games/tower-push/' }];
 
-  const resolveIn = (arg?: string) =>
-    resolveSurfaceArg('/repo', LEDGERS, 'BACKLOG.md', TARGETS, arg);
+  function resolveIn(arg?: string) {
+    return resolveSurfaceArg('/repo', LEDGERS, 'BACKLOG.md', TARGETS, arg);
+  }
 
   it('resolves an omitted argument to the root surface in the ledger directory', () => {
     expect(resolveIn()).toBe('/repo/.claude/ledgers/BACKLOG.md');
@@ -357,7 +358,9 @@ describe('resolveSurfaceArg', () => {
 describe('resolveAreaName', () => {
   const TARGETS = [{ name: 'tower-push', pathPrefix: 'games/tower-push/' }];
 
-  const areaOf = (arg: string) => resolveAreaName(arg, 'BACKLOG.md', TARGETS);
+  function areaOf(arg: string) {
+    return resolveAreaName(arg, 'BACKLOG.md', TARGETS);
+  }
 
   it('reads a bare word as that area', () => {
     expect(areaOf('studio')).toBe('studio');
@@ -414,8 +417,9 @@ describe('areaNamesOf', () => {
 describe('unknownAreaMessage', () => {
   const TARGETS = [{ name: 'tower-push', pathPrefix: 'games/tower-push/' }];
 
-  const complaintFor = (arg?: string, existing: string[] = []) =>
-    unknownAreaMessage(arg, 'BACKLOG.md', TARGETS, new Set(existing));
+  function complaintFor(arg?: string, existing: string[] = []) {
+    return unknownAreaMessage(arg, 'BACKLOG.md', TARGETS, new Set(existing));
+  }
 
   it('names the area, the config file, and every valid area', () => {
     expect(complaintFor('cli')).toBe(
@@ -461,8 +465,9 @@ describe('unknownAreaMessage', () => {
 describe('normalizeSurfaceRef', () => {
   const TARGETS = [{ name: 'tower-push', pathPrefix: 'games/tower-push/' }];
 
-  const normalize = (recorded: string) =>
-    normalizeSurfaceRef(recorded, 'DECISIONS.md', TARGETS);
+  function normalize(recorded: string) {
+    return normalizeSurfaceRef(recorded, 'DECISIONS.md', TARGETS);
+  }
 
   it('leaves the root surface alone', () => {
     expect(normalize('DECISIONS.md')).toBe('DECISIONS.md');

@@ -58,11 +58,11 @@ describe('cli suite', () => {
     if (workDir) rmSync(workDir, { recursive: true, force: true });
   });
 
-  const byName = (name: string): BenchCase => {
+  function byName(name: string): BenchCase {
     const found = suite.find((benchCase) => benchCase.name === name);
     if (!found) throw new Error(`cli suite has no case ${name}`);
     return found;
-  };
+  }
 
   it('returns init, update-noop, doctor, and report, each under workDir', () => {
     assert.deepEqual(

@@ -2,17 +2,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CaseError, measureCase, type BenchCase } from '../timing.ts';
 
-const node = (
+function node(
   name: string,
   code: string,
   extra: Partial<BenchCase> = {},
-): BenchCase => ({
-  name,
-  command: process.execPath,
-  args: ['-e', code],
-  cwd: process.cwd(),
-  ...extra,
-});
+): BenchCase {
+  return {
+    name,
+    command: process.execPath,
+    args: ['-e', code],
+    cwd: process.cwd(),
+    ...extra,
+  };
+}
 
 test('returns one positive sample per timed run', () => {
   const { samplesMs } = measureCase(node('ok', '0'), { warmup: 1, runs: 3 });

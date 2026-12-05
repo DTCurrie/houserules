@@ -51,14 +51,16 @@ const WHOLE_TREE: Scripts = {
 
 function monorepoCtx(filterFlag: string): Ctx {
   const base = makeCtx();
-  const target = (name: string) => ({
-    name,
-    prefix: name.toUpperCase(),
-    packageName: name,
-    pathPrefix: `packages/${name}/`,
-    sourcePath: `packages/${name}/src`,
-    label: name,
-  });
+  function target(name: string) {
+    return {
+      name,
+      prefix: name.toUpperCase(),
+      packageName: name,
+      pathPrefix: `packages/${name}/`,
+      sourcePath: `packages/${name}/src`,
+      label: name,
+    };
+  }
   return {
     ...base,
     rootPkg: { name: 'mono', scripts: WHOLE_TREE },

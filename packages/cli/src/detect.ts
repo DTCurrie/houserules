@@ -505,7 +505,7 @@ function detectClaudeState(root: string): ClaudeState {
       settingsParseError = e instanceof Error ? e.message : String(e);
     }
   }
-  const listNames = (sub: string): string[] => {
+  function listNames(sub: string): string[] {
     try {
       return readdirSync(join(dir, sub)).filter((f) => !f.startsWith('.'));
     } catch (error) {
@@ -516,7 +516,7 @@ function detectClaudeState(root: string): ClaudeState {
       }
       return [];
     }
-  };
+  }
   const houseConfig = readJson<HouseConfig>(
     join(dir, 'houserules.config.json'),
   );

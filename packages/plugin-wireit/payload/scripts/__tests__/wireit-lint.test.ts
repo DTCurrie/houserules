@@ -69,10 +69,12 @@ describe('wireit/orphan-block', () => {
 });
 
 describe('wireit/node-modules-glob', () => {
-  const pkg = (files: string[]) => ({
-    scripts: { x: 'wireit' },
-    wireit: { x: { command: 'c', files, output: [] } },
-  });
+  function pkg(files: string[]) {
+    return {
+      scripts: { x: 'wireit' },
+      wireit: { x: { command: 'c', files, output: [] } },
+    };
+  }
 
   it.each([
     ['**/*.md'],
@@ -153,10 +155,12 @@ describe('wireit/unknown-dependency', () => {
     const root = tempDir();
     writePkg(join(root, 'a'), { scripts: { build: 'tsc' } });
     const own = join(root, 'b');
-    const wireit = (dep: string) => ({
-      scripts: { x: 'wireit' },
-      wireit: { x: { dependencies: [dep] } },
-    });
+    function wireit(dep: string) {
+      return {
+        scripts: { x: 'wireit' },
+        wireit: { x: { dependencies: [dep] } },
+      };
+    }
     writePkg(own, wireit('../a:build'));
     expect(lint(own, wireit('../a:build'))).toEqual([]);
     expect(rules(lint(own, wireit('../a:ghost')))).toEqual([

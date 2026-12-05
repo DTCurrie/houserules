@@ -741,11 +741,12 @@ describe('renderFriction long chains', () => {
 });
 
 describe('computeFriction zshErrors', () => {
-  const countOf = (
+  function countOf(
     report: FrictionReport,
     signature: string,
-  ): { main: number; subagent: number } | undefined =>
-    report.zshErrors?.find((row) => row.signature === signature);
+  ): { main: number; subagent: number } | undefined {
+    return report.zshErrors?.find((row) => row.signature === signature);
+  }
 
   it('counts a Bash result holding a signature whatever its exit', () => {
     const corpus = corpusFrom(

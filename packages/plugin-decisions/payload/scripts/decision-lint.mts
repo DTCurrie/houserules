@@ -54,7 +54,7 @@ function splitRecords(markdown: string): DecisionRecord[] {
   let currentLine = 0;
   let bodyLines: string[] = [];
 
-  const flush = (): void => {
+  function flush(): void {
     if (currentId === null) return;
     const text = bodyLines.join('\n');
     const scopeMatch = text.match(SCOPE_LINE);
@@ -70,7 +70,7 @@ function splitRecords(markdown: string): DecisionRecord[] {
     });
     currentId = null;
     bodyLines = [];
-  };
+  }
 
   lines.forEach((line, index) => {
     const head = line.match(ENTRY_HEAD);

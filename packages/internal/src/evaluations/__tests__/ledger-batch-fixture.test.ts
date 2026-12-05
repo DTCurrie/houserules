@@ -37,8 +37,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-const read = (...parts: string[]): string =>
-  readFileSync(join(FIXTURE, ...parts), 'utf8');
+function read(...parts: string[]): string {
+  return readFileSync(join(FIXTURE, ...parts), 'utf8');
+}
 
 function agentCall(id: string, type: string): object {
   return {

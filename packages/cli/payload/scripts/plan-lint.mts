@@ -286,10 +286,10 @@ export function checkRoadmapSync(
 ): Report {
   const report = emptyReport();
   const lineRe = new RegExp(ROADMAP_PHASE_LINE.source, 'g');
-  const baseOf = (status: string): string => {
+  function baseOf(status: string): string {
     const m = status.match(PHASE_STATUS_PREFIX);
     return m?.[1] ?? status.trim();
-  };
+  }
   let match: RegExpExecArray | null;
   while ((match = lineRe.exec(roadmapMarkdown))) {
     const roadmapStatus = (match[2] ?? '').trim();
@@ -408,7 +408,7 @@ export function checkPhaseSchedule(
   const report = emptyReport();
   const phases = parseRoadmapPhases(roadmapMarkdown);
   const known = new Set(phases.map((phase) => phase.number));
-  const fail = (msg: string): void => {
+  function fail(msg: string): void {
     report.findings.push({
       rule: 'plan-lint/phase-schedule',
       level: 'error',
@@ -416,7 +416,7 @@ export function checkPhaseSchedule(
       line: null,
       msg,
     });
-  };
+  }
 
   const dependenciesByPhase = new Map<number, number[]>();
   const broken = new Set<number>();
@@ -455,8 +455,9 @@ export function checkPhaseSchedule(
   for (const phase of phases) {
     ancestors.set(phase.number, ancestorsOf(phase.number, dependenciesByPhase));
   }
-  const inCycle = (number: number): boolean =>
-    ancestors.get(number)?.has(number) ?? false;
+  function inCycle(number: number): boolean {
+    return ancestors.get(number)?.has(number) ?? false;
+  }
 
   const reported = new Set<number>();
   for (const phase of phases) {
@@ -473,12 +474,12 @@ export function checkPhaseSchedule(
     fail(`phases ${members.join(', ')} form a cycle through After`);
   }
 
-  const rootsOf = (phase: RoadmapPhase): string[] | null => {
+  function rootsOf(phase: RoadmapPhase): string[] | null {
     const roots = subplanDomains[phase.subplan];
     return roots === undefined || roots === null
       ? null
       : roots.map((root) => root.replace(/\/+$/, ''));
-  };
+  }
 
   for (const phase of phases) {
     reportInvalidDomainRoots(phase, rootsOf(phase), fail);
@@ -658,11 +659,15 @@ function tableRows(lines: string[]): string[][] {
     .map(splitTableRow);
 }
 
-const unwrapBackticks = (value: string): string =>
-  value.replace(/^`([^`]*)`$/, '$1').trim();
+function unwrapBackticks(value: string): string {
+  return value.replace(/^`([^`]*)`$/, '$1').trim();
+}
 
-const backtickedTokens = (value: string): string[] =>
-  [...value.matchAll(/`([^`]+)`/g)].map((match) => (match[1] ?? '').trim());
+function backtickedTokens(value: string): string[] {
+  return [...value.matchAll(/`([^`]+)`/g)].map((match) =>
+    (match[1] ?? '').trim(),
+  );
+}
 
 /** The bullet text of each `- ` line in `lines`. */
 function bulletsOf(lines: string[]): string[] {
@@ -798,7 +803,9 @@ function scanMilestoneSections(markdown: string): MilestoneSections {
  */
 export function parseMilestone(markdown: string): Milestone {
   const { sections, steps } = scanMilestoneSections(markdown);
-  const lines = (name: string): string[] => sections.get(name) ?? [];
+  function lines(name: string): string[] {
+    return sections.get(name) ?? [];
+  }
   return {
     status: parseStatusHeader(markdown),
     members: tableRows(lines('Members')).map((cells) => ({
@@ -1139,11 +1146,11 @@ export function checkMilestoneNeedsMatchBlocks(
   _members: MemberPlans,
 ): Report {
   const report = emptyReport();
-  const problem = (step: MilestoneStep, message: string): void => {
+  function problem(step: MilestoneStep, message: string): void {
     report.findings.push(
       milestoneError('milestone/needs-blocks', file, step.line, message),
     );
-  };
+  }
   for (const step of milestone.steps) {
     if (step.items === null) continue;
     for (const id of step.needs) {
@@ -1238,11 +1245,11 @@ export function checkMilestoneItemDomains(
   members: MemberPlans,
 ): Report {
   const report = emptyReport();
-  const fail = (line: number, msg: string): void => {
+  function fail(line: number, msg: string): void {
     report.findings.push(
       milestoneError('milestone/item-domain-overlap', file, line, msg),
     );
-  };
+  }
   for (const step of milestone.steps) {
     const items = resolvedItems(step, milestone, members);
     const holdsOthers = (step.items ?? []).length > 1;
@@ -1848,8 +1855,9 @@ export function checkWorkspacePhaseFlat(
   const roots = parseDomain(markdown);
   if (roots === null || roots.length === 0) return report;
   if (parseSignals(markdown).includes(FLAT_SIGNAL)) return report;
-  const isInsidePlans = (root: string): boolean =>
-    root === PLANS_ROOT || root.startsWith(`${PLANS_ROOT}/`);
+  function isInsidePlans(root: string): boolean {
+    return root === PLANS_ROOT || root.startsWith(`${PLANS_ROOT}/`);
+  }
   if (!roots.every(isInsidePlans)) return report;
   report.findings.push({
     rule: 'plan-lint/workspace-phase-not-flat',

@@ -507,12 +507,12 @@ function runStep(
       child.stderr?.destroy();
       finish({ ok: false, timedOut: true, output });
     }, timeoutMs);
-    const finish = (result: StepResult): void => {
+    function finish(result: StepResult): void {
       if (isSettled) return;
       isSettled = true;
       clearTimeout(timer);
       resolve(result);
-    };
+    }
 
     for (const stream of [child.stdout, child.stderr]) {
       stream?.setEncoding('utf-8');

@@ -64,6 +64,11 @@ export interface HouseConfig {
     gitStash?: boolean;
     gitDiscard?: boolean;
     prCreate?: boolean;
+    /**
+     * How the guard handles an unquoted `--flag=GLOB` word under zsh. `rewrite` quotes it in a
+     * top-level segment and refuses it in a nested one. `block` refuses it. `off` allows it.
+     */
+    zshGlob?: 'rewrite' | 'block' | 'off';
     custom?: { pattern: string; message: string }[];
   };
   changesets?: {
@@ -156,6 +161,7 @@ export const GUARD_DEFAULTS = {
   gitStash: true,
   gitDiscard: true,
   prCreate: true,
+  zshGlob: 'rewrite' as 'rewrite' | 'block' | 'off',
   custom: [],
 };
 

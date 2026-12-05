@@ -54,13 +54,13 @@ export type SessionResult<TValue> =
 
 export interface RenderSession {
   /** Loads a target and waits for it to settle. */
-  navigate(url: string): Promise<SessionResult<void>>;
+  navigate: (url: string) => Promise<SessionResult<void>>;
   /** Runs an expression in the page and returns its value, which must be JSON-serializable. */
-  evaluate<TValue>(expression: string): Promise<SessionResult<TValue>>;
+  evaluate: <TValue>(expression: string) => Promise<SessionResult<TValue>>;
   /** Captures a PNG and returns its bytes. Callers write it to disk and print the path. */
-  screenshot(): Promise<SessionResult<Buffer>>;
+  screenshot: () => Promise<SessionResult<Buffer>>;
   /** Always safe to call, including after a failed launch. */
-  close(): Promise<void>;
+  close: () => Promise<void>;
 }
 
 /**
@@ -129,12 +129,12 @@ async function waitForDebuggerUrl(port: number): Promise<string | undefined> {
 }
 
 interface Connection {
-  send(
+  send: (
     method: string,
     params?: Record<string, unknown>,
     sessionId?: string,
-  ): Promise<Record<string, unknown>>;
-  close(): void;
+  ) => Promise<Record<string, unknown>>;
+  close: () => void;
 }
 
 interface PendingCall {
@@ -155,13 +155,13 @@ function createPendingCalls() {
   const calls = new Map<number, PendingCall>();
   let nextId = 0;
 
-  const take = (id: number): PendingCall | undefined => {
+  function take(id: number): PendingCall | undefined {
     const call = calls.get(id);
     if (!call) return undefined;
     calls.delete(id);
     clearTimeout(call.timer);
     return call;
-  };
+  }
 
   return {
     /** Registers a call and returns its id. The call rejects itself once the bound passes. */
@@ -260,10 +260,10 @@ function processExited(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null)
     return Promise.resolve();
   return new Promise((resolve) => {
-    const done = () => {
+    function done() {
       clearTimeout(timer);
       resolve();
-    };
+    }
     const timer = setTimeout(done, EXIT_WAIT_MS);
     child.once('exit', done);
   });
@@ -367,16 +367,15 @@ function buildSession(launched: Launched): RenderSession {
   const { chrome, connection, sessionId, profileDir } = launched;
   let closed = false;
 
-  // The trailing comma is required: in a .mts file a bare `<TValue>` parses as JSX.
-  const guard = async <TValue,>(
+  async function guard<TValue>(
     run: () => Promise<TValue>,
-  ): Promise<SessionResult<TValue>> => {
+  ): Promise<SessionResult<TValue>> {
     try {
       return { ok: true, value: await run() };
     } catch (error) {
       return { ok: false, error: (error as Error).message };
     }
-  };
+  }
 
   return {
     navigate(url) {
@@ -490,9 +489,7 @@ export async function launchSession(
     spawnError = error.message;
   });
 
-  const abandon = async (
-    error: string,
-  ): Promise<SessionResult<RenderSession>> => {
+  async function abandon(error: string): Promise<SessionResult<RenderSession>> {
     // Read the exit state BEFORE killing, or the kill below writes it and every launch reads as
     // having exited on its own. Died-by-itself versus never-came-up is the whole diagnosis.
     const exitedOnItsOwn = exit;
@@ -509,7 +506,7 @@ export async function launchSession(
       chromeStderr.trim() || 'it wrote nothing to stderr',
     ].filter(Boolean);
     return { ok: false, error: [error, ...detail].join('\n  ') };
-  };
+  }
 
   const port = await waitForBoundPort(profileDir);
   if (!port) {

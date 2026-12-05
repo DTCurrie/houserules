@@ -72,6 +72,26 @@ describe('parseDeclaredPackages', () => {
     ).toEqual(['@fix/cityville']);
   });
 
+  it('reads a quoted name declared none', () => {
+    expect(
+      parseDeclaredPackages('---\n"@fix/studio": none\n---\n\nMore.\n'),
+    ).toEqual(['@fix/studio']);
+  });
+
+  it('reads an unquoted name declared none', () => {
+    expect(
+      parseDeclaredPackages('---\nstudio-app: none\n---\n\nMore.\n'),
+    ).toEqual(['studio-app']);
+  });
+
+  it('reads none beside patch in one changeset', () => {
+    expect(
+      parseDeclaredPackages(
+        '---\n"@fix/cityville": patch\n"@fix/studio": none\n---\n\nMore.\n',
+      ),
+    ).toEqual(['@fix/cityville', '@fix/studio']);
+  });
+
   it('returns nothing for a body with no frontmatter fence', () => {
     expect(parseDeclaredPackages('More.\n')).toEqual([]);
   });
@@ -206,6 +226,61 @@ describe('changeset-gate.mjs', () => {
     const r = runScript(root, SCRIPT, { input: '{}' });
 
     expect(r.status, r.stderr).toBe(0);
+  });
+
+  it('counts a touched package declared none as declared', () => {
+    const root = installChangesets();
+    appendFileSync(
+      join(root, 'games/cityville/src/game.ts'),
+      'export const more = 2;\n',
+    );
+    appendFileSync(
+      join(root, 'apps/studio/src/main.ts'),
+      'export const two = 2;\n',
+    );
+    writeFileSync(
+      join(root, '.changeset/kit-none.md'),
+      '---\n"@fix/cityville": patch\n"@fix/studio": none\n---\n\nMore.\n',
+    );
+
+    const r = runScript(root, SCRIPT, { input: '{}' });
+
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toBe('');
+  });
+
+  it('passes a changeset whose only line is none for the touched package', () => {
+    const root = installChangesets();
+    appendFileSync(
+      join(root, 'games/cityville/src/game.ts'),
+      'export const more = 2;\n',
+    );
+    writeFileSync(
+      join(root, '.changeset/kit-only-none.md'),
+      '---\n"@fix/cityville": none\n---\n\nMore.\n',
+    );
+
+    const r = runScript(root, SCRIPT, { input: '{}' });
+
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toBe('');
+  });
+
+  it('raises nothing for a none line naming a package the diff does not touch', () => {
+    const root = installChangesets();
+    appendFileSync(
+      join(root, 'games/cityville/src/game.ts'),
+      'export const more = 2;\n',
+    );
+    writeFileSync(
+      join(root, '.changeset/kit-untouched-none.md'),
+      '---\n"@fix/cityville": patch\n"@fix/studio": none\n---\n\nMore.\n',
+    );
+
+    const r = runScript(root, SCRIPT, { input: '{}' });
+
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toBe('');
   });
 
   it('ignores an already-committed changeset even when a later change touches a different package', () => {

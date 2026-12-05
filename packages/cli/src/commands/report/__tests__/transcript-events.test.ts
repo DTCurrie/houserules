@@ -316,8 +316,8 @@ describe('ingestTranscript per-session usage', () => {
   }
 
   it('counts one API response split over several records once', () => {
-    const block = (extra: Record<string, unknown>) =>
-      line({
+    function block(extra: Record<string, unknown>) {
+      return line({
         type: 'assistant',
         sessionId: 'sess-1',
         timestamp: '2026-10-01T10:00:00Z',
@@ -335,6 +335,7 @@ describe('ingestTranscript per-session usage', () => {
           ...extra,
         },
       });
+    }
     const corpus = emptyCorpus(['slug']);
     ingestTranscript(
       corpus,
@@ -420,8 +421,8 @@ describe('readCorpus per-session usage origin', () => {
   it('files the main transcript under main and the subagent transcript under subagent', () => {
     const base = mkdtempSync(join(tmpdir(), 'corpus-origin-'));
     mkdirSync(join(base, 'slug', 'sess-1', 'subagents'), { recursive: true });
-    const turn = (input: number, output: number, model: string) =>
-      line({
+    function turn(input: number, output: number, model: string) {
+      return line({
         type: 'assistant',
         sessionId: 'sess-1',
         timestamp: '2026-10-01T10:00:00Z',
@@ -436,6 +437,7 @@ describe('readCorpus per-session usage origin', () => {
           },
         },
       });
+    }
     writeFileSync(join(base, 'slug', 'sess-1.jsonl'), turn(5, 6, 'model-a'));
     writeFileSync(
       join(base, 'slug', 'sess-1', 'subagents', 'agent-x.jsonl'),
@@ -469,8 +471,8 @@ describe('subagent placeholder usage before Claude Code 2.1.307', () => {
   it('excludes sub-2.1.307 subagent records from totals and counts them', () => {
     const base = mkdtempSync(join(tmpdir(), 'corpus-placeholder-'));
     mkdirSync(join(base, 'slug', 'sess-1', 'subagents'), { recursive: true });
-    const turn = (output: number, version?: string) =>
-      line({
+    function turn(output: number, version?: string) {
+      return line({
         type: 'assistant',
         sessionId: 'sess-1',
         timestamp: '2026-10-01T10:00:00Z',
@@ -481,6 +483,7 @@ describe('subagent placeholder usage before Claude Code 2.1.307', () => {
           usage: { input_tokens: 1, output_tokens: output },
         },
       });
+    }
     // 2.1.31 is numerically below 2.1.307 though it sorts above it as a string.
     writeFileSync(
       join(base, 'slug', 'sess-1.jsonl'),

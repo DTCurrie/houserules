@@ -86,7 +86,7 @@ function collectTokenEntries<TValue>(
   const groupNode = root[group];
   if (!isRecord(groupNode)) return [];
   const entries: TokenEntry<TValue>[] = [];
-  const walk = (node: Record<string, unknown>, path: string): void => {
+  function walk(node: Record<string, unknown>, path: string): void {
     for (const [key, child] of Object.entries(node)) {
       if (key.startsWith('$') || !isRecord(child)) continue;
       if (isValue(child.$value)) {
@@ -95,7 +95,7 @@ function collectTokenEntries<TValue>(
         walk(child, `${path}.${key}`);
       }
     }
-  };
+  }
   walk(groupNode, group);
   return entries;
 }

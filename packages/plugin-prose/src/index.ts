@@ -120,8 +120,11 @@ function readSettings(path: string): OutputStyleSettings | null {
   }
 }
 
-const activeOutputStyle = (settings: OutputStyleSettings | null | undefined) =>
-  typeof settings?.outputStyle === 'string' ? settings.outputStyle : null;
+function activeOutputStyle(settings: OutputStyleSettings | null | undefined) {
+  return typeof settings?.outputStyle === 'string'
+    ? settings.outputStyle
+    : null;
+}
 
 function activeStyle(ctx: Ctx): string | null {
   const local = readSettings(join(ctx.root, '.claude', 'settings.local.json'));

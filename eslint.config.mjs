@@ -69,6 +69,11 @@ const baseConfig = ts.config(
       // six-deep, which is the defect this rule exists to prevent. The four sites were
       // fixed instead.
       'max-depth': ['error', 4],
+      // The typescript.md Functions clauses: a named function is a declaration, and a
+      // function member is a function-typed property, whose parameters are checked
+      // contravariantly where method shorthand is checked bivariantly.
+      'func-style': ['error', 'declaration', { allowTypeAnnotation: true }],
+      '@typescript-eslint/method-signature-style': ['error', 'property'],
     },
   },
   // Tests drive the CLI through JSON artifacts on disk and deliberately poke

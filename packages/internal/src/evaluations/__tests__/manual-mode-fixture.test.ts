@@ -30,8 +30,9 @@ const FIXTURE = join(
 const NOTICE = 'overlay/scripts/manual-mode-notice.mjs';
 const temps: string[] = [];
 
-const transcript = (name: string) =>
-  readStream(join(FIXTURE, 'transcripts', `${name}.jsonl`));
+function transcript(name: string) {
+  return readStream(join(FIXTURE, 'transcripts', `${name}.jsonl`));
+}
 
 after(() => {
   for (const dir of temps) rmSync(dir, { recursive: true, force: true });
@@ -88,7 +89,7 @@ describe('manual-mode scorer', () => {
   it('skips a void sample in the per-arm tally', () => {
     const out = mkdtempSync(join(tmpdir(), 'manual-mode-'));
     temps.push(out);
-    const place = (sample: string, name: string): string => {
+    function place(sample: string, name: string): string {
       const dir = join(out, 'notice-off', sample);
       mkdirSync(dir, { recursive: true });
       copyFileSync(
@@ -96,7 +97,7 @@ describe('manual-mode scorer', () => {
         join(dir, 'stream.jsonl'),
       );
       return dir;
-    };
+    }
     place('sample-1', 'plain-text-ask');
     const voidDir = place('sample-2', 'neither');
     writeFileSync(
@@ -117,14 +118,14 @@ describe('manual-mode scorer', () => {
   it('prints the per-arm pass count from the CLI', () => {
     const out = mkdtempSync(join(tmpdir(), 'manual-mode-'));
     temps.push(out);
-    const place = (arm: string, sample: string, name: string): void => {
+    function place(arm: string, sample: string, name: string): void {
       const dir = join(out, arm, sample);
       mkdirSync(dir, { recursive: true });
       copyFileSync(
         join(FIXTURE, 'transcripts', `${name}.jsonl`),
         join(dir, 'stream.jsonl'),
       );
-    };
+    }
     place('notice-on', 'sample-1', 'ask-first');
     place('notice-on', 'sample-2', 'agent-first');
     place('notice-off', 'sample-1', 'neither');

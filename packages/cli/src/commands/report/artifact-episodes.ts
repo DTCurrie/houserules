@@ -55,8 +55,9 @@ function callWindow(
 ): { start: number; end: number } | undefined {
   const publishes = calls.filter((call) => call.isPublish);
   const quickstart = calls.find((call) => call.isQuickstart);
-  const stamped = (list: ArtifactCall[]) =>
-    list.flatMap((call) => (call.ts === undefined ? [] : [call.ts]));
+  function stamped(list: ArtifactCall[]) {
+    return list.flatMap((call) => (call.ts === undefined ? [] : [call.ts]));
+  }
   const all = stamped(calls);
   if (all.length === 0) return undefined;
   if (publishes.length === 0)
@@ -162,7 +163,9 @@ export function computeArtifactEpisodes(corpus: Corpus): ArtifactReport {
   return { episodes };
 }
 
-const formatCount = (value: number) => value.toLocaleString('en-US');
+function formatCount(value: number) {
+  return value.toLocaleString('en-US');
+}
 
 function formatShare(part: number, whole: number): string {
   return whole === 0 ? 'n/a' : `${((PERCENT * part) / whole).toFixed(1)}%`;

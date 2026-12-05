@@ -37,6 +37,7 @@
     "gitStash": true,
     "gitDiscard": true,
     "prCreate": true,
+    "zshGlob": "rewrite",
     "custom": [
       {
         "pattern": "\\bdocker\\s+system\\s+prune\\b",

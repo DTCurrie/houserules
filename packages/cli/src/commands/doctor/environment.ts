@@ -14,7 +14,7 @@ const SERVER_LEVEL_TOOL = /^mcp__[^_]+(__\*)?$/;
 interface ClaudeGate {
   version: string;
   reason: string;
-  applies(ctx: Ctx): boolean;
+  applies: (ctx: Ctx) => boolean;
 }
 
 const GATES: readonly ClaudeGate[] = [

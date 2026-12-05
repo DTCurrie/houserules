@@ -2,8 +2,8 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
 interface HtmlConverter {
-  turndown(input: object): string;
-  remove(filter: string[]): HtmlConverter;
+  turndown: (input: object) => string;
+  remove: (filter: string[]) => HtmlConverter;
 }
 
 type ConverterConstructor = new (options: {
@@ -11,7 +11,7 @@ type ConverterConstructor = new (options: {
 }) => HtmlConverter;
 
 interface DomElement {
-  querySelector(selector: string): DomElement | null;
+  querySelector: (selector: string) => DomElement | null;
 }
 
 interface DomDocument extends DomElement {
@@ -20,7 +20,7 @@ interface DomDocument extends DomElement {
 }
 
 interface Domino {
-  createDocument(html: string): DomDocument;
+  createDocument: (html: string) => DomDocument;
 }
 
 /** Converts one HTML page to Markdown. */

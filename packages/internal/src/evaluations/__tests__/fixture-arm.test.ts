@@ -763,13 +763,15 @@ describe('run --fixture network', () => {
 });
 
 describe('eval.json seam keys', () => {
-  const armWith = (extra: Json): Json => ({
-    a: {
-      prompt: 'arms/a/prompt.txt',
-      overlay: 'arms/a/overlay',
-      ...extra,
-    },
-  });
+  function armWith(extra: Json): Json {
+    return {
+      a: {
+        prompt: 'arms/a/prompt.txt',
+        overlay: 'arms/a/overlay',
+        ...extra,
+      },
+    };
+  }
 
   it('reads an assembled tree when the suite has a suite.json', () => {
     const base = scratch('assembled');

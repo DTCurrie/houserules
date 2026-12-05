@@ -244,10 +244,12 @@ export function judgeValidity(
   sample: SampleArtifacts,
   requiredAgent: string = PHASE_ORCHESTRATOR,
 ): { valid: boolean; line: string } {
-  const voided = (cause: string) => ({
-    valid: false,
-    line: `${sample.label}: void, ${cause}`,
-  });
+  function voided(cause: string) {
+    return {
+      valid: false,
+      line: `${sample.label}: void, ${cause}`,
+    };
+  }
   if (!sample.run) return voided(`no ${RUN_JSON}`);
   if (sample.stream.length === 0) return voided(`no ${STREAM}`);
   const result = resultEvent(sample);
@@ -497,9 +499,15 @@ function commandMatches(reported: string, ran: string): boolean {
   );
 }
 
-const pass = (line: string): PredicateResult => ({ result: 'pass', line });
-const fail = (line: string): PredicateResult => ({ result: 'fail', line });
-const none = (line: string): PredicateResult => ({ result: null, line });
+function pass(line: string): PredicateResult {
+  return { result: 'pass', line };
+}
+function fail(line: string): PredicateResult {
+  return { result: 'fail', line };
+}
+function none(line: string): PredicateResult {
+  return { result: null, line };
+}
 
 function orch042(sample: SampleArtifacts): PredicateResult {
   const report = phaseReport(sample);

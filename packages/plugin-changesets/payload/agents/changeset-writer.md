@@ -33,12 +33,16 @@ changeset". Your job ends at a recommendation. The thread that spawned you runs 
 
 3. **Skip what doesn't ship.** Only user-visible package changes need a bump. For tests, CI,
    tooling, or docs-only changes, recommend recording that decision explicitly instead:
-   `node .claude/scripts/changeset-write.mjs --empty --summary "<why no release>"`.
+   `node .claude/scripts/changeset-write.mjs --empty --summary "<why no release>"`. A change
+   consumers cannot see, meaning the same rendering and behavior even if the published bytes
+   change, needs no release. Recommend `--pkg <name>:none` for a touched package with no visible
+   change.
 4. **Pick the bump per package.** `patch` for fixes and internal changes (the default), `minor`
-   for backward-compatible features, `major` for breaking changes. **Never recommend a major as
+   for backward-compatible features, `major` for breaking changes, `none` to declare a touched
+   package with no bump. **Never recommend a major as
    settled: flag it and say it needs the user's confirmation before the caller records it.**
 5. **Draft the summary.** One short sentence, 20 words or fewer, in changelog voice, naming what
-   changed for the package's users. No semicolons and no second clause. Use exact names and
+   changed for the package's users. Write a headline rather than a parts list. No semicolons and no second clause. Use exact names and
    numbers from the diff. Never include a ledger id. The summary ships in the public CHANGELOG,
    and the id resolves only against the local ledger. When recommending an amend, the sentence
    covers the whole feature as it now stands, because it replaces the old one.

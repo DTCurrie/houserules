@@ -232,7 +232,9 @@ describe('update against an install whose option selection was never recorded', 
 });
 
 describe('update, given a plugin module whose payload-dist file is missing', () => {
-  const unwrap = (text: string): string => text.replace(/\s+/g, ' ');
+  function unwrap(text: string): string {
+    return text.replace(/\s+/g, ' ');
+  }
   let root: string;
   let pluginCopy: string;
   let missingRuleSrc: string;
@@ -291,7 +293,9 @@ describe('update, given a plugin module whose payload-dist file is missing', () 
 });
 
 describe('init, given a plugin module whose payload-dist file is missing', () => {
-  const unwrap = (text: string): string => text.replace(/\s+/g, ' ');
+  function unwrap(text: string): string {
+    return text.replace(/\s+/g, ' ');
+  }
   let root: string;
   let pluginCopy: string;
   let result: RunResult;
@@ -611,12 +615,13 @@ describe('update retains a non-default option of a module another module require
       root,
     ]);
     expect(init.status, init.stderr).toBe(0);
-    const recorded = (): unknown =>
-      (
+    function recorded(): unknown {
+      return (
         readJson(join(root, '.claude/houserules.config.json')) as {
           moduleOptions: Record<string, string[]>;
         }
       ).moduleOptions['ret/choosy'];
+    }
     expect(recorded()).toEqual(['spicy']);
 
     const first = runCli(['update', root]);
@@ -661,8 +666,9 @@ describe('update on an install recording a module whose requirement no plugin su
 
 describe('the manifest entry for a local plugin', () => {
   const MINIMAL_PLUGIN = join(KIT_ROOT, 'test/plugin-fixture/minimal');
-  const manifestPath = (root: string): string =>
-    join(root, '.claude/houserules.manifest.json');
+  function manifestPath(root: string): string {
+    return join(root, '.claude/houserules.manifest.json');
+  }
   const cleanup: string[] = [];
 
   function installLocalPlugin(): string {

@@ -262,7 +262,9 @@ function fail(message: string): never {
   process.exit(EXIT_FAILURE);
 }
 
-const num = (s: unknown): number => Number(String(s).replace(/,/g, ''));
+function num(s: unknown): number {
+  return Number(String(s).replace(/,/g, ''));
+}
 
 const args = process.argv.slice(2);
 let schemaPath = fileURLToPath(new URL('./SCHEMA.md', import.meta.url));
@@ -317,17 +319,19 @@ function summaryTableLines(): string[] {
   return tbl;
 }
 
-const tableCells = (line: string): string[] =>
-  line
+function tableCells(line: string): string[] {
+  return line
     .trim()
     .replace(/^\||\|$/g, '')
     .split('|')
     .map((cell) => cell.trim());
+}
 
 function summaryColumnIndexes(headerLine: string) {
   const heads = tableCells(headerLine).map((head) => head.toLowerCase());
-  const col = (prefix: string): number =>
-    heads.findIndex((head) => head.startsWith(prefix));
+  function col(prefix: string): number {
+    return heads.findIndex((head) => head.startsWith(prefix));
+  }
   const idx = {
     project: col('project'),
     kitVersion: col('kit version'),
@@ -374,24 +378,28 @@ function parseHeader(bullets: readonly string[]): ReportHeader {
     const m = /^- \*\*(.+?):\*\*\s*(.*)$/.exec(l);
     if (m) byLabel.set(m[1]!, m[2]!);
   }
-  const get = (label: string): string | null => byLabel.get(label) ?? null;
-  const labelled = (
-    prefix: string,
-  ): { count: number | null; value: string | null } => {
+  function get(label: string): string | null {
+    return byLabel.get(label) ?? null;
+  }
+  function labelled(prefix: string): {
+    count: number | null;
+    value: string | null;
+  } {
     for (const [label, value] of byLabel) {
       const m = new RegExp(`^${prefix} \\((\\d+)\\)$`).exec(label);
       if (m) return { count: Number(m[1]), value };
     }
     return { count: null, value: null };
-  };
+  }
   const kit = get('Kit version');
   const kitMatch =
     kit === null ? null : /^(\S+)(?:\s+\(installed (\S+?)\))?/.exec(kit);
   const pathValue = get('Path');
   const hooks = labelled('Hooks wired');
   const modules = labelled('Modules');
-  const split = (v: string | null): string[] =>
-    v === null ? [] : v.split(', ').filter((s) => s.length);
+  function split(v: string | null): string[] {
+    return v === null ? [] : v.split(', ').filter((s) => s.length);
+  }
   return {
     path: pathValue === null ? null : pathValue.replace(/`/g, ''),
     kitVersion: kitMatch ? kitMatch[1]! : null,
@@ -494,11 +502,11 @@ function parseListPrice(text: string): ListPrice | null {
 
 function parseTotals(sec: readonly string[]): Totals {
   const text = sec.join('\n');
-  const req = (re: RegExp, what: string): RegExpExecArray => {
+  function req(re: RegExp, what: string): RegExpExecArray {
     const m = re.exec(text);
     if (!m) fail(`totals block lacks ${what}`);
     return m;
-  };
+  }
   const a = req(
     /turns (\S+) \| fresh input (\S+) \| output (\S+)/,
     'the turns line',
@@ -1133,9 +1141,9 @@ const projects: Project[] = [];
 {
   let name: string | null = null;
   let buf: string[] = [];
-  const flush = () => {
+  function flush() {
     if (name !== null) projects.push(parseProject(name, buf));
-  };
+  }
   for (let i = perProject + 1; i < lines.length; i++) {
     const line = lines[i]!;
     const m = /^### (.+?)\s*$/.exec(line);

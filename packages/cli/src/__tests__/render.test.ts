@@ -274,7 +274,7 @@ describe('renderChangesetConfig', () => {
 });
 
 describe('renderClaudeAdditions', () => {
-  const guardCtx = (guard: Record<string, boolean>) => {
+  function guardCtx(guard: Record<string, boolean>) {
     const base = makeCtx();
     return makeCtx({
       claude: {
@@ -282,10 +282,11 @@ describe('renderClaudeAdditions', () => {
         houseConfig: { guard } as unknown as typeof base.claude.houseConfig,
       },
     });
-  };
+  }
   const opening = '- **The user always handles';
-  const ownershipLineOf = (body: string) =>
-    body.split('\n').find((line) => line.startsWith('Maintained by'));
+  function ownershipLineOf(body: string) {
+    return body.split('\n').find((line) => line.startsWith('Maintained by'));
+  }
 
   it('keeps the full commit rule when there is no guard config', () => {
     const body = renderClaudeAdditions(makeCtx(), makeAnswers());
@@ -700,11 +701,12 @@ describe('renderClaudeMd', () => {
 describe('passPaths default: today', () => {
   const pnpm: PackageManagerInfo = { name: 'pnpm', source: 'lockfile' };
   const detected = ['lint:fix', 'format'];
-  const answers = (fixCommands?: string[]) =>
-    makeAnswers({
+  function answers(fixCommands?: string[]) {
+    return makeAnswers({
       moduleIds: ['core', 'lint-fix'],
       targets: [makeTarget(fixCommands ? { fixCommands } : {})],
     });
+  }
   const seededFix = {
     runner: 'pnpm',
     filterFlag: '',
@@ -811,8 +813,8 @@ describe('passPaths default: today', () => {
 });
 
 describe('passPaths default: the change', () => {
-  const answers = (names: string[]) =>
-    makeAnswers({
+  function answers(names: string[]) {
+    return makeAnswers({
       moduleIds: ['core', 'lint-fix'],
       targets: names.map((n) =>
         makeTarget({
@@ -823,6 +825,7 @@ describe('passPaths default: the change', () => {
         }),
       ),
     });
+  }
 
   it('seeds fix.passPaths true for path-taking scripts in a single-package repo', () => {
     const ctx = makeCtx({

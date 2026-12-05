@@ -77,8 +77,9 @@ function deletedPaths(porcelain: string): string[] {
   return deleted;
 }
 
-const covers = (allow: string, path: string): boolean =>
-  allow.endsWith('/') ? path.startsWith(allow) : path === allow;
+function covers(allow: string, path: string): boolean {
+  return allow.endsWith('/') ? path.startsWith(allow) : path === allow;
+}
 
 function run(args: string[], cwd: string): RunResult {
   const allowed = parseAllow(args);

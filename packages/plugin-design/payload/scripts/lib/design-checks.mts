@@ -173,7 +173,7 @@ function parseDeclarations(source: string): ParsedDeclarations {
   let buffer = '';
   let bufferStartLine = line;
 
-  const flushDeclaration = (): void => {
+  function flushDeclaration(): void {
     const text = buffer.trim();
     buffer = '';
     if (text.length === 0) return;
@@ -190,7 +190,7 @@ function parseDeclarations(source: string): ParsedDeclarations {
     } else {
       unparsedCount += 1;
     }
-  };
+  }
 
   for (const char of source.replace(/\r/g, '')) {
     if (char === '\n') {
@@ -351,7 +351,7 @@ function collectGroupEntries(
   const groupNode = root[group];
   if (!isRecord(groupNode)) return [];
   const entries: TokenEntry[] = [];
-  const walk = (node: Record<string, unknown>, path: string): void => {
+  function walk(node: Record<string, unknown>, path: string): void {
     for (const [key, child] of Object.entries(node)) {
       if (key.startsWith('$') || !isRecord(child)) continue;
       const childPath = `${path}.${key}`;
@@ -364,7 +364,7 @@ function collectGroupEntries(
         walk(child, childPath);
       }
     }
-  };
+  }
   walk(groupNode, group);
   return entries;
 }

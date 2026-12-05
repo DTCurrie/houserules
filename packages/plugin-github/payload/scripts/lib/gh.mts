@@ -29,19 +29,20 @@ export interface GhErr {
 
 export type GhResult<TValue> = GhOk<TValue> | GhErr;
 
-export const ghOk = <TValue,>(value: TValue): GhOk<TValue> => ({
-  ok: true,
-  value,
-});
+export function ghOk<TValue>(value: TValue): GhOk<TValue> {
+  return {
+    ok: true,
+    value,
+  };
+}
 
-export const ghErr = (
-  message: string,
-  status: number | null = null,
-): GhErr => ({
-  ok: false,
-  status,
-  message,
-});
+export function ghErr(message: string, status: number | null = null): GhErr {
+  return {
+    ok: false,
+    status,
+    message,
+  };
+}
 
 /** The authenticated user's permission flags on a repository. */
 export interface RepoPermissions {

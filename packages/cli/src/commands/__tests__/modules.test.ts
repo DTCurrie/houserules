@@ -39,25 +39,31 @@ function installedWithReadGuard(): string {
   return root;
 }
 
-const moduleDef = (id: string): ModuleDef => ({
-  id,
-  title: id,
-  group: 'optional',
-  hint: () => '',
-  defaultEnabled: () => false,
-  plan: () => [],
-});
+function moduleDef(id: string): ModuleDef {
+  return {
+    id,
+    title: id,
+    group: 'optional',
+    hint: () => '',
+    defaultEnabled: () => false,
+    plan: () => [],
+  };
+}
 
-const registeredModule = (
+function registeredModule(
   id: string,
   source: RegisteredModule['source'] = null,
-): RegisteredModule => ({ id, def: moduleDef(id), source });
+): RegisteredModule {
+  return { id, def: moduleDef(id), source };
+}
 
-const lockedModule = (id: string): RegisteredModule => ({
-  id,
-  def: { ...moduleDef(id), locked: true },
-  source: null,
-});
+function lockedModule(id: string): RegisteredModule {
+  return {
+    id,
+    def: { ...moduleDef(id), locked: true },
+    source: null,
+  };
+}
 
 function configModules(root: string): string[] {
   return JSON.parse(

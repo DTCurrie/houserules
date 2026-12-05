@@ -127,13 +127,17 @@ function recordAt(records: string[], index: number): string {
   return record;
 }
 
-const readFixture = (path: string): string =>
-  readFileSync(join(FIXTURE, path), 'utf8');
-const readLines = (path: string): string[] => readFixture(path).split('\n');
-const sha256 = (path: string): string =>
-  createHash('sha256')
+function readFixture(path: string): string {
+  return readFileSync(join(FIXTURE, path), 'utf8');
+}
+function readLines(path: string): string[] {
+  return readFixture(path).split('\n');
+}
+function sha256(path: string): string {
+  return createHash('sha256')
     .update(readFileSync(join(FIXTURE, path)))
     .digest('hex');
+}
 
 function tempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -161,8 +165,8 @@ function twoCommitSource(): string {
   return source;
 }
 
-const makeRepo = (source: string, rev: string, dest: string) =>
-  spawnSync(
+function makeRepo(source: string, rev: string, dest: string) {
+  return spawnSync(
     process.execPath,
     [
       join(FIXTURE, 'make-repo.mjs'),
@@ -175,9 +179,11 @@ const makeRepo = (source: string, rev: string, dest: string) =>
     ],
     { encoding: 'utf8' },
   );
+}
 
-const jsonl = (records: object[]): string =>
-  records.map((record) => JSON.stringify(record)).join('\n');
+function jsonl(records: object[]): string {
+  return records.map((record) => JSON.stringify(record)).join('\n');
+}
 
 function assistant(
   uses: [string, string, object][],
@@ -214,8 +220,9 @@ function writeSample(
   }
 }
 
-const episodeRecords = (): string[] =>
-  readFixture(EPISODE).trimEnd().split('\n');
+function episodeRecords(): string[] {
+  return readFixture(EPISODE).trimEnd().split('\n');
+}
 
 /** The main thread's tool_use blocks of the recorded episode, each id once, in order. */
 function episodeCalls(records: string[]): ToolCall[] {
@@ -241,13 +248,17 @@ function isAssistantLine(line: string): boolean {
   return isRecord(record) && record.type === 'assistant';
 }
 
-const indexOfCall = (records: string[], id: string): number =>
-  records.findIndex(
+function indexOfCall(records: string[], id: string): number {
+  return records.findIndex(
     (line) => isAssistantLine(line) && line.includes(`"id":"${id}"`),
   );
+}
 
-const indexOfFire = (records: string[]): number =>
-  records.findIndex((line) => line.includes('<command-name>/plan-project'));
+function indexOfFire(records: string[]): number {
+  return records.findIndex((line) =>
+    line.includes('<command-name>/plan-project'),
+  );
+}
 
 /** Runs the hook on a transcript of `records` with `call` as the PostToolUse payload's call. */
 function runHook(records: string[], call: ToolCall): string {
@@ -385,7 +396,9 @@ describe('plan-stop-rule fixture', () => {
   it('differs from the after overlay by exactly the two fix 2 sentences', () => {
     const after = readFixture(join('overlays', 'after', SKILL));
     const anchorAt = after.indexOf(FIX2_ANCHOR) + FIX2_ANCHOR.length;
-    const collapse = (text: string): string => text.replace(/\s+/g, ' ');
+    function collapse(text: string): string {
+      return text.replace(/\s+/g, ' ');
+    }
 
     const fix2 = readFixture(join('overlays', 'fix2', SKILL));
 

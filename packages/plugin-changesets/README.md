@@ -27,7 +27,7 @@ a monorepo, or when `.changeset/` already exists.
   agents. It validates package names against the actual workspace, then writes through the
   repo's own `@changesets/write`, the same writer `changeset add` uses. That library is
   required: if it is not resolvable from the repo root, the script exits with the install
-  command instead of hand-rolling a file. `--empty` records "no release needed", and `--absorb`
+  command instead of hand-rolling a file. `--empty` records "no release needed", a `none` level declares a touched package with no bump, and `--absorb`
   folds one or more pending changesets into an amended one.
 
   It also installs `changeset-check.mjs`, a Stop hook that nudges when package source changed

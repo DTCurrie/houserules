@@ -210,7 +210,9 @@ function redactor(home: string): Redactor {
   };
 }
 
-const slugify = (text: string): string => text.replace(/[^a-zA-Z0-9]/g, '-');
+function slugify(text: string): string {
+  return text.replace(/[^a-zA-Z0-9]/g, '-');
+}
 
 function git(root: string, args: string[]): string | null {
   const result = spawnSync('git', ['-C', root, ...args], {
@@ -666,7 +668,7 @@ function fixerHistory(root: string): FixerVersion[] {
 
 function manifestHistory(root: string): ManifestVersion[] {
   const versions: ManifestVersion[] = [];
-  const add = (text: string, commit: string | null): void => {
+  function add(text: string, commit: string | null): void {
     try {
       const manifest: unknown = JSON.parse(text);
       if (!isObject(manifest) || typeof manifest.kitVersion !== 'string')
@@ -682,7 +684,7 @@ function manifestHistory(root: string): ManifestVersion[] {
     } catch {
       // A manifest version that does not parse carries no kit version.
     }
-  };
+  }
   for (const v of fileHistory(root, MANIFEST_PATH)) add(v.text, v.commit);
   const current = readText(join(root, MANIFEST_PATH));
   if (current !== null) add(current, null);
@@ -820,10 +822,9 @@ function targetsOf(facts: RepoFacts, paths: string[]): string[] {
 }
 
 function overlapCounts(runs: StopRun[]): number[] {
-  const span = (tsMs: number, durationMs: number | null): [number, number] => [
-    tsMs - (durationMs ?? 0),
-    tsMs,
-  ];
+  function span(tsMs: number, durationMs: number | null): [number, number] {
+    return [tsMs - (durationMs ?? 0), tsMs];
+  }
   return runs.map((run) => {
     const runTsMs = run.tsMs;
     if (runTsMs === null) return 0;
@@ -943,8 +944,9 @@ function metaLine(
     newestMs: number;
   },
 ) {
-  const stamp = (ms: number): string | null =>
-    Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  function stamp(ms: number): string | null {
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  }
   return {
     kind: 'meta',
     schema: SCHEMA,

@@ -6,8 +6,9 @@ export function renderTable(
   const widths = headers.map((header, i) =>
     Math.max(header.length, ...rows.map((row) => String(row[i] ?? '').length)),
   );
-  const line = (cells: readonly (string | number)[]) =>
-    `  ${cells.map((cell, i) => String(cell).padEnd(widths[i] ?? 0)).join('  ')}`;
+  function line(cells: readonly (string | number)[]) {
+    return `  ${cells.map((cell, i) => String(cell).padEnd(widths[i] ?? 0)).join('  ')}`;
+  }
   return [
     line(headers),
     line(widths.map((width) => '-'.repeat(width))),

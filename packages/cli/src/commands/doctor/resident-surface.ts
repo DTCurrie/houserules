@@ -26,9 +26,12 @@ const MEMORY_MD_BYTE_LIMIT = 25 * 1024; // or the first 25 KB, whichever comes f
 // Claude Code follows an @-import chain to a maximum depth of four hops.
 const MAX_IMPORT_DEPTH = 4;
 
-const estimateTokens = (chars: number) => Math.ceil(chars / 4); // dumb-simple, no tokenizer dep.
-const countLines = (t: string) =>
-  t === '' ? 0 : t.split('\n').length - (t.endsWith('\n') ? 1 : 0);
+function estimateTokens(chars: number) {
+  return Math.ceil(chars / 4); // dumb-simple, no tokenizer dep.
+}
+function countLines(t: string) {
+  return t === '' ? 0 : t.split('\n').length - (t.endsWith('\n') ? 1 : 0);
+}
 
 /**
  * `@` only at line start or after whitespace, so `foo@bar` emails never match. The
@@ -155,7 +158,7 @@ export function measureResident(root: string): ResidentMeasurement | null {
   let lines = 0;
   let imports = 0;
   const files: { rel: string; lines: number }[] = [];
-  const visit = (abs: string, depth: number) => {
+  function visit(abs: string, depth: number) {
     if (seen.has(abs) || depth > MAX_IMPORT_DEPTH) return;
     seen.add(abs);
     let text: string;
@@ -176,7 +179,7 @@ export function measureResident(root: string): ResidentMeasurement | null {
         /* unresolved specifier. Not an import. */
       }
     }
-  };
+  }
   for (const rel of sources) visit(join(root, rel), 0);
   return {
     chars,

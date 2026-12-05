@@ -78,8 +78,11 @@ function run(
   return { status: result.status, output: result.stdout };
 }
 
-const failingLeaves = (tapOutput: string): (string | undefined)[] =>
-  [...tapOutput.matchAll(/^ {4}not ok \d+ - (.+)$/gm)].map((match) => match[1]);
+function failingLeaves(tapOutput: string): (string | undefined)[] {
+  return [...tapOutput.matchAll(/^ {4}not ok \d+ - (.+)$/gm)].map(
+    (match) => match[1],
+  );
+}
 
 function scoreSelftest(): Record<string, ScoreRow> {
   const out = mkdtempSync(join(tmpdir(), 'hr-worker-ladder-multi-score-'));

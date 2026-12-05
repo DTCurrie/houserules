@@ -162,10 +162,13 @@ type Emit = (
 ) => void;
 
 interface OwedTracker {
-  started(block: ContentBlock, toolUseResult: ToolUseResult | undefined): void;
-  resumed(agentId: string): void;
-  heard(input: WaitInput): void;
-  firstAt(end: number): string | null;
+  started: (
+    block: ContentBlock,
+    toolUseResult: ToolUseResult | undefined,
+  ) => void;
+  resumed: (agentId: string) => void;
+  heard: (input: WaitInput) => void;
+  firstAt: (end: number) => string | null;
 }
 
 const SCHEMA_VERSION = 'wait-timeline@2';
@@ -274,14 +277,14 @@ function subagentTranscripts(mainPath: string): string[] {
     'subagents',
   );
   const found: string[] = [];
-  const walk = (dir: string): void => {
+  function walk(dir: string): void {
     if (!existsSync(dir)) return;
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
       else if (/^agent-.+\.jsonl$/.test(entry.name)) found.push(path);
     }
-  };
+  }
   walk(root);
   return found.sort();
 }
@@ -346,8 +349,9 @@ function classifyInput(
       return { kind: 'interim', subject: taskId };
     }
     if (/^Background command /.test(summary)) {
-      const lookup = (key: string | null): string | undefined =>
-        key === null ? undefined : commands.get(key);
+      function lookup(key: string | null): string | undefined {
+        return key === null ? undefined : commands.get(key);
+      }
       const command = lookup(tagContent(text, 'tool-use-id')) ?? lookup(taskId);
       const kind =
         command !== undefined && isKeepaliveCommand(command)
@@ -362,11 +366,13 @@ function classifyInput(
   return { kind: 'harness', subject: null };
 }
 
-const label = (input: ClassifiedInput): string =>
-  input.subject ? `${input.kind} ${input.subject}` : input.kind;
+function label(input: ClassifiedInput): string {
+  return input.subject ? `${input.kind} ${input.subject}` : input.kind;
+}
 
-const roundToTenths = (milliseconds: number): number =>
-  Math.round(milliseconds / MILLISECONDS_PER_TENTH) / TENTHS_PER_SECOND;
+function roundToTenths(milliseconds: number): number {
+  return Math.round(milliseconds / MILLISECONDS_PER_TENTH) / TENTHS_PER_SECOND;
+}
 
 /**
  * Indexes the commands behind background task ids, and the SendMessage calls that show a
@@ -427,8 +433,9 @@ function collectInputs(
   return inputs;
 }
 
-const normalizePrompt = (record: TranscriptRecord): string =>
-  contentText(record).toLowerCase().replace(/\s+/g, ' ').trim();
+function normalizePrompt(record: TranscriptRecord): string {
+  return contentText(record).toLowerCase().replace(/\s+/g, ' ').trim();
+}
 
 function isResend(earlier: string, later: string): boolean {
   if (earlier.length === 0 || later.length === 0) return false;
@@ -790,11 +797,12 @@ function formatTable(waits: Wait[]): string {
   const widths = header.map((name, column) =>
     Math.max(name.length, ...rows.map((row) => row[column]!.length)),
   );
-  const format = (row: string[]): string =>
-    row
+  function format(row: string[]): string {
+    return row
       .map((cell, column) => cell.padEnd(widths[column]!))
       .join('  ')
       .trimEnd();
+  }
   return [format(header), ...rows.map(format)].join('\n');
 }
 

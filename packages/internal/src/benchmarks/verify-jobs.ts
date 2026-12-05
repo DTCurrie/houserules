@@ -343,9 +343,9 @@ function runStep(
 ): Promise<StepResult> {
   return new Promise((done) => {
     let output = '';
-    const keep = (chunk: string | Buffer): void => {
+    function keep(chunk: string | Buffer): void {
       output = (output + chunk).slice(-OUTPUT_TAIL_CHARS);
-    };
+    }
     const child = spawn(step.file, step.args, {
       cwd,
       env,
@@ -624,7 +624,9 @@ async function main(argv: string[]): Promise<number> {
     steps: jobSteps(packageName, options),
   }));
   const plan = schedule(options.rounds, options.temperatures);
-  const out = (line: string): boolean => process.stdout.write(`${line}\n`);
+  function out(line: string): boolean {
+    return process.stdout.write(`${line}\n`);
+  }
 
   printPlan(out, { options, jobs, plan, clearDirectories });
   if (options.isDryRun) {

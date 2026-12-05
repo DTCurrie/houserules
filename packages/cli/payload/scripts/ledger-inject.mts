@@ -246,7 +246,7 @@ function ancestryLines(
 ): string[] {
   const lines: string[] = [];
   const seen = new Set<string>([id]);
-  const walk = (fromId: string, depth: number) => {
+  function walk(fromId: string, depth: number) {
     for (const ancestorId of entries.get(fromId)?.supersedes ?? []) {
       if (seen.has(ancestorId)) continue;
       seen.add(ancestorId);
@@ -258,7 +258,7 @@ function ancestryLines(
       );
       walk(ancestorId, depth + 1);
     }
-  };
+  }
   walk(id, 0);
   return lines;
 }

@@ -93,8 +93,13 @@ if (Array.isArray(input.background_tasks) && input.background_tasks.length > 0)
   process.exit(0);
 if (turnTouchedFiles(input.transcript_path) === false) process.exit(0);
 
-const isChangesetMd = (p: string): boolean =>
-  p.startsWith('.changeset/') && p.endsWith('.md') && !/\/readme\.md$/i.test(p);
+function isChangesetMd(p: string): boolean {
+  return (
+    p.startsWith('.changeset/') &&
+    p.endsWith('.md') &&
+    !/\/readme\.md$/i.test(p)
+  );
+}
 
 // Every changeset awaiting release, whether committed or not. The nudge fires when THIS
 // change has none of its own, which on the base branch includes a feature whose changeset
@@ -127,8 +132,9 @@ function listPendingChangesets(root: string): string[] {
 // answer "is this file generated" from one place a repo can configure. The rendered ledgers
 // no longer reach here at all, since they live in the ledger directory and are gitignored,
 // but CHANGELOG.md is still both generated and tracked.
-const generatedFileRe = (pattern?: string): RegExp =>
-  new RegExp(pattern ?? '/(?:CHANGELOG|BACKLOG)\\.md$');
+function generatedFileRe(pattern?: string): RegExp {
+  return new RegExp(pattern ?? '/(?:CHANGELOG|BACKLOG)\\.md$');
+}
 
 try {
   // Resolved before the config load so the root is passed in rather than spawned twice.
@@ -144,10 +150,11 @@ try {
     .filter((s): s is string => s !== undefined && s !== null);
   if (!scopes.length) scopes = listWorkspacePackages(root).map((p) => p.relDir);
   if (!scopes.length) process.exit(0);
-  const matchScope = (p: string): boolean =>
-    scopes.some((s) =>
+  function matchScope(p: string): boolean {
+    return scopes.some((s) =>
       s === '' ? !p.startsWith('.') : p === s || p.startsWith(`${s}/`),
     );
+  }
 
   // Working tree: every dirty path counts, whatever its status code.
   const status = git(root, ['status', '--porcelain']) ?? '';
@@ -197,10 +204,11 @@ try {
     workspacePackages,
     config.changesets?.gateIgnore ?? [],
   );
-  const isOwned = (p: string): boolean =>
-    workspacePackages.some(
+  function isOwned(p: string): boolean {
+    return workspacePackages.some(
       (pkg) => p === pkg.relDir || p.startsWith(`${pkg.relDir}/`),
     );
+  }
   const srcChanged = [...dirty, ...committed].filter(
     (p) =>
       matchScope(p) &&

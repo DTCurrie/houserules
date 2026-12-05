@@ -73,11 +73,12 @@ function sectionLines(markdown: string, heading: string): string[] {
   return out;
 }
 
-const collapse = (lines: string[]): string =>
-  lines
+function collapse(lines: string[]): string {
+  return lines
     .map((line) => line.trim())
     .filter((line) => line !== '')
     .join(' ');
+}
 
 /** From "Done when" to the end of the Objective paragraph that holds it, or null. */
 function doneClause(markdown: string): string | null {
@@ -249,11 +250,13 @@ function sources(file: string): RunResult {
   };
 }
 
-const usageError = (message: string): RunResult => ({
-  status: 2,
-  stdout: '',
-  stderr: `${message}\n${USAGE}\n`,
-});
+function usageError(message: string): RunResult {
+  return {
+    status: 2,
+    stdout: '',
+    stderr: `${message}\n${USAGE}\n`,
+  };
+}
 
 /** Runs the CLI over `argv` (subcommand first) and returns what it would print. */
 function run(argv: string[]): RunResult {

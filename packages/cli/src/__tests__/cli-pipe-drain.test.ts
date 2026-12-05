@@ -5,9 +5,96 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { runCli } from '#test/run';
 
+import { finish } from '../exit-drain.js';
+
 const PIPE_BUFFER = 65_536;
 const SKILL_COUNT = 3000;
 const MAX_OUTPUT_BUFFER_BYTES = 64 * 1024 * 1024;
+const EXIT_WAIT_LIMIT_MS = 2000;
+
+interface BackpressureStream {
+  write: (chunk: string, callback: () => void) => boolean;
+  delivered: () => number;
+}
+
+function buildBackpressureStream(chunkBytes: number): BackpressureStream {
+  const queue: { remaining: number; callback?: () => void }[] = [];
+  let deliveredBytes = 0;
+  let isPumping = false;
+
+  function pump(): void {
+    if (isPumping) return;
+    isPumping = true;
+    setTimeout(() => {
+      isPumping = false;
+      const head = queue[0];
+      if (head === undefined) return;
+      const step = Math.min(head.remaining, chunkBytes);
+      head.remaining -= step;
+      deliveredBytes += step;
+      if (head.remaining === 0) {
+        queue.shift();
+        head.callback?.();
+      }
+      if (queue.length > 0) pump();
+    }, 0);
+  }
+
+  return {
+    write: (chunk, callback) => {
+      queue.push({ remaining: Buffer.byteLength(chunk), callback });
+      pump();
+      return false;
+    },
+    delivered: () => deliveredBytes,
+  };
+}
+
+describe('finish', () => {
+  const CHUNK_BYTES = 1024;
+  const cases = [
+    { name: 'output under one chunk', stdoutBytes: 100, stderrBytes: 40 },
+    {
+      name: 'output over several chunks',
+      stdoutBytes: CHUNK_BYTES * 5 + 7,
+      stderrBytes: CHUNK_BYTES * 3 + 11,
+    },
+  ];
+
+  it.each(cases)(
+    'exits only after every byte of $name is delivered',
+    async ({ stdoutBytes, stderrBytes }) => {
+      const stdout = buildBackpressureStream(CHUNK_BYTES);
+      const stderr = buildBackpressureStream(CHUNK_BYTES);
+      stdout.write('o'.repeat(stdoutBytes), () => {});
+      stderr.write('e'.repeat(stderrBytes), () => {});
+      const exitCodes: number[] = [];
+      const exitCodeSets: number[] = [];
+      const delivered: { stdout: number; stderr: number }[] = [];
+
+      await new Promise<void>((resolve) => {
+        finish(3, {
+          stdout,
+          stderr,
+          setExitCode: (code) => exitCodeSets.push(code),
+          exit: (code) => {
+            exitCodes.push(code);
+            delivered.push({
+              stdout: stdout.delivered(),
+              stderr: stderr.delivered(),
+            });
+            resolve();
+          },
+        });
+        setTimeout(resolve, EXIT_WAIT_LIMIT_MS);
+      });
+
+      expect(exitCodeSets).toEqual([3]);
+      expect(exitCodes).toEqual([3]);
+      expect(delivered).toEqual([{ stdout: stdoutBytes, stderr: stderrBytes }]);
+    },
+  );
+});
 
 describe('houserules report through a pipe', () => {
   let base: string;

@@ -937,8 +937,9 @@ describe('runFixSteps against the fix budget', () => {
 });
 
 describe('fix.passPaths planning', () => {
-  const on = (fix: Record<string, unknown> = {}): FixSettings =>
-    resolveFixSettings(baseConfig({ fix: { passPaths: true, ...fix } }));
+  function on(fix: Record<string, unknown> = {}): FixSettings {
+    return resolveFixSettings(baseConfig({ fix: { passPaths: true, ...fix } }));
+  }
 
   it('hands each package step its own paths, package-relative', () => {
     expect(

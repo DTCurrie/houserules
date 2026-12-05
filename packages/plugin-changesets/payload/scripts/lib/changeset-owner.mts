@@ -127,13 +127,16 @@ function unshippedOutsideBuildInputs(
   if (!name.includes('/')) return false;
   const entries = filesEntries(root, relDir);
   if (entries === null) return false;
-  const isUnder = (entry: string) =>
-    name === entry || name.startsWith(`${entry}/`);
+  function isUnder(entry: string) {
+    return name === entry || name.startsWith(`${entry}/`);
+  }
   if (entries.some(isUnder) || entryPoints(root, relDir).includes(name))
     return false;
   const inputs = buildInputs(readPackageJson(root, relDir));
   if (inputs === null) return false;
-  const matches = (glob: string) => isUnder(glob) || globToRe(glob).test(name);
+  function matches(glob: string) {
+    return isUnder(glob) || globToRe(glob).test(name);
+  }
   const isExcluded = inputs
     .filter((glob) => glob.startsWith('!'))
     .some((glob) => matches(glob.slice(1)));

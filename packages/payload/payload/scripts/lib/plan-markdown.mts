@@ -23,12 +23,12 @@ export function parseSliceTable(markdown: string): SliceTable | null {
     } else if (lines.length > 0) break;
   }
   if (lines.length < 2 || lines[0] === undefined) return null;
-  const splitRow = (line: string): string[] => {
+  function splitRow(line: string): string[] {
     const cells = line.split('|').map((cell) => cell.trim());
     while (cells.length > 0 && cells[0] === '') cells.shift();
     while (cells.length > 0 && cells[cells.length - 1] === '') cells.pop();
     return cells;
-  };
+  }
   const header = splitRow(lines[0]);
   const rows: string[][] = [];
   const rowLines: number[] = [];

@@ -272,8 +272,9 @@ function transcriptWithEdits(
 describe('changeset-check.mjs, rejected writes', () => {
   let root: string;
   let command: string;
-  const signaturePath = (): string =>
-    join(root, '.claude/state/changeset-check.json');
+  function signaturePath(): string {
+    return join(root, '.claude/state/changeset-check.json');
+  }
 
   beforeEach(() => {
     root = installChangesets();

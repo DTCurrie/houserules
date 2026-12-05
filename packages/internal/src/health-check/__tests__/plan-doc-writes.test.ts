@@ -32,15 +32,19 @@ interface Output {
   sides: { before: Json; after: Json };
 }
 
-const isJson = (value: unknown): value is Json =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+function isJson(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-const isDocRow = (value: unknown): value is DocRow =>
-  isJson(value) &&
-  typeof value.doc === 'string' &&
-  typeof value.side === 'string' &&
-  typeof value.editsAfterScaffold === 'number' &&
-  typeof value.bashWritesAfterScaffold === 'number';
+function isDocRow(value: unknown): value is DocRow {
+  return (
+    isJson(value) &&
+    typeof value.doc === 'string' &&
+    typeof value.side === 'string' &&
+    typeof value.editsAfterScaffold === 'number' &&
+    typeof value.bashWritesAfterScaffold === 'number'
+  );
+}
 
 function readOutput(path: string): Output {
   const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
@@ -53,7 +57,7 @@ function readOutput(path: string): Output {
 }
 
 let nextId = 0;
-const toolUse = (timestamp: string, name: string, input: Json) => {
+function toolUse(timestamp: string, name: string, input: Json) {
   nextId += 1;
   return {
     id: `toolu_${nextId}`,
@@ -66,15 +70,17 @@ const toolUse = (timestamp: string, name: string, input: Json) => {
       },
     },
   };
-};
-const toolResult = (timestamp: string, id: string, text: string): Json => ({
-  type: 'user',
-  timestamp,
-  message: {
-    role: 'user',
-    content: [{ type: 'tool_result', tool_use_id: id, content: text }],
-  },
-});
+}
+function toolResult(timestamp: string, id: string, text: string): Json {
+  return {
+    type: 'user',
+    timestamp,
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: id, content: text }],
+    },
+  };
+}
 
 /** Builds the call records of one transcript, giving each call a result so the file reads like a session. */
 function transcript(steps: Step[]): Json[] {
@@ -93,8 +99,9 @@ function writeSession(
   mainSteps: Step[],
   subagentSteps: Record<string, Step[]> = {},
 ): string {
-  const jsonl = (records: Json[]) =>
-    `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
+  function jsonl(records: Json[]) {
+    return `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
+  }
   const mainPath = join(root, `${session}.jsonl`);
   writeFileSync(mainPath, jsonl(transcript(mainSteps)));
   const subagents = join(root, session, 'subagents');
@@ -119,12 +126,16 @@ function run(args: string[], root: string) {
   return { stdout: result.stdout, json: readOutput(out) };
 }
 
-const plan = (relative: string) => `${REPO}/.claude/plans/${relative}`;
-const edit = (relative: string): Json => ({
-  file_path: plan(relative),
-  old_string: 'a',
-  new_string: 'b',
-});
+function plan(relative: string) {
+  return `${REPO}/.claude/plans/${relative}`;
+}
+function edit(relative: string): Json {
+  return {
+    file_path: plan(relative),
+    old_string: 'a',
+    new_string: 'b',
+  };
+}
 const LINT_COMMAND = 'node .claude/scripts/plan-lint.mjs 2>&1';
 const LINT_OUTPUT = [
   '.claude/plans/alpha/ROADMAP.md:3  ERROR  [plan-path/missing-file]  path does not exist',

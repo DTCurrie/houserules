@@ -96,9 +96,15 @@ function parseLines(stdout: string): OutputLine[] {
   return parsed.filter(isOutputLine);
 }
 
-const isRun = (line: OutputLine): line is RunLine => line.kind === 'run';
-const isRepo = (line: OutputLine): line is RepoLine => line.kind === 'repo';
-const isMeta = (line: OutputLine): line is MetaLine => line.kind === 'meta';
+function isRun(line: OutputLine): line is RunLine {
+  return line.kind === 'run';
+}
+function isRepo(line: OutputLine): line is RepoLine {
+  return line.kind === 'repo';
+}
+function isMeta(line: OutputLine): line is MetaLine {
+  return line.kind === 'meta';
+}
 
 function itemAt<TItem>(items: TItem[], index: number): TItem {
   const item = items[index];
@@ -112,7 +118,9 @@ let counter = 0;
 const FILLER_LINES_PER_SIDE = 50_000;
 const FILLER_TIME = '2026-11-01T12:00:00.000Z';
 
-const slugify = (text: string): string => text.replace(/[^a-zA-Z0-9]/g, '-');
+function slugify(text: string): string {
+  return text.replace(/[^a-zA-Z0-9]/g, '-');
+}
 
 function runGit(
   cwd: string,
@@ -191,45 +199,55 @@ function writeTranscript(
   writeFileSync(join(dir, `${session}.jsonl`), `${lines.join('\n')}\n`);
 }
 
-const summary = (
+function summary(
   timestamp: string | undefined,
   hookInfos: unknown[],
   extra: TranscriptRecord = {},
-): TranscriptRecord => ({
-  type: 'system',
-  subtype: 'stop_hook_summary',
-  timestamp,
-  version: '2.1.330',
-  hookInfos,
-  hookErrors: [],
-  preventedContinuation: false,
-  ...extra,
-});
+): TranscriptRecord {
+  return {
+    type: 'system',
+    subtype: 'stop_hook_summary',
+    timestamp,
+    version: '2.1.330',
+    hookInfos,
+    hookErrors: [],
+    preventedContinuation: false,
+    ...extra,
+  };
+}
 
-const fixerInfo = (
+function fixerInfo(
   durationMs: number | undefined,
   field = 'command',
   text = STATUS,
-): TranscriptRecord => ({
-  [field]: text,
-  ...(durationMs === undefined ? {} : { durationMs }),
-});
+): TranscriptRecord {
+  return {
+    [field]: text,
+    ...(durationMs === undefined ? {} : { durationMs }),
+  };
+}
 
-const prompt = (timestamp: string): TranscriptRecord => ({
-  type: 'user',
-  timestamp,
-  message: { role: 'user', content: 'go' },
-});
+function prompt(timestamp: string): TranscriptRecord {
+  return {
+    type: 'user',
+    timestamp,
+    message: { role: 'user', content: 'go' },
+  };
+}
 
-const toolUse = (
+function toolUse(
   name: string,
   input: TranscriptRecord,
   timestamp = '2026-11-01T00:00:01.000Z',
-): TranscriptRecord => ({
-  type: 'assistant',
-  timestamp,
-  message: { content: [{ type: 'tool_use', id: `t${counter}`, name, input }] },
-});
+): TranscriptRecord {
+  return {
+    type: 'assistant',
+    timestamp,
+    message: {
+      content: [{ type: 'tool_use', id: `t${counter}`, name, input }],
+    },
+  };
+}
 
 function buriedInFiller(timestamp: string): string[] {
   const filler = Array(FILLER_LINES_PER_SIDE).fill(
@@ -509,8 +527,9 @@ describe('field-stop-runs', () => {
   it('counts pulls, switches, and installs since the previous fixer run', () => {
     const { base, projects } = freshDirs();
     const root = makeRepo(join(base, 'alpha'));
-    const bash = (command: string): TranscriptRecord =>
-      toolUse('Bash', { command });
+    function bash(command: string): TranscriptRecord {
+      return toolUse('Bash', { command });
+    }
     writeTranscript(projects, root, 's1', [
       bash('git pull'),
       bash('pnpm install'),
@@ -577,8 +596,9 @@ describe('field-stop-runs', () => {
     const { base, projects } = freshDirs();
     const root = makeRepo(join(base, 'alpha'));
     const fixer = '.claude/scripts/lint-format-fix.mjs';
-    const pkg = (version: string) =>
-      JSON.stringify({ dependencies: { '@houserules/cli': version } });
+    function pkg(version: string) {
+      return JSON.stringify({ dependencies: { '@houserules/cli': version } });
+    }
     ['1', '2', '3'].forEach((n, i) => {
       writeFileEnsuringDirectory(root, fixer, `const a = ${n};\n`);
       writeFileEnsuringDirectory(root, 'package.json', pkg(`^${n}.0.0`));

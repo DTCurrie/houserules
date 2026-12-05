@@ -82,41 +82,54 @@ interface ReportSession {
   weightedInput: number;
 }
 
-const isJson = (value: unknown): value is Json =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+function isJson(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 
-const isTokens = (value: unknown): value is Tokens =>
-  isJson(value) &&
-  typeof value.input === 'number' &&
-  typeof value.cacheRead === 'number' &&
-  typeof value.cacheWrite === 'number' &&
-  (value.cacheWrite1h === undefined || typeof value.cacheWrite1h === 'number');
+function isTokens(value: unknown): value is Tokens {
+  return (
+    isJson(value) &&
+    typeof value.input === 'number' &&
+    typeof value.cacheRead === 'number' &&
+    typeof value.cacheWrite === 'number' &&
+    (value.cacheWrite1h === undefined || typeof value.cacheWrite1h === 'number')
+  );
+}
 
-const isLedgerRow = (value: unknown): value is LedgerRow =>
-  isJson(value) &&
-  typeof value.repo === 'string' &&
-  typeof value.session === 'string' &&
-  typeof value.turns === 'number' &&
-  isTokens(value.tokens);
+function isLedgerRow(value: unknown): value is LedgerRow {
+  return (
+    isJson(value) &&
+    typeof value.repo === 'string' &&
+    typeof value.session === 'string' &&
+    typeof value.turns === 'number' &&
+    isTokens(value.tokens)
+  );
+}
 
-const isRepoSummary = (value: unknown): value is RepoSummary =>
-  isJson(value) &&
-  typeof value.repo === 'string' &&
-  typeof value.turns === 'number' &&
-  typeof value.weightedInput === 'number';
+function isRepoSummary(value: unknown): value is RepoSummary {
+  return (
+    isJson(value) &&
+    typeof value.repo === 'string' &&
+    typeof value.turns === 'number' &&
+    typeof value.weightedInput === 'number'
+  );
+}
 
-const isLedger = (value: unknown): value is Ledger =>
-  isJson(value) &&
-  typeof value.schema === 'string' &&
-  Array.isArray(value.rows) &&
-  value.rows.every(isLedgerRow) &&
-  Array.isArray(value.repos) &&
-  value.repos.every(isRepoSummary);
+function isLedger(value: unknown): value is Ledger {
+  return (
+    isJson(value) &&
+    typeof value.schema === 'string' &&
+    Array.isArray(value.rows) &&
+    value.rows.every(isLedgerRow) &&
+    Array.isArray(value.repos) &&
+    value.repos.every(isRepoSummary)
+  );
+}
 
-const flagValue = (name: string): string | undefined => {
+function flagValue(name: string): string | undefined {
   const at = process.argv.indexOf(name);
   return at === -1 ? undefined : process.argv[at + 1];
-};
+}
 const ledgerFlag = flagValue('--ledger');
 const reportsFlag = flagValue('--reports');
 const projectsFlag = flagValue('--projects-root');
@@ -149,14 +162,17 @@ const projectsDir = join(
 );
 const failures: string[] = [];
 
-const toNumber = (text: string): number => Number(text.replaceAll(',', ''));
-const weightedInput = (tokens: Tokens): number =>
-  Math.round(
+function toNumber(text: string): number {
+  return Number(text.replaceAll(',', ''));
+}
+function weightedInput(tokens: Tokens): number {
+  return Math.round(
     tokens.input +
       (tokens.cacheWrite - (tokens.cacheWrite1h ?? 0)) * CACHE_WRITE_WEIGHT +
       (tokens.cacheWrite1h ?? 0) * CACHE_WRITE_1H_WEIGHT +
       tokens.cacheRead * CACHE_READ_WEIGHT,
   );
+}
 
 function slugDirOf(repo: string): string {
   const encoded = join(resolve(projectsRoot), repo).replace(

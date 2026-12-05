@@ -426,11 +426,12 @@ describe('report', () => {
       const live = runCli(['report', root], { env });
       const imported = runCli(['report', '--import', file], { env });
       expect(imported.status, imported.stderr).toBe(0);
-      const withoutWindowLine = (out: string) =>
-        out
+      function withoutWindowLine(out: string) {
+        return out
           .split('\n')
           .slice(2)
           .filter((line) => !line.startsWith('sessions: '));
+      }
       expect(withoutWindowLine(imported.stdout)).toEqual(
         withoutWindowLine(live.stdout),
       );

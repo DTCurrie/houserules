@@ -241,7 +241,7 @@ export function awaitChild(
     let isSettled = false;
     let hasTimedOut = false;
     let graceTimer: NodeJS.Timeout | undefined;
-    const settle = (outcome: HookOutcome): void => {
+    function settle(outcome: HookOutcome): void {
       if (isSettled) return;
       isSettled = true;
       clearTimeout(timer);
@@ -253,7 +253,7 @@ export function awaitChild(
         stderr: Buffer.concat(stderr).toString('utf8'),
         durationMilliseconds: Math.max(0, performance.now() - startedAt),
       });
-    };
+    }
     const timer = setTimeout(() => {
       hasTimedOut = true;
       child.kill('SIGKILL');
@@ -263,18 +263,18 @@ export function awaitChild(
     child.on('error', (error) =>
       settle({ kind: 'spawn-error', message: error.message }),
     );
-    const closePipes = (): void => {
+    function closePipes(): void {
       child.stdout?.destroy();
       child.stderr?.destroy();
-    };
-    const outcomeOf = (
+    }
+    function outcomeOf(
       code: number | null,
       signal: NodeJS.Signals | null,
-    ): HookOutcome => {
+    ): HookOutcome {
       if (hasTimedOut) return { kind: 'timeout', seconds };
       if (code !== null) return { kind: 'exited', code };
       return { kind: 'signal', signal: String(signal) };
-    };
+    }
     // A hook's own children can hold its pipes open, so `close` may never follow `exit`.
     child.on('exit', (code, signal) => {
       clearTimeout(timer);

@@ -53,7 +53,9 @@ describe('computeListPrice', () => {
     output: 500_000,
   });
   const mystery = slice({ input: 1_000_000 });
-  const weighByInput = (s: UsageSlice) => s.input;
+  function weighByInput(s: UsageSlice) {
+    return s.input;
+  }
 
   it('splits dollars into fresh, cache read, cache write, and output across two models', () => {
     const result = computeListPrice(

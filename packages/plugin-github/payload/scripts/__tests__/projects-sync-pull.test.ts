@@ -285,8 +285,8 @@ describe('projects-sync pull, concurrent index writes', () => {
     const root = stage();
     const env = { ...process.env };
     delete env.NODE_PATH;
-    const pull = () =>
-      new Promise<{ status: number | null; stderr: string }>((done) => {
+    function pull() {
+      return new Promise<{ status: number | null; stderr: string }>((done) => {
         const child = spawn(process.execPath, [join(root, SCRIPT), 'pull'], {
           cwd: root,
           env,
@@ -295,6 +295,7 @@ describe('projects-sync pull, concurrent index writes', () => {
         child.stderr.on('data', (chunk: Buffer) => (stderr += chunk));
         child.on('close', (status) => done({ status, stderr }));
       });
+    }
 
     const results = await Promise.all([pull(), pull(), pull(), pull()]);
 

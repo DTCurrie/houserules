@@ -16,7 +16,9 @@ export function grantedTools(text: string): string[] | null {
   const lines = frontmatter.split('\n');
   const at = lines.findIndex((line) => /^tools:/.test(line));
   if (at === -1) return null;
-  const unquote = (value: string) => value.trim().replace(/^['"]|['"]$/g, '');
+  function unquote(value: string) {
+    return value.trim().replace(/^['"]|['"]$/g, '');
+  }
   const toolsLine = lines[at];
   if (toolsLine === undefined) return null;
   const inline = toolsLine.slice('tools:'.length).trim();
@@ -61,10 +63,13 @@ const BASH_LIMIT_SHAPES = [
   /`?\bbash\b`?[\s\S]{0,80}?\bonly\b/i,
 ];
 
-const claimsReadOnly = (text: string) => /read[- ]only/i.test(text);
+function claimsReadOnly(text: string) {
+  return /read[- ]only/i.test(text);
+}
 
-const boundsBash = (text: string) =>
-  BASH_LIMIT_SHAPES.some((shape) => shape.test(text));
+function boundsBash(text: string) {
+  return BASH_LIMIT_SHAPES.some((shape) => shape.test(text));
+}
 
 /**
  * Whether every agent that calls itself read-only while holding `Bash` says what `Bash` may

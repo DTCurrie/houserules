@@ -6,7 +6,7 @@
  * When it cannot be resolved from the repo root this exits 1 with install instructions.
  *
  * Usage:
- *   changeset-write.mjs --pkg <name>[:patch|minor|major] [--pkg ...] --summary "..."
+ *   changeset-write.mjs --pkg <name>[:none|patch|minor|major] [--pkg ...] --summary "..."
  *   changeset-write.mjs --empty --summary "why no release is needed"
  *   changeset-write.mjs --amend <id> --summary "..." [--pkg ...]
  *   changeset-write.mjs --amend <keep> --absorb <id> [--absorb ...] --summary "..."
@@ -55,10 +55,16 @@ import {
   countSummaryWords,
 } from './lib/changeset-summary.mjs';
 
-const LEVELS = new Set(['patch', 'minor', 'major']);
+const LEVELS = new Set(['none', 'patch', 'minor', 'major']);
 const OUTCOME_RECORD = '.claude/state/changesets.jsonl';
-const LEVEL_RANK: Record<string, number> = { patch: 0, minor: 1, major: 2 };
-const RELEASE_LINE = /^\s*['"]?([^'"]+?)['"]?\s*:\s*(patch|minor|major)\s*$/;
+const LEVEL_RANK: Record<string, number> = {
+  none: 0,
+  patch: 1,
+  minor: 2,
+  major: 3,
+};
+const RELEASE_LINE =
+  /^\s*['"]?([^'"]+?)['"]?\s*:\s*(none|patch|minor|major)\s*$/;
 
 interface Changeset {
   summary: string;
@@ -108,7 +114,7 @@ function usage(message?: string): never {
   console.error(
     [
       'Usage:',
-      '  changeset-write.mjs --pkg <name>[:patch|minor|major] [--pkg ...] --summary "..."',
+      '  changeset-write.mjs --pkg <name>[:none|patch|minor|major] [--pkg ...] --summary "..."',
       '  changeset-write.mjs --empty --summary "why no release is needed"',
       '  changeset-write.mjs --amend <id> --summary "..." [--pkg ...]',
       '  changeset-write.mjs --amend <keep> --absorb <id> [--absorb ...] --summary "..."',
@@ -238,7 +244,7 @@ function parseOptions(argv: string[]): WriteOptions {
 
   const defaultLevel = values.level ?? 'patch';
   if (!LEVELS.has(defaultLevel))
-    usage(`Invalid --level "${defaultLevel}" (patch|minor|major).`);
+    usage(`Invalid --level "${defaultLevel}" (none|patch|minor|major).`);
   return {
     pkgArgs: values.pkg ?? [],
     summaryArg: values.summary,

@@ -32,8 +32,9 @@ function write(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
-const ROADMAP = (...lines: string[]) =>
-  `# ROADMAP: demo\n\n## Phases\n\n${lines.join('\n')}\n\nTrailing prose.\n`;
+function ROADMAP(...lines: string[]) {
+  return `# ROADMAP: demo\n\n## Phases\n\n${lines.join('\n')}\n\nTrailing prose.\n`;
+}
 
 function workspace(): string {
   const dir = tmp();

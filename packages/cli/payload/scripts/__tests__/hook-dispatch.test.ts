@@ -719,12 +719,13 @@ describe('hook-dispatch.mjs (built script, real execution)', () => {
     const root = useStagedRepo();
     const cwd = join(root, 'sub');
     mkdirSync(cwd);
-    const report = (tag: string): string =>
-      [
+    function report(tag: string): string {
+      return [
         "import { readFileSync } from 'node:fs';",
         'const stdin = readFileSync(0, "utf8");',
         `process.stdout.write(JSON.stringify({ hookSpecificOutput: { additionalContext: ${JSON.stringify(tag)} + "|" + process.cwd() + "|" + process.env.DISPATCH_PROBE + "|" + stdin } }));`,
       ].join('\n');
+    }
     writeHook(root, 'one.mjs', report('one'));
     writeHook(root, 'two.mjs', report('two'));
     writeHook(root, 'skipped.mjs', exitingHook(0, { stdout: 'never' }));

@@ -65,8 +65,8 @@ function rewriteImports(
   const seen = new Set<string>();
   let changed = false;
 
-  const replace = (text: string, pattern: RegExp): string =>
-    text.replace(
+  function replace(text: string, pattern: RegExp): string {
+    return text.replace(
       pattern,
       (match, prefix: string, spec: string, suffix: string) => {
         const matchedPrefix = RECOGNIZED_PREFIXES.find((candidate) =>
@@ -82,6 +82,7 @@ function rewriteImports(
         return `${prefix}${relativeLibSpecifier(fileDir, payloadRoot, libName)}${suffix}`;
       },
     );
+  }
 
   let rewritten = source;
   rewritten = replace(rewritten, FROM_SPECIFIER);

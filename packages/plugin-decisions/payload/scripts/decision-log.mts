@@ -291,8 +291,9 @@ function requireNoUnderCycle(
   }
 }
 
-const normalizeScopePath = (p: string): string =>
-  p.replace(/^\.\//, '').replace(/\/+$/, '');
+function normalizeScopePath(p: string): string {
+  return p.replace(/^\.\//, '').replace(/\/+$/, '');
+}
 
 /**
  * Whether a recorded scope and a queried path govern each other, in either direction.
@@ -849,12 +850,12 @@ switch (action) {
       readLog<DecisionRecord>(LOG_FILE),
     );
     requireKnownId(entries, id, 'ancestry');
-    const walk = (nodeId: string, depth: number): void => {
+    function walk(nodeId: string, depth: number): void {
       const entry = entries.get(nodeId);
       if (!entry) return;
       printEntryLine(entry, superseded, depth);
       for (const parent of entry.supersedes) walk(parent, depth + 1);
-    };
+    }
     walk(id, 0);
     break;
   }
@@ -893,12 +894,12 @@ switch (action) {
     );
     requireKnownId(entries, id, 'tree');
     const children = underChildrenOf(entries);
-    const walk = (nodeId: string, depth: number): void => {
+    function walk(nodeId: string, depth: number): void {
       const entry = entries.get(nodeId);
       if (!entry) return;
       printEntryLine(entry, superseded, depth);
       for (const child of children.get(nodeId) ?? []) walk(child, depth + 1);
-    };
+    }
     walk(id, 0);
     break;
   }

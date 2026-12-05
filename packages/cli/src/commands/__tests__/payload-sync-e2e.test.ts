@@ -146,7 +146,7 @@ const DISPATCHER_RUN_LOGS = new Set([
 /** Every file under `root` as base64, leaving out git, dependencies, and the dispatcher's own run log. */
 function readTree(root: string): Record<string, string> {
   const out: Record<string, string> = {};
-  const walk = (dir: string): void => {
+  function walk(dir: string): void {
     for (const name of readdirSync(dir)) {
       if (dir === root && (name === '.git' || name === 'node_modules'))
         continue;
@@ -156,7 +156,7 @@ function readTree(root: string): Record<string, string> {
       else if (!DISPATCHER_RUN_LOGS.has(path))
         out[path] = readFileSync(full).toString('base64');
     }
-  };
+  }
   walk(root);
   return out;
 }

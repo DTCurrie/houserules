@@ -527,11 +527,11 @@ describe('Stop hook timing from stop_hook_summary records', () => {
 });
 
 describe('Stop hook slow run list', () => {
-  const corpusOf = (lines: string[]) => {
+  function corpusOf(lines: string[]) {
     const corpus = emptyCorpus(['slug']);
     ingestTranscript(corpus, 'slow.jsonl', lines.join('\n'));
     return corpus;
-  };
+  }
 
   it('lists only the run over the threshold, with session and date, and none on the total row', () => {
     const report = computeHookHealth(
@@ -570,15 +570,16 @@ describe('Stop hook slow run list', () => {
 });
 
 describe('Stop hook tail share', () => {
-  const row = (command: string, durations: number[]) =>
-    durations.map((durationMs) =>
+  function row(command: string, durations: number[]) {
+    return durations.map((durationMs) =>
       stopSummaryLine('2.1.327', [{ command, durationMs }]),
     );
-  const render = (lines: string[]) => {
+  }
+  function render(lines: string[]) {
     const corpus = emptyCorpus(['slug']);
     ingestTranscript(corpus, 'tail.jsonl', lines.join('\n'));
     return computeHookHealth(corpus, NO_LOG_ROOT);
-  };
+  }
 
   it('counts 1001 ms as slow and 1000 ms as not', () => {
     const report = render(row('a.mjs', [1000, 1001, 5]));

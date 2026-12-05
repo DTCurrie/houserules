@@ -139,7 +139,9 @@ describe('update on a ledger .jsonl that is already untracked', () => {
 });
 
 describe('update on a repo with a legacy ledger still outside .claude/ledgers', () => {
-  const unwrapped = (text: string): string => text.replace(/\s+/g, ' ');
+  function unwrapped(text: string): string {
+    return text.replace(/\s+/g, ' ');
+  }
 
   it('names the backlog command to run when .claude/backlog.jsonl is still there', () => {
     const root = useInstalledRepo('npm-single');
@@ -681,7 +683,9 @@ describe('update on a body-owned rule recorded with a legacy whole-file manifest
 });
 
 describe('update on an edited, ignored houserules file', () => {
-  const unwrapped = (text: string): string => text.replace(/\s+/g, ' ');
+  function unwrapped(text: string): string {
+    return text.replace(/\s+/g, ' ');
+  }
 
   function skillDests(root: string): string[] {
     return Object.keys(manifestOf(root).files).filter((dest) =>

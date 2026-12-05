@@ -12,27 +12,38 @@ import type {
 import type { Effect, EffectOp } from './plan.js';
 import type { RegisteredModule } from './plugin-registry.js';
 
-const isTTY = () => Boolean(process.stdout.isTTY && process.stdin.isTTY);
+function isTTY() {
+  return Boolean(process.stdout.isTTY && process.stdin.isTTY);
+}
 
 // clack sizes a note box to its longest line, so one line wider than the terminal
 // wraps and shreds the border. Every multi-line string is wrapped before note().
 const MIN_COLS = 48;
 const DEFAULT_COLS = 80;
 const MAX_COLS = 100;
-const cols = () =>
-  Math.max(
+function cols() {
+  return Math.max(
     MIN_COLS,
     Math.min(process.stdout.columns || DEFAULT_COLS, MAX_COLS),
   );
-const noteWidth = () => cols() - 8; // "│  " + content + "  │" + slack
-const messageWidth = () => cols() - 4; // "│  " + content
+}
+function noteWidth() {
+  return cols() - 8;
+} // "│  " + content + "  │" + slack
+function messageWidth() {
+  return cols() - 4;
+} // "│  " + content
 
 const ESC = String.fromCharCode(27);
 const ANSI = new RegExp(`${ESC}\\[[0-9;]*m`, 'g');
 // Code points, not display columns, so a line of CJK or emoji under-measures and can
 // overflow. Accepted: `string-width` fixes it for 4 packages and 104KB.
-const visible = (s: string) => s.replace(ANSI, '').length;
-const hasAnsi = (s: string) => s.includes(`${ESC}[`);
+function visible(s: string) {
+  return s.replace(ANSI, '').length;
+}
+function hasAnsi(s: string) {
+  return s.includes(`${ESC}[`);
+}
 
 // A bullet or numbered marker opening a line. Held with its first word rather than treated
 // as a word of its own, so an over-long item cannot strand it on a line by itself.
@@ -191,7 +202,9 @@ export function profileCard(ctx: Ctx): string {
   ]
     .filter(Boolean)
     .join(', ');
-  const row = (name: string, value: string) => labeled(name.padEnd(13), value);
+  function row(name: string, value: string) {
+    return labeled(name.padEnd(13), value);
+  }
   return [
     row('repo', elideStart(ctx.root, noteWidth() - 13)),
     row('package mgr', pm),
@@ -432,12 +445,13 @@ function regionLineDiff(
   previous: string,
   next: string,
 ): { added: string[]; removed: string[] } {
-  const lines = (text: string) =>
-    text
+  function lines(text: string) {
+    return text
       .split('\n')
       .map((line) => line.trim())
       .filter(Boolean);
-  const take = (from: string[], against: string[]) => {
+  }
+  function take(from: string[], against: string[]) {
     const pool = new Map<string, number>();
     for (const line of against) pool.set(line, (pool.get(line) ?? 0) + 1);
     return from.filter((line) => {
@@ -448,7 +462,7 @@ function regionLineDiff(
       }
       return true;
     });
-  };
+  }
   const previousLines = lines(previous);
   const nextLines = lines(next);
   return {
@@ -621,8 +635,9 @@ export function written(list: WrittenEntry[]): void {
     note(renderWritten(list), 'Written');
     return;
   }
-  const count = (op: WrittenEntry['op']) =>
-    list.filter((w) => w.op === op).length;
+  function count(op: WrittenEntry['op']) {
+    return list.filter((w) => w.op === op).length;
+  }
   const parts = [
     ['created', count('create')],
     ['updated', count('update')],

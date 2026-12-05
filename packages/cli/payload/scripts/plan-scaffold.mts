@@ -35,7 +35,9 @@ interface ScaffoldInput {
 
 function localToday(): string {
   const now = new Date();
-  const pad = (value: number): string => String(value).padStart(2, '0');
+  function pad(value: number): string {
+    return String(value).padStart(2, '0');
+  }
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
@@ -89,8 +91,9 @@ function validateInput(
   return { slug, phases, date: resolvedDate };
 }
 
-const phaseFile = (number: number, phase: string): string =>
-  `phase-${number}-${phase}.md`;
+function phaseFile(number: number, phase: string): string {
+  return `phase-${number}-${phase}.md`;
+}
 
 function planDoc({ slug, phases, date }: ScaffoldInput): string {
   const list = phases

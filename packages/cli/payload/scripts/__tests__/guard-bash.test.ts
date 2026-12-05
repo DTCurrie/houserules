@@ -18,6 +18,7 @@ import {
   isSidechainTurn,
   modWriteRefusalFor,
   writeGateRefusalFor,
+  zshGlobRewriteFor,
 } from '../guard-bash.mjs';
 import { GUARD_DEFAULTS } from '@houserules/payload/config';
 import { useInstalledRepo, useRepo } from '#test/repo';
@@ -30,8 +31,9 @@ const KIT_ROOT = join(
   '..',
   '..',
 );
-const payload = (command: string): string =>
-  JSON.stringify({ tool_input: { command } });
+function payload(command: string): string {
+  return JSON.stringify({ tool_input: { command } });
+}
 
 function withConfig(root: string, guard: Record<string, unknown>): void {
   mkdirSync(join(root, '.claude'), { recursive: true });
@@ -46,6 +48,17 @@ function useThrowawayFixture(): string {
   onTestFinished(() => rmSync(fixture, { recursive: true, force: true }));
   runIn(fixture, 'git', ['init', '-q']);
   return fixture;
+}
+
+function useZshRepo(guard: Record<string, unknown>): void {
+  const root = useThrowawayFixture();
+  withConfig(root, guard);
+  vi.stubEnv('SHELL', '/bin/zsh');
+  const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
+  onTestFinished(() => {
+    cwd.mockRestore();
+    vi.unstubAllEnvs();
+  });
 }
 
 function guardStatusIn(
@@ -367,8 +380,8 @@ describe('guardRefusalFor, given an unquoted --flag=GLOB under zsh', () => {
     });
   }
 
-  it('refuses the word and names its quoted form', () => {
-    useShell('/bin/zsh');
+  it('refuses the word and names its quoted form when zshGlob is block', () => {
+    useZshRepo({ zshGlob: 'block' });
 
     const refusal = guardRefusalFor('grep -rn x --include=*.ts .');
 
@@ -377,12 +390,13 @@ describe('guardRefusalFor, given an unquoted --flag=GLOB under zsh', () => {
     expect(refusal).toContain('no matches found');
   });
 
-  it('refuses the word inside a pipeline and under a wrapper', () => {
-    useShell('/usr/local/bin/zsh');
+  it('rewrites the word inside a pipeline and under a wrapper', () => {
+    useZshRepo({ zshGlob: 'rewrite' });
+    vi.stubEnv('SHELL', '/usr/local/bin/zsh');
 
     expect(
-      guardRefusalFor('echo hi | env X=1 grep -r x --exclude=*.map .'),
-    ).toContain("--exclude='*.map'");
+      zshGlobRewriteFor('echo hi | env X=1 grep -r x --exclude=*.map .'),
+    ).toBe("echo hi | env X=1 grep -r x --exclude='*.map' .");
   });
 
   it.each([
@@ -402,6 +416,47 @@ describe('guardRefusalFor, given an unquoted --flag=GLOB under zsh', () => {
     expect(guardRefusalFor(cmd)).toBeNull();
   });
 
+  it.each([
+    'echo $(grep -r x --include=*.ts .)',
+    'echo `grep -r x --exclude=*.map .`',
+    'cat <<EOF\n$(grep -r x --glob=?.ts .)\nEOF',
+    'eval "grep -r x --include=[ab].ts ."',
+    'zsh -c "grep -r x --include=*.ts ."',
+    'bash -c "echo x$(grep -r x --format=*.x .)"',
+    'bash -c "echo x`grep -r x --exclude=?.x .`"',
+  ])('refuses "%s", since zsh itself runs the nested command', (cmd) => {
+    useShell('/bin/zsh');
+
+    expect(guardRefusalFor(cmd)).toContain('no matches found');
+  });
+
+  it.each([
+    "echo $(grep -r x --include='*.ts' .)",
+    "echo `grep -r x --exclude='*.map' .`",
+    "cat <<EOF\n$(grep -r x --glob='?.ts' .)\nEOF",
+    'eval "grep -r x --include=\'[ab].ts\' ."',
+    'zsh -c "grep -r x --include=\'*.ts\' ."',
+    "echo $(grep -r x '--format=*.x' .)",
+  ])('allows the quoted value in "%s"', (cmd) => {
+    useShell('/bin/zsh');
+
+    expect(guardRefusalFor(cmd)).toBeNull();
+  });
+
+  it.each([
+    'bash -c "grep -r x --include=*.ts ."',
+    "bash -c 'grep -r x --exclude=?.map .'",
+    "sh -c 'grep -r x --glob=[ab].ts .'",
+    "dash -c 'grep -r x --format=*.x .'",
+    "bash -c 'echo x$(grep -r x --f=*.x .)'",
+    "sh -c 'echo x`grep -r x --f=?.x .`'",
+    'bash -c "zsh -c \'grep -r x --include=*.ts .\'"',
+  ])('allows "%s", since a non-zsh shell runs the glob', (cmd) => {
+    useShell('/bin/zsh');
+
+    expect(guardRefusalFor(cmd)).toBeNull();
+  });
+
   it('allows the unquoted form under bash', () => {
     useShell('/bin/bash');
 
@@ -412,6 +467,133 @@ describe('guardRefusalFor, given an unquoted --flag=GLOB under zsh', () => {
     useShell(undefined);
 
     expect(guardRefusalFor('grep -rn x --include=*.ts .')).toBeNull();
+  });
+});
+
+describe('guardRefusalFor, given guard.zshGlob in config', () => {
+  it('returns null for the unquoted form when zshGlob is off', () => {
+    useZshRepo({ zshGlob: 'off' });
+
+    expect(guardRefusalFor('grep -rn x --include=*.ts .')).toBeNull();
+    expect(guardRefusalFor('echo $(grep -r x --glob=?.ts .)')).toBeNull();
+  });
+
+  it('returns null for a top-level unquoted form when config has no zshGlob key, since the default rewrites it', () => {
+    useZshRepo({ gitStash: false });
+
+    expect(guardRefusalFor('grep -rn x --include=*.ts .')).toBeNull();
+  });
+
+  it('refuses the unquoted form when zshGlob is block', () => {
+    useZshRepo({ zshGlob: 'block' });
+
+    expect(guardRefusalFor('grep -rn x --exclude=*.map .')).toContain(
+      "--exclude='*.map'",
+    );
+  });
+
+  it('refuses a top-level word in an && chain when zshGlob is block', () => {
+    useZshRepo({ zshGlob: 'block' });
+
+    expect(guardRefusalFor('cd src && grep -rn x --include=*.ts .')).toContain(
+      "--include='*.ts'",
+    );
+  });
+
+  it('still refuses git push by the git rule when zshGlob is off', () => {
+    useZshRepo({ zshGlob: 'off' });
+
+    expect(guardRefusalFor('git push origin main')).toMatch(
+      /Blocked by houserules guard/,
+    );
+  });
+});
+
+describe('zshGlobRewriteFor, given guard.zshGlob rewrite under zsh', () => {
+  it.each([
+    {
+      cmd: 'grep -rn x --include=*.ts .',
+      expected: "grep -rn x --include='*.ts' .",
+    },
+    {
+      cmd: 'cd src && grep -rn x --include=*.ts .',
+      expected: "cd src && grep -rn x --include='*.ts' .",
+    },
+    {
+      cmd: 'grep -rn x --include=*.ts --exclude=?.map .',
+      expected: "grep -rn x --include='*.ts' --exclude='?.map' .",
+    },
+    {
+      cmd: 'rg --glob=*.ts x; rg --glob=[ab].md y\nrg --iglob=*.MD z',
+      expected:
+        "rg --glob='*.ts' x; rg --glob='[ab].md' y\nrg --iglob='*.MD' z",
+    },
+    {
+      cmd: 'grep -rn  "a  b" --include=*.ts\t--exclude=\'*.map\' .',
+      expected: "grep -rn  \"a  b\" --include='*.ts'\t--exclude='*.map' .",
+    },
+  ])('quotes the top-level glob value in "$cmd"', ({ cmd, expected }) => {
+    useZshRepo({ zshGlob: 'rewrite' });
+
+    expect(zshGlobRewriteFor(cmd)).toBe(expected);
+  });
+
+  it('rewrites when config has no zshGlob key', () => {
+    useZshRepo({ gitStash: false });
+
+    expect(zshGlobRewriteFor('grep -rn x --include=*.ts .')).toBe(
+      "grep -rn x --include='*.ts' .",
+    );
+  });
+
+  it('returns null when zshGlob is block', () => {
+    useZshRepo({ zshGlob: 'block' });
+
+    expect(zshGlobRewriteFor('grep -rn x --include=*.ts .')).toBeNull();
+  });
+
+  it('returns null when no word needs quoting', () => {
+    useZshRepo({ zshGlob: 'rewrite' });
+
+    expect(zshGlobRewriteFor("grep -rn x --include='*.ts' .")).toBeNull();
+  });
+
+  it('returns null under bash', () => {
+    useZshRepo({ zshGlob: 'rewrite' });
+    vi.stubEnv('SHELL', '/bin/bash');
+
+    expect(zshGlobRewriteFor('grep -rn x --include=*.ts .')).toBeNull();
+  });
+
+  it.each([
+    'echo $(grep -r x --include=*.ts .)',
+    'echo `grep -r x --exclude=*.map .`',
+    'eval "grep -r x --include=[ab].ts ."',
+    'grep -r x --include=*.ts . && echo $(ls --sort=?.x)',
+    'grep -r x --include=$DIR/*.ts .',
+    'grep -r x --include=*.{ts,js} .',
+    'grep -r x --include=~/*.ts .',
+    'grep -r x --include="src"/*.ts .',
+    'grep -r x --include=*.ts>out .',
+    'grep -r x --include=*.ts "unclosed',
+  ])('refuses "%s" instead of rewriting it', (cmd) => {
+    useZshRepo({ zshGlob: 'rewrite' });
+
+    expect(guardRefusalFor(cmd)).toContain('no matches found');
+  });
+
+  it('returns null for a command with a nested glob word', () => {
+    useZshRepo({ zshGlob: 'rewrite' });
+
+    expect(
+      zshGlobRewriteFor('grep -r x --include=*.ts . && echo $(ls --sort=?.x)'),
+    ).toBeNull();
+  });
+
+  it('leaves a rewritable command unrefused by guardRefusalFor', () => {
+    useZshRepo({ zshGlob: 'rewrite' });
+
+    expect(guardRefusalFor('cd src && grep -rn x --include=*.ts .')).toBeNull();
   });
 });
 
@@ -817,6 +999,37 @@ describe('guard-bash.mjs', () => {
       },
     );
     expect(r.status).toBe(2);
+  });
+
+  it('returns the quoted command as updatedInput under zsh, keeping the other tool_input fields and setting no permission decision', () => {
+    const root = useInstalledRepo('pnpm-monorepo');
+    withConfig(root, { gitStash: false });
+    const env: NodeJS.ProcessEnv = { ...process.env, SHELL: '/bin/zsh' };
+    delete env.NODE_PATH;
+
+    const r = spawnSync(process.execPath, [join(root, SCRIPT)], {
+      cwd: root,
+      input: JSON.stringify({
+        tool_input: {
+          command: 'grep -rn x --include=*.ts .',
+          description: 'Search the sources',
+        },
+      }),
+      encoding: 'utf8',
+      env,
+    });
+
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        updatedInput: {
+          command: "grep -rn x --include='*.ts' .",
+          description: 'Search the sources',
+        },
+      },
+    });
+    expect(r.stdout).not.toContain('permissionDecision');
   });
 
   it('allows a rule that config disables, while leaving the other defaults on', () => {

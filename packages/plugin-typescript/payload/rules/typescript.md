@@ -31,6 +31,37 @@ interface ButtonOptions {
 type ConnectionStatus = 'connected' | 'disconnected' | 'connecting';
 ```
 
+- **A name for a structural type that repeats.** `[number, number]` used four times becomes
+  `MinMax`. Label tuple elements where the name does not say them: `[min: number, max: number]`.
+
+### Functions
+
+- **A named function is a `function` declaration**, at top level and inside a function body.
+  Arrows are for callbacks, object members, and a `const` typed by a named function type.
+  Hoisting keeps any file order safe, `asserts` signatures need no `const` annotation, and
+  overloads work. Lint: core `func-style` with `declaration` and `allowTypeAnnotation`. It
+  has no autofix.
+- **A function member is a function-typed property**, `register: (series: Series) => void`,
+  never method shorthand. Shorthand parameters are checked bivariantly even under
+  `strictFunctionTypes`. The same holds in object literals, where a function member is an
+  arrow property. Lint: `@typescript-eslint/method-signature-style` with `property`. It
+  autofixes.
+
+### Order
+
+- **Members read in this order:** required readonly, optional readonly, required mutable,
+  optional mutable, required functions, optional functions. It applies to interfaces, type
+  literals, classes, and object literals. A getter alone counts as readonly, and a getter with
+  a setter counts as mutable. This clause is document-only. `@typescript-eslint/member-ordering`
+  cannot express it, because `optionalityOrder` splits the whole list once and counts a
+  function-typed property as a field.
+- **A file reads in this order:** values, then types, then functions. Exported comes before
+  unexported inside each band. A value and the type that shares its name or is derived from it
+  stay together, in the values band. An enum is a value. A class is a function. So is a
+  variable whose initializer is an arrow or a function expression. A value that reads another
+  at module evaluation sits below it, even when that puts an unexported value first. A
+  top-level statement with a side effect goes last. This clause is document-only.
+
 ### Never `any`
 
 - **Never type untyped external data as `any`.** Use `unknown` and narrow with a type guard.

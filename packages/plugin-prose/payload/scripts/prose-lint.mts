@@ -318,47 +318,52 @@ const ISE_SUFFIX = '(?:e|es|ed|ing|er|ers|ation|ations|ational|ationally|able)';
 const YSE_SUFFIX = '(?:e|ed|ing|er|ers)';
 const DOUBLED_L_SUFFIX = '(?:ed|ing|er|ers|or|ors)';
 
-const alternation = (items: string[]): string => `(?:${items.join('|')})`;
+function alternation(items: string[]): string {
+  return `(?:${items.join('|')})`;
+}
 
 /** A whole-word, case-insensitive matcher for one family, with a group around its stem. */
-const wordRegex = (body: string): RegExp => new RegExp(`\\b${body}\\b`, 'gi');
+function wordRegex(body: string): RegExp {
+  return new RegExp(`\\b${body}\\b`, 'gi');
+}
 
 /** `word` with `length` characters at `index` replaced, every other letter kept as written. */
-const swap = (
+function swap(
   word: string,
   index: number,
   length: number,
   replacement: string,
-): string => word.slice(0, index) + replacement + word.slice(index + length);
+): string {
+  return word.slice(0, index) + replacement + word.slice(index + length);
+}
 
 /**
  * The `letters` that sit directly before a final `suffix`, anchored to the suffix rather
  * than to the first occurrence, since `visualised` and `disorganised` carry an earlier `is`.
  */
-const lettersBefore = (letters: string, suffix: string): RegExp =>
-  new RegExp(`${letters}(?=${suffix}$)`, 'i');
+function lettersBefore(letters: string, suffix: string): RegExp {
+  return new RegExp(`${letters}(?=${suffix}$)`, 'i');
+}
 
 /** Swaps the letters `ending` finds in `word` for `replacement`. */
-const swapEnding = (
-  word: string,
-  ending: RegExp,
-  replacement: string,
-): string => {
+function swapEnding(word: string, ending: RegExp, replacement: string): string {
   const at = ending.exec(word);
   return at ? swap(word, at.index, at[0].length, replacement) : word;
-};
+}
 
 /** The stem the regex matched on, since a whole-word match does not say where its stem sits. */
-const stemIndex = (match: RegExpMatchArray): number =>
-  match[0].toLowerCase().indexOf(match[1]!.toLowerCase());
+function stemIndex(match: RegExpMatchArray): number {
+  return match[0].toLowerCase().indexOf(match[1]!.toLowerCase());
+}
 
-const keepCapital = (from: string, to: string): string =>
-  /^[A-Z]/.test(from) ? to[0]!.toUpperCase() + to.slice(1) : to;
+function keepCapital(from: string, to: string): string {
+  return /^[A-Z]/.test(from) ? to[0]!.toUpperCase() + to.slice(1) : to;
+}
 
 interface SpellingFamily {
   regex: RegExp;
   /** The American form of a matched word, letters outside the swap kept byte for byte. */
-  american(match: RegExpMatchArray): string;
+  american: (match: RegExpMatchArray) => string;
 }
 
 const FAMILIES: SpellingFamily[] = [
@@ -447,7 +452,7 @@ function checkEmDashes(file: string, prose: string): Finding[] {
   const lines = prose.split('\n');
   let paragraphLines: number[] = [];
 
-  const closeParagraph = (): void => {
+  function closeParagraph(): void {
     if (paragraphLines.length < 2) {
       paragraphLines = [];
       return;
@@ -460,7 +465,7 @@ function checkEmDashes(file: string, prose: string): Finding[] {
       msg: `${paragraphLines.length} em dashes in one paragraph (lines ${paragraphLines[0]! + 1}-${paragraphLines[paragraphLines.length - 1]! + 1}). Keep at most one per paragraph.`,
     });
     paragraphLines = [];
-  };
+  }
 
   lines.forEach((line, index) => {
     if (line.trim() === '') {

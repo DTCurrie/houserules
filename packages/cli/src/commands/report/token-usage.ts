@@ -30,9 +30,12 @@ const CACHE_READ_WEIGHT = 0.1;
 const CACHE_WRITE_WEIGHT = 1.25;
 const CACHE_WRITE_1H_WEIGHT = 2;
 
-const n = (x: number) => x.toLocaleString('en-US');
-const pct = (num: number, den: number) =>
-  den ? `${Math.round((num / den) * 100)}%` : '0%';
+function n(x: number) {
+  return x.toLocaleString('en-US');
+}
+function pct(num: number, den: number) {
+  return den ? `${Math.round((num / den) * 100)}%` : '0%';
+}
 
 /**
  * Cost-weighted input-equivalent: fresh input at 1×, 5-minute cache writes at 1.25×,
@@ -64,8 +67,9 @@ function formatWallClock(durationMs: number): string {
   return `${Math.floor(minutes / MINUTES_PER_HOUR)}h ${minutes % MINUTES_PER_HOUR}m`;
 }
 
-const sliceCounts = (slice: UsageSlice) =>
-  `weighted-in ${n(weightedInput(slice))} out ${n(slice.output)}`;
+function sliceCounts(slice: UsageSlice) {
+  return `weighted-in ${n(weightedInput(slice))} out ${n(slice.output)}`;
+}
 
 export function computeTokenUsage(corpus: Corpus): TokenUsageReport {
   const totals: TokenTotals = {
@@ -148,8 +152,9 @@ function renderFileUsage(file: FileUsage): string[] {
   return lines;
 }
 
-const dollars = (x: number) =>
-  `$${x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+function dollars(x: number) {
+  return `$${x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 
 /** The list-price line, plus a line naming models the price table lacks. Empty when no model was recorded. */
 function renderListPrice(report: TokenUsageReport): string[] {

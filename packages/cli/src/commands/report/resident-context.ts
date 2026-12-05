@@ -10,7 +10,9 @@ const SESSION_ID_PREVIEW_LENGTH = 8;
 
 const NOT_RECORDED_NOTE = 'not recorded (no session-start attachments)';
 
-const formatCount = (value: number) => value.toLocaleString('en-US');
+function formatCount(value: number) {
+  return value.toLocaleString('en-US');
+}
 
 /** One session's always-loaded context, read from the attachments Claude Code writes at session start. */
 export interface ResidentContextRow {
@@ -202,8 +204,9 @@ function nestedLines(row: ResidentContextRow): string[] {
   const origins = row.nestedMemoryByOrigin;
   if (!origins || row.nestedMemoryLoads === 0) return [];
   const files = row.nestedMemoryFiles ?? [];
-  const tally = (label: string, value: NestedMemoryTally) =>
-    `    ${label}: ${formatCount(value.loads)} loads (${formatCount(value.bytes)} bytes)`;
+  function tally(label: string, value: NestedMemoryTally) {
+    return `    ${label}: ${formatCount(value.loads)} loads (${formatCount(value.bytes)} bytes)`;
+  }
   const hidden = files.length - NESTED_FILE_ROWS;
   return [
     `  nested loads, ${row.session.slice(0, SESSION_ID_PREVIEW_LENGTH)}: ${formatCount(row.nestedMemoryLoads)} loads (${formatCount(row.nestedMemoryBytes)} bytes)`,

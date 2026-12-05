@@ -102,7 +102,9 @@ describe('changeset-write.mjs on a pnpm monorepo', () => {
       args: ['--pkg', '@fix/studio', '--level', 'huge', '--summary', 'x'],
     });
     expect(r.status).toBe(1);
-    expect(r.stderr).toMatch(/Invalid --level/);
+    expect(r.stderr).toMatch(
+      /Invalid --level "huge" \(none\|patch\|minor\|major\)/,
+    );
   });
 
   it('requires a non-empty --summary when neither a flag nor stdin supplies one', () => {
@@ -290,6 +292,101 @@ describe('changeset-write.mjs on a pnpm monorepo', () => {
 
     expect(readFileSync(join(root, first), 'utf8')).toMatch(
       /['"]@fix\/studio['"]: minor/,
+    );
+  });
+
+  it('writes a none line for --pkg name:none', () => {
+    const before = new Set(readdirSync(join(root, '.changeset')));
+
+    const r = runScript(root, SCRIPT, {
+      args: ['--pkg', '@fix/studio:none', '--summary', 'Docs only.'],
+    });
+
+    expect(r.status, r.stderr).toBe(0);
+    const file = soleNewChangeset(root, before);
+    expect(readFileSync(join(root, '.changeset', file), 'utf8')).toMatch(
+      /^---\n['"]@fix\/studio['"]: none\n+---\n+Docs only\./,
+    );
+  });
+
+  it('writes a none line for --level none', () => {
+    const before = new Set(readdirSync(join(root, '.changeset')));
+
+    const r = runScript(root, SCRIPT, {
+      args: ['--pkg', '@fix/studio', '--level', 'none', '--summary', 'Docs.'],
+    });
+
+    expect(r.status, r.stderr).toBe(0);
+    const file = soleNewChangeset(root, before);
+    expect(readFileSync(join(root, '.changeset', file), 'utf8')).toMatch(
+      /^---\n['"]@fix\/studio['"]: none\n+---\n+Docs\./,
+    );
+  });
+
+  it('applies --level none to every --pkg listed without a suffix', () => {
+    const before = new Set(readdirSync(join(root, '.changeset')));
+
+    const r = runScript(root, SCRIPT, {
+      args: [
+        '--pkg',
+        '@fix/cityville',
+        '--pkg',
+        '@fix/studio',
+        '--level',
+        'none',
+        '--summary',
+        'Docs.',
+      ],
+    });
+
+    expect(r.status, r.stderr).toBe(0);
+    const file = soleNewChangeset(root, before);
+    expect(readFileSync(join(root, '.changeset', file), 'utf8')).toMatch(
+      /^---\n['"]@fix\/cityville['"]: none\n['"]@fix\/studio['"]: none\n+---\n+Docs\./,
+    );
+  });
+
+  it('keeps patch when --amend folds none into a patch changeset', () => {
+    const first = runScript(root, SCRIPT, {
+      args: ['--pkg', '@fix/studio:patch', '--summary', 'Fix a typo.'],
+    }).stdout.trim();
+
+    const r = runScript(root, SCRIPT, {
+      args: [
+        '--amend',
+        first,
+        '--pkg',
+        '@fix/studio:none',
+        '--summary',
+        'Fix a typo.',
+      ],
+    });
+
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(root, first), 'utf8')).toMatch(
+      /^---\n['"]@fix\/studio['"]: patch\n+---\n/,
+    );
+  });
+
+  it('raises to patch when --amend folds patch into a none changeset', () => {
+    const first = runScript(root, SCRIPT, {
+      args: ['--pkg', '@fix/studio:none', '--summary', 'Docs only.'],
+    }).stdout.trim();
+
+    const r = runScript(root, SCRIPT, {
+      args: [
+        '--amend',
+        first,
+        '--pkg',
+        '@fix/studio:patch',
+        '--summary',
+        'Fix a typo.',
+      ],
+    });
+
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(root, first), 'utf8')).toMatch(
+      /^---\n['"]@fix\/studio['"]: patch\n+---\n/,
     );
   });
 

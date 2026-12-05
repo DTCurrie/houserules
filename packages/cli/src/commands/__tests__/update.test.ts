@@ -8,11 +8,15 @@ import {
 } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { useInstalledRepo, useRepo } from '#test/repo';
+import { treeHash, useInstalledRepo, useRepo } from '#test/repo';
 import { runCli, runIn, type RunResult } from '#test/run';
 import { readJson } from '#test/installed-tree';
+import { EXIT } from '../../cli-contract.js';
 import { PRETTIERIGNORE_REGION } from '../../modules/prettier-guard.js';
-import { COMMITTED_SCRIPTS } from './update-test-support.js';
+import {
+  COMMITTED_SCRIPTS,
+  makeLintScriptStale,
+} from './update-test-support.js';
 
 describe('update without --force on a committed houserules script with a local edit', () => {
   let root: string;
@@ -63,7 +67,9 @@ describe('update without --force on a self-gitignored houserules script with a l
 describe('update reporting the local edits it kept, in a repo that commits its scripts', () => {
   let root: string;
 
-  const unwrapped = (text: string): string => text.replace(/\s+/g, ' ');
+  function unwrapped(text: string): string {
+    return text.replace(/\s+/g, ' ');
+  }
 
   function editKitScripts(count: number): void {
     for (const name of [
@@ -333,3 +339,50 @@ describe('update with scripts.commit: true (opted in to committing scripts)', ()
     );
   });
 });
+
+describe.each([[['update']], [['update', '--dry-run']]])(
+  'houserules %j over a config the schema rejects',
+  (args) => {
+    let root: string;
+    let before: string;
+    let result: RunResult;
+
+    beforeEach(() => {
+      root = useInstalledRepo('pnpm-monorepo');
+      makeLintScriptStale(root);
+      const configPath = join(root, '.claude/houserules.config.json');
+      const config = readJson<Record<string, unknown>>(configPath);
+      config.version = 1;
+      delete config.packageManager;
+      delete config.targets;
+      writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`);
+      before = treeHash(root);
+      result = runCli([...args, root]);
+    });
+
+    it('exits with the bad-config code', () => {
+      expect(result.status, result.stderr).toBe(EXIT.badConfig);
+    });
+
+    it('names each schema problem', () => {
+      const output = result.stdout + result.stderr;
+      expect(output).toContain(
+        'houserules.config.json: version Invalid input: expected 2',
+      );
+      expect(output).toContain(
+        'houserules.config.json: packageManager is required',
+      );
+      expect(output).toContain('houserules.config.json: targets is required');
+    });
+
+    it('names the file to fix and the next step', () => {
+      expect(result.stdout + result.stderr).toContain(
+        'Fix the problems above in .claude/houserules.config.json, then run update again.',
+      );
+    });
+
+    it('leaves every file in the repo unchanged', () => {
+      expect(treeHash(root)).toBe(before);
+    });
+  },
+);

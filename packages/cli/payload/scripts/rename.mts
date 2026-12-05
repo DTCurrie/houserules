@@ -51,7 +51,7 @@ if (!Number.isFinite(line) || !Number.isFinite(col)) usage();
 // createRequire resolves relative to a file path, and the file does not have to exist.
 const RESOLUTION_ANCHOR_FILENAME = 'noop.js';
 
-const loadTypescript = async (): Promise<typeof TsTypes> => {
+async function loadTypescript(): Promise<typeof TsTypes> {
   const anchors = [
     path.join(process.cwd(), RESOLUTION_ANCHOR_FILENAME),
     path.join(import.meta.dirname, RESOLUTION_ANCHOR_FILENAME),
@@ -72,11 +72,11 @@ const loadTypescript = async (): Promise<typeof TsTypes> => {
     'typescript is not installed where rename.mjs can reach it. Add typescript as a dev dependency at the repo root, or run this from a package that has it.',
   );
   process.exit(1);
-};
+}
 
 const ts = await loadTypescript();
 
-const findTsconfig = (start: string): string | undefined => {
+function findTsconfig(start: string): string | undefined {
   let dir = path.dirname(start);
   for (;;) {
     const candidate = path.join(dir, 'tsconfig.json');
@@ -85,7 +85,7 @@ const findTsconfig = (start: string): string | undefined => {
     if (parent === dir) return undefined;
     dir = parent;
   }
-};
+}
 
 const configPath = findTsconfig(file);
 if (!configPath) {

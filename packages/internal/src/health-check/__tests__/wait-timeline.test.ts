@@ -33,74 +33,89 @@ const SESSION = 'e00f7290-bbb6-4128-9b3b-f53f65bd3e3a';
 const ORCHESTRATOR = 'a0a6e9de1fcbfb197';
 const SECONDS_TOLERANCE = 1;
 
-const assistantText = (timestamp: string): FixtureRecord => ({
-  type: 'assistant',
-  timestamp,
-  message: { role: 'assistant', content: [{ type: 'text', text: '<text>' }] },
-});
-const assistantToolUse = (
+function assistantText(timestamp: string): FixtureRecord {
+  return {
+    type: 'assistant',
+    timestamp,
+    message: { role: 'assistant', content: [{ type: 'text', text: '<text>' }] },
+  };
+}
+function assistantToolUse(
   timestamp: string,
   id: string,
   name: string,
   input: FixtureRecord,
-): FixtureRecord => ({
-  type: 'assistant',
-  timestamp,
-  message: {
-    role: 'assistant',
-    content: [{ type: 'tool_use', id, name, input }],
-  },
-});
-const toolResult = (
+): FixtureRecord {
+  return {
+    type: 'assistant',
+    timestamp,
+    message: {
+      role: 'assistant',
+      content: [{ type: 'tool_use', id, name, input }],
+    },
+  };
+}
+function toolResult(
   timestamp: string,
   toolUseId: string,
   toolUseResult: FixtureRecord = {},
-): FixtureRecord => ({
-  type: 'user',
-  timestamp,
-  toolUseResult,
-  message: {
-    role: 'user',
-    content: [
-      { type: 'tool_result', tool_use_id: toolUseId, content: '<output>' },
-    ],
-  },
-});
-const system = (timestamp: string, subtype: string): FixtureRecord => ({
-  type: 'system',
-  subtype,
-  timestamp,
-});
-const inputRecord = (
+): FixtureRecord {
+  return {
+    type: 'user',
+    timestamp,
+    toolUseResult,
+    message: {
+      role: 'user',
+      content: [
+        { type: 'tool_result', tool_use_id: toolUseId, content: '<output>' },
+      ],
+    },
+  };
+}
+function system(timestamp: string, subtype: string): FixtureRecord {
+  return {
+    type: 'system',
+    subtype,
+    timestamp,
+  };
+}
+function inputRecord(
   timestamp: string,
   origin: FixtureRecord | undefined,
   text: string,
   isMeta: boolean,
-): FixtureRecord => ({
-  type: 'user',
-  timestamp,
-  isMeta,
-  origin,
-  message: { role: 'user', content: text },
-});
-const userInput = (
+): FixtureRecord {
+  return {
+    type: 'user',
+    timestamp,
+    isMeta,
+    origin,
+    message: { role: 'user', content: text },
+  };
+}
+function userInput(
   timestamp: string,
   origin: FixtureRecord | undefined,
   text: string,
-): FixtureRecord => inputRecord(timestamp, origin, text, false);
-const metaInput = (
+): FixtureRecord {
+  return inputRecord(timestamp, origin, text, false);
+}
+function metaInput(
   timestamp: string,
   origin: FixtureRecord | undefined,
   text: string,
-): FixtureRecord => inputRecord(timestamp, origin, text, true);
-const notification = (fields: Record<string, string>): string =>
-  [
+): FixtureRecord {
+  return inputRecord(timestamp, origin, text, true);
+}
+function notification(fields: Record<string, string>): string {
+  return [
     '<task-notification>',
     ...Object.entries(fields).map(
       ([name, value]) => `<${name}>${value}</${name}>`,
     ),
     '</task-notification>',
   ].join('\n');
+}
 
 const MAIN_RECORDS = [
   metaInput(
@@ -247,8 +262,9 @@ function writeFixture() {
   const project = join(root, '-Users-someone-Projects-repo');
   const subagents = join(project, SESSION, 'subagents');
   mkdirSync(subagents, { recursive: true });
-  const jsonl = (records: FixtureRecord[]): string =>
-    `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
+  function jsonl(records: FixtureRecord[]): string {
+    return `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
+  }
   const mainPath = join(project, `${SESSION}.jsonl`);
   writeFileSync(mainPath, jsonl(MAIN_RECORDS));
   writeFileSync(
@@ -345,10 +361,12 @@ function writeMainFixture(records: FixtureRecord[]) {
   return { root, mainPath };
 }
 
-const compactSummary = (timestamp: string): FixtureRecord => ({
-  ...userInput(timestamp, undefined, '<summary of the earlier conversation>'),
-  isCompactSummary: true,
-});
+function compactSummary(timestamp: string): FixtureRecord {
+  return {
+    ...userInput(timestamp, undefined, '<summary of the earlier conversation>'),
+    isCompactSummary: true,
+  };
+}
 
 function run(args: string[], root: string) {
   const out = join(root, 'waits.json');
@@ -530,7 +548,7 @@ describe('wait-timeline', () => {
     });
   });
 
-  const otherWorkOfFirstPrompt = (secondPrompt: string) => {
+  function otherWorkOfFirstPrompt(secondPrompt: string) {
     const { root, mainPath } = writeMainFixture([
       assistantText('2026-11-20T10:00:00.000Z'),
       userInput(
@@ -544,7 +562,7 @@ describe('wait-timeline', () => {
     const { json } = run([mainPath], root);
     assert.equal(json.waits.length, 1);
     return json.waits[0]?.otherWork;
-  };
+  }
 
   it('counts no actionable input for a human prompt re-sent unchanged', () => {
     assert.equal(
@@ -569,7 +587,7 @@ describe('wait-timeline', () => {
     );
   });
 
-  const otherWorkAcrossReply = (first: string, second: string) => {
+  function otherWorkAcrossReply(first: string, second: string) {
     const { root, mainPath } = writeMainFixture([
       assistantToolUse('2026-11-20T10:00:00.000Z', 'toolu_slow', 'Bash', {
         command: 'sleep 100',
@@ -582,7 +600,7 @@ describe('wait-timeline', () => {
     ]);
     const { json } = run([mainPath], root);
     return json.waits[0]?.otherWork;
-  };
+  }
 
   it('counts two actionable inputs for the same prompt sent again after an assistant reply', () => {
     assert.equal(otherWorkAcrossReply('continue', 'continue'), 'yes');

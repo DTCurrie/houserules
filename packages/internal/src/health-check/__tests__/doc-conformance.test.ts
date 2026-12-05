@@ -28,7 +28,8 @@ const PHASE_OK = `# Phase 1: ok
 | 1a  | x    | TODO   |
 `;
 const PHASE_BAD = PHASE_OK.replace('| TODO   |', '| WIP    |');
-const roadmapFor = (name: string) => `# ROADMAP: ${name}
+function roadmapFor(name: string) {
+  return `# ROADMAP: ${name}
 
 **Status:** IN PROGRESS · **Started:** 2026-11-20 · **Updated:** 2026-11-20
 
@@ -36,7 +37,9 @@ const roadmapFor = (name: string) => `# ROADMAP: ${name}
 
 - [ ] **Phase 1: ok** · Status: TODO · [sub-plan](phase-1-ok.md) · After: none
 `;
-const findingBlock = (id: string, evidence: string) => `# Findings
+}
+function findingBlock(id: string, evidence: string) {
+  return `# Findings
 
 ### ${id} Something
 - **tag:** quality
@@ -47,8 +50,10 @@ const findingBlock = (id: string, evidence: string) => `# Findings
 - **destination:** none
 - **cost:** low
 `;
-const changesetWith = (summary: string) =>
-  `---\n'@x/pkg': patch\n---\n\n${summary}\n`;
+}
+function changesetWith(summary: string) {
+  return `---\n'@x/pkg': patch\n---\n\n${summary}\n`;
+}
 
 interface RuleRow {
   checker: string;
@@ -124,8 +129,8 @@ function put(path: string, text: string) {
   mkdirSync(dirname(join(repo, path)), { recursive: true });
   writeFileSync(join(repo, path), text);
 }
-const git = (...args: string[]) =>
-  execFileSync(
+function git(...args: string[]) {
+  return execFileSync(
     'git',
     ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args],
     {
@@ -133,11 +138,12 @@ const git = (...args: string[]) =>
       env: { ...process.env, GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z' },
     },
   );
-const rowFor = (name: string): KindRow => {
+}
+function rowFor(name: string): KindRow {
   const row = result.kinds.find((entry) => entry.kind === name);
   if (!row) throw new Error(`no ${name} row in the output`);
   return row;
-};
+}
 
 before(() => {
   repo = mkdtempSync(join(tmpdir(), 'doc-conformance-test-'));

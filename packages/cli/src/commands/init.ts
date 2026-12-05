@@ -187,22 +187,24 @@ export async function init(dir: string, flags: Flags): Promise<number> {
   // Already installed? Default to the previously chosen modules.
   const installed = ctx.claude.manifest;
   const optionOverrides = parseModuleOptionFlags(flags.moduleOption ?? []);
-  const optionsFor = (ids: string[]) =>
-    resolveModuleOptions(
+  function optionsFor(ids: string[]) {
+    return resolveModuleOptions(
       registry,
       ids,
       ctx.claude.houseConfig?.moduleOptions,
       optionOverrides,
     );
-  const closeOver = (
+  }
+  function closeOver(
     ids: readonly string[],
     chosen: Record<string, string[]> = {},
-  ) =>
-    closeSelection(registry, ids, {
+  ) {
+    return closeSelection(registry, ids, {
       persisted: ctx.claude.houseConfig?.moduleOptions,
       chosen: { ...optionOverrides, ...chosen },
       packageManager: ctx.packageManager?.name,
     });
+  }
   let moduleIds: string[];
   let closure: RequirementClosure;
   try {

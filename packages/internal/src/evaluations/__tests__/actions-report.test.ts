@@ -242,11 +242,11 @@ describe('actions-report record', () => {
       '--wall',
       '1',
     ];
-    const swap = (flag: string, value: string) => {
+    function swap(flag: string, value: string) {
       const args = [...good];
       args[args.indexOf(flag) + 1] = value;
       return run(['record', ...base, ...args]).status;
-    };
+    }
     assert.equal(swap('--mode', 'free'), 2);
     assert.equal(swap('--sample', '1.5'), 2);
     assert.equal(swap('--exit', 'x'), 2);

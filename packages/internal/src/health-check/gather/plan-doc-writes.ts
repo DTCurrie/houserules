@@ -118,8 +118,9 @@ interface SideSummary {
   findingsPerRun: number | null;
 }
 
-const isJson = (value: unknown): value is Json =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+function isJson(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
 const PLAN_DOC =
   /(?:^|\/)\.claude\/plans\/((?:[^/]+\/)+(?:(?:ROADMAP|PLAN|MILESTONE)\.md|phase-[^/]*\.md))$/;
 const PLAN_PATH_IN_COMMAND = /\.claude\/plans\/[^\s"'`;|&)]+\.md/g;
@@ -220,14 +221,14 @@ function subagentTranscripts(mainPath: string): string[] {
     'subagents',
   );
   const found: string[] = [];
-  const walk = (dir: string): void => {
+  function walk(dir: string): void {
     if (!existsSync(dir)) return;
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
       else if (/^agent-.+\.jsonl$/.test(entry.name)) found.push(path);
     }
-  };
+  }
   walk(root);
   return found.sort();
 }
@@ -269,12 +270,12 @@ function keyAfterPlansSegment(path: string): string | null {
  */
 function bashWrittenDocs(command: string): string[] {
   const written = new Set<string>();
-  const add = (path: string): void => {
+  function add(path: string): void {
     const key = planDocKey(
       path.startsWith('/') ? path : `/${path.replace(/^\.?\//, '')}`,
     );
     if (key) written.add(key);
-  };
+  }
   for (const redirect of command.matchAll(REDIRECT_INTO_PLAN)) {
     const path = redirect[0].match(PLAN_PATH_IN_COMMAND)?.[0];
     if (path) add(path);
@@ -458,8 +459,9 @@ function buildLintRuns(
   return runs.sort((a, b) => a.at.localeCompare(b.at));
 }
 
-const sum = (values: number[]): number =>
-  values.reduce((total, value) => total + value, 0);
+function sum(values: number[]): number {
+  return values.reduce((total, value) => total + value, 0);
+}
 
 function median(values: number[]): number | null {
   if (values.length === 0) return null;
@@ -470,11 +472,13 @@ function median(values: number[]): number | null {
     : (sorted[middle - 1]! + sorted[middle]!) / 2;
 }
 
-const mean = (values: number[]): number | null =>
-  values.length === 0 ? null : sum(values) / values.length;
+function mean(values: number[]): number | null {
+  return values.length === 0 ? null : sum(values) / values.length;
+}
 
-const round2 = (value: number | null): number | null =>
-  value === null ? null : Math.round(value * 100) / 100;
+function round2(value: number | null): number | null {
+  return value === null ? null : Math.round(value * 100) / 100;
+}
 
 function summarize(
   side: string,
@@ -511,16 +515,18 @@ function formatRows(header: string[], rows: string[][]): string {
   const widths = header.map((name, column) =>
     Math.max(name.length, ...rows.map((row) => row[column]!.length)),
   );
-  const format = (row: string[]): string =>
-    row
+  function format(row: string[]): string {
+    return row
       .map((cell, column) => cell.padEnd(widths[column]!))
       .join('  ')
       .trimEnd();
+  }
   return [format(header), ...rows.map(format)].join('\n');
 }
 
-const show = (value: number | null): string =>
-  value === null ? '-' : String(value);
+function show(value: number | null): string {
+  return value === null ? '-' : String(value);
+}
 
 function formatDocTable(docs: DocSummary[]): string {
   return formatRows(

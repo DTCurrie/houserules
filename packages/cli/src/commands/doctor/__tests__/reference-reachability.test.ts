@@ -233,8 +233,9 @@ describe('checkReferenceReachability', () => {
   });
 
   describe('managed region paths', () => {
-    const region = (body: string) =>
-      `# Title\n\n<!-- houserules:claude-md start -->\n\n${body}\n\n<!-- houserules:claude-md end -->\n`;
+    function region(body: string) {
+      return `# Title\n\n<!-- houserules:claude-md start -->\n\n${body}\n\n<!-- houserules:claude-md end -->\n`;
+    }
 
     it('warns once for a missing .claude path named in the region', () => {
       const root = useRepo('pnpm-monorepo');

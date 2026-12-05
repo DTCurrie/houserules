@@ -29,13 +29,13 @@ export function referenceLinksIn(text: string): string[] {
 /** Every installed file that could route a reader to a reference doc. */
 function linkSources(root: string): string[] {
   const sources: string[] = [];
-  const filesIn = (...segments: string[]) => {
+  function filesIn(...segments: string[]) {
     try {
       return readdirSync(join(root, ...segments));
     } catch {
       return [];
     }
-  };
+  }
   for (const name of filesIn('.claude', 'rules'))
     if (name.endsWith('.md')) sources.push(join('.claude', 'rules', name));
   for (const name of filesIn('.claude', 'agents'))
@@ -45,10 +45,11 @@ function linkSources(root: string): string[] {
   return sources.filter((rel) => existsSync(join(root, rel)));
 }
 
-const resolveLink = (root: string, source: string, link: string) =>
-  link.startsWith('.claude/')
+function resolveLink(root: string, source: string, link: string) {
+  return link.startsWith('.claude/')
     ? resolve(root, link)
     : resolve(dirname(join(root, source)), link);
+}
 
 /**
  * A WARN for each `.claude/` path in inline code inside the houserules managed region of

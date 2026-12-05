@@ -14,13 +14,13 @@ import { editHouseConfig, manifestOf } from '#test/installed-tree';
 
 function readTree(root: string, dir: string): Record<string, string> {
   const out: Record<string, string> = {};
-  const walk = (current: string): void => {
+  function walk(current: string): void {
     for (const name of readdirSync(current)) {
       const full = join(current, name);
       if (statSync(full).isDirectory()) walk(full);
       else out[relative(root, full)] = readFileSync(full).toString('base64');
     }
-  };
+  }
   walk(join(root, dir));
   return out;
 }
@@ -30,10 +30,13 @@ function withoutTimestamp(manifest: Record<string, unknown>) {
   return rest;
 }
 
-const KEPT = (dest: string): boolean =>
-  dest === '.claude/settings.json' ||
-  dest === '.claude/.gitignore' ||
-  dest.endsWith('/.gitignore');
+function KEPT(dest: string): boolean {
+  return (
+    dest === '.claude/settings.json' ||
+    dest === '.claude/.gitignore' ||
+    dest.endsWith('/.gitignore')
+  );
+}
 
 function recordModulesInConfig(root: string): void {
   const { modules } = manifestOf(root);
@@ -92,13 +95,14 @@ describe('update on a clone with a config naming modules and no manifest', () =>
     recordModulesInConfig(withoutManifest);
     rmSync(join(withoutManifest, '.claude/houserules.manifest.json'));
     // The temp root and the installed-version line differ by design.
-    const plan = (root: string): string =>
-      runCli(['update', '--dry-run', root])
+    function plan(root: string): string {
+      return runCli(['update', '--dry-run', root])
         .stdout.split(root)
         .join('<root>')
         .split('\n')
         .filter((line) => !line.includes('update (installed:'))
         .join('\n');
+    }
 
     const fromManifest = plan(withManifest);
     const fromConfig = plan(withoutManifest);

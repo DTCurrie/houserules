@@ -218,12 +218,12 @@ function selectPaths(
 ): Selection {
   const selection: Selection = { dests: [], refusals: [], pickers: [] };
   const verb = shouldUndo ? 'return' : 'eject';
-  const addDirectory = (head: string, dir: string | null): void => {
+  function addDirectory(head: string, dir: string | null): void {
     const candidates = candidatesUnder(root, dir, shouldUndo, ownership);
     if (yes || !candidates.length)
       selection.refusals.push(listRefusal(head, candidates));
     else selection.pickers.push({ head: `Files to ${verb}`, candidates });
-  };
+  }
 
   if (!paths.length) {
     addDirectory(`Name a file to ${verb}.`, null);

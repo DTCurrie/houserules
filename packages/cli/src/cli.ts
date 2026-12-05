@@ -6,6 +6,7 @@ import { Command, CommanderError } from 'commander';
 import { HouseConfigError } from '@houserules/api/internal';
 import type { Flags } from './cli-contract.js';
 import { EXIT } from './cli-contract.js';
+import { finish as finishProcess } from './exit-drain.js';
 import { HouseError } from './house-error.js';
 import { PluginResolutionError } from './plugin-registry.js';
 
@@ -320,19 +321,14 @@ Exit codes:
 Details: https://github.com/DTCurrie/houserules#readme`,
 );
 
-/**
- * Ends the process with `code` once stdout and stderr have flushed. A pipe is asynchronous
- * on some platforms, so `process.exit` straight after a large write drops what is still
- * queued. Setting `exitCode` and letting the loop end keeps every byte.
- */
-const EXIT_FORCE_TIMEOUT_MS = 10_000;
-
 function finish(code: number): void {
-  process.exitCode = code;
-  // A handle a command left open must not hold the process after its output is out.
-  setTimeout(() => process.exit(code), EXIT_FORCE_TIMEOUT_MS).unref();
-  process.stdout.write('', () => {
-    process.stderr.write('', () => process.exit(code));
+  finishProcess(code, {
+    stdout: process.stdout,
+    stderr: process.stderr,
+    exit: (exitCode) => process.exit(exitCode),
+    setExitCode: (exitCode) => {
+      process.exitCode = exitCode;
+    },
   });
 }
 

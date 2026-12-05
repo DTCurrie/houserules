@@ -17,7 +17,9 @@ import type { Effect } from '../plan.js';
 import type { RegisteredModule } from '../plugin-registry.js';
 
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, 'g');
-const plain = (value: string) => value.replace(ANSI, '');
+function plain(value: string) {
+  return value.replace(ANSI, '');
+}
 
 function registered(id: string, alias: string | null): RegisteredModule {
   const def: ModuleDef = {
@@ -104,8 +106,8 @@ describe('optionPromptMessage', () => {
 });
 
 describe('renderPreview, given a region effect', () => {
-  const region = (body: string, op: Effect['op'], previousBody?: string) =>
-    ({
+  function region(body: string, op: Effect['op'], previousBody?: string) {
+    return {
       action: {
         kind: 'region',
         module: 'core',
@@ -116,13 +118,18 @@ describe('renderPreview, given a region effect', () => {
       op,
       content: null,
       ...(previousBody === undefined ? {} : { previousBody }),
-    }) as unknown as Effect;
-  const render = (effect: Effect) =>
-    plain(renderPreview({ effects: [effect], settingsPlan: null }))
+    } as unknown as Effect;
+  }
+  function render(effect: Effect) {
+    return plain(renderPreview({ effects: [effect], settingsPlan: null }))
       .split('\n')
       .filter((line) => !line.includes('houserules.manifest.json'));
-  const numbered = (lineCount: number, prefix: string) =>
-    Array.from({ length: lineCount }, (_, i) => `${prefix}${i}`).join('\n');
+  }
+  function numbered(lineCount: number, prefix: string) {
+    return Array.from({ length: lineCount }, (_, i) => `${prefix}${i}`).join(
+      '\n',
+    );
+  }
 
   it('prints one added line and nothing else under the entry', () => {
     const out = render(region('- a\n- b', 'update', '- a'));
@@ -178,10 +185,11 @@ describe('selectModules with a required module', () => {
     registered(id, null),
   );
   const requiredBy = { sweep: 'orchestrate' };
-  const close = (ids: string[]) =>
-    ids.includes('orchestrate') && !ids.includes('sweep')
+  function close(ids: string[]) {
+    return ids.includes('orchestrate') && !ids.includes('sweep')
       ? [...ids, 'sweep']
       : ids;
+  }
   const ctx = {} as Ctx;
 
   beforeEach(() => {
@@ -278,22 +286,24 @@ describe('nextSteps', () => {
 });
 
 describe('renderPreview, bookkeeping files', () => {
-  const settingsPlan = (existedBefore: boolean, changes: number) =>
-    ({
+  function settingsPlan(existedBefore: boolean, changes: number) {
+    return {
       dest: '.claude/settings.json',
       existedBefore,
       changes: Array.from({ length: changes }, () => ({
         kind: 'hook',
         detail: 'x',
       })),
-    }) as never;
-  const render = (existedBefore: boolean, changes: number) =>
-    plain(
+    } as never;
+  }
+  function render(existedBefore: boolean, changes: number) {
+    return plain(
       renderPreview({
         effects: [],
         settingsPlan: settingsPlan(existedBefore, changes),
       }),
     );
+  }
 
   it('names the backup, its gitignore and the manifest when settings merge into an existing file', () => {
     const out = render(true, 1);

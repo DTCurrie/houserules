@@ -125,6 +125,11 @@
         "gitStash": { "type": "boolean" },
         "gitDiscard": { "type": "boolean" },
         "prCreate": { "type": "boolean" },
+        "zshGlob": {
+          "description": "How the Bash guard handles an unquoted `--flag=GLOB` word under zsh, which drops the command with `no matches found`. `rewrite` quotes the word in a top-level segment and refuses it in a nested one, `block` refuses it, `off` allows it. Defaults to `rewrite`.",
+          "type": "string",
+          "enum": ["rewrite", "block", "off"]
+        },
         "custom": {
           "type": "array",
           "items": {

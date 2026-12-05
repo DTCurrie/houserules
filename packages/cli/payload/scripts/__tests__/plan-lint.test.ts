@@ -30,12 +30,14 @@ import { repoRootSafe } from '@houserules/payload/config';
 import { useInstalledRepo, useRepo } from '#test/repo';
 import { runScript } from '#test/run';
 
-const SLICE_TABLE = (status: string) => `## Slices
+function SLICE_TABLE(status: string) {
+  return `## Slices
 
 | id  | owns          | depends | wave | status |
 | --- | ------------- | ------- | ---- | ------ |
 | 1a  | \`src/a.ts\`  | —       | 1    | ${status} |
 `;
+}
 
 describe('checkSliceStatuses', () => {
   it('accepts a status from the fixed vocabulary', () => {
@@ -60,8 +62,8 @@ describe('checkSliceStatuses', () => {
 });
 
 describe('checkSliceRowsAfterDone', () => {
-  const phaseOf = (header: string, ...statuses: string[]) =>
-    [
+  function phaseOf(header: string, ...statuses: string[]) {
+    return [
       '# Phase 3',
       '',
       `**Status:** ${header}`,
@@ -75,6 +77,7 @@ describe('checkSliceRowsAfterDone', () => {
       ),
       '',
     ].join('\n');
+  }
 
   it('flags the one non-terminal row under a DONE header, at its line', () => {
     const report = checkSliceRowsAfterDone(
@@ -269,13 +272,16 @@ describe('checkNoPlanWorkspace', () => {
 });
 
 describe('checkFencedCodeShare', () => {
-  const prose = (count: number) =>
-    Array.from({ length: count }, (_, i) => `line ${i}`);
-  const fence = (count: number) => [
-    '```ts',
-    ...Array.from({ length: count }, (_, i) => `code ${i}`),
-    '```',
-  ];
+  function prose(count: number) {
+    return Array.from({ length: count }, (_, i) => `line ${i}`);
+  }
+  function fence(count: number) {
+    return [
+      '```ts',
+      ...Array.from({ length: count }, (_, i) => `code ${i}`),
+      '```',
+    ];
+  }
 
   it('warns with the count, the total, and the cap on a code-heavy phase', () => {
     const markdown = [...prose(20), ...fence(8)].join('\n');
@@ -309,8 +315,8 @@ describe('checkFencedCodeShare', () => {
 });
 
 describe('checkNotesReplaceStep', () => {
-  const phase = (note: string, omitsStandingRulings = false) =>
-    [
+  function phase(note: string, omitsStandingRulings = false) {
+    return [
       '# Phase 1: Demo',
       '',
       ...(omitsStandingRulings ? [] : ['## Standing rulings', '', 'none', '']),
@@ -322,6 +328,7 @@ describe('checkNotesReplaceStep', () => {
       '',
       note,
     ].join('\n');
+  }
 
   it.each([
     'This replaces Step 3 entirely.',
@@ -390,8 +397,8 @@ describe('checkNotesReplaceStep', () => {
 });
 
 describe('checkReviewFocus', () => {
-  const phase = (items: string[]) =>
-    [
+  function phase(items: string[]) {
+    return [
       '# Phase 1: Demo',
       '',
       '## Steps',
@@ -406,12 +413,14 @@ describe('checkReviewFocus', () => {
       '',
       '- unrelated bullet',
     ].join('\n');
-  const pinned = (count: number) =>
-    Array.from(
+  }
+  function pinned(count: number) {
+    return Array.from(
       { length: count },
       (_, i) =>
         `- input ${i} is rejected, pinned by \`src/__tests__/case-${i}.test.ts\``,
     );
+  }
 
   it('passes a section with three items that each name a test path', () => {
     const report = checkReviewFocus('phase-1.md', phase(pinned(3)));
@@ -491,20 +500,21 @@ describe('checkPlanPaths', () => {
   const repoRoots = derivePathRoots(root, null);
 
   describe('derived roots', () => {
-    const tempRoot = () => {
+    function tempRoot() {
       const dir = mkdtempSync(join(tmpdir(), 'plan-paths-'));
       mkdirSync(join(dir, 'apps/web'), { recursive: true });
       writeFileSync(join(dir, 'apps/web/real.ts'), '');
       writeFileSync(join(dir, 'package.json'), '{}');
       return dir;
-    };
-    const run = (dir: string, token: string) =>
-      checkPlanPaths(
+    }
+    function run(dir: string, token: string) {
+      return checkPlanPaths(
         'p.md',
         `Owns \`${token}\`.\n`,
         dir,
         derivePathRoots(dir, null),
       ).findings;
+    }
 
     it('warns on a missing file under a top-level directory outside the old prefixes', () => {
       const findings = run(tempRoot(), 'apps/web/missing.ts');
@@ -602,10 +612,13 @@ describe('checkPlanPaths', () => {
   });
 });
 
-const phaseLine = (number: number, after?: string) =>
-  `- [ ] **Phase ${number}: part ${number}** · Status: TODO · [sub-plan](phase-${number}.md)${after === undefined ? '' : ` · After: ${after}`}`;
+function phaseLine(number: number, after?: string) {
+  return `- [ ] **Phase ${number}: part ${number}** · Status: TODO · [sub-plan](phase-${number}.md)${after === undefined ? '' : ` · After: ${after}`}`;
+}
 
-const roadmapOf = (...lines: string[]) => `## Phases\n\n${lines.join('\n')}\n`;
+function roadmapOf(...lines: string[]) {
+  return `## Phases\n\n${lines.join('\n')}\n`;
+}
 
 describe('parseRoadmapPhases', () => {
   it('reads number, raw status, sub-plan and the chain default', () => {
@@ -724,14 +737,20 @@ describe('parseStepFiles', () => {
 });
 
 describe('checkPhaseSchedule', () => {
-  const run = (
+  function run(
     markdown: string,
     domains: Record<string, string[] | null>,
     signals: Record<string, string[]> = {},
     stepFiles: Record<string, string[]> = {},
-  ) =>
-    checkPhaseSchedule('ROADMAP.md', markdown, domains, signals, stepFiles)
-      .findings;
+  ) {
+    return checkPhaseSchedule(
+      'ROADMAP.md',
+      markdown,
+      domains,
+      signals,
+      stepFiles,
+    ).findings;
+  }
   const concurrentPair = roadmapOf(
     phaseLine(1),
     phaseLine(2, '1'),
@@ -1281,12 +1300,12 @@ Owns \`packages/cli/src/does-not-exist.ts\`.
   });
 
   describe('phase schedule', () => {
-    const stage = (
+    function stage(
       domain2: string,
       domain3: string,
       after: string,
       signals3 = 'none',
-    ) => {
+    ) {
       const root = useInstalledRepo('pnpm-monorepo', {
         modules: 'orchestrate',
       });
@@ -1305,16 +1324,17 @@ Owns \`packages/cli/src/does-not-exist.ts\`.
 - [ ] **Phase 3: right** · Status: TODO · [sub-plan](phase-3-right.md)${after}
 `,
       );
-      const phase = (name: string, domain: string, signals = 'none') =>
-        writeFileSync(
+      function phase(name: string, domain: string, signals = 'none') {
+        return writeFileSync(
           join(planDir, name),
           `# Phase\n\n**Status:** TODO\n**Signals:** ${signals}\n${domain}\n`,
         );
+      }
       phase('phase-1-base.md', '');
       phase('phase-2-left.md', domain2);
       phase('phase-3-right.md', domain3, signals3);
       return runScript(root, SCRIPT);
-    };
+    }
 
     it('exits 1 naming both phases and the shared root when concurrent roots overlap', () => {
       const result = stage(
@@ -1391,10 +1411,8 @@ Owns \`packages/cli/src/does-not-exist.ts\`.
   });
 
   describe('milestones', () => {
-    const milestoneFile = (
-      status: string,
-      memberRows: string,
-    ) => `# MILESTONE: launch
+    function milestoneFile(status: string, memberRows: string) {
+      return `# MILESTONE: launch
 
 **Status:** ${status} · **Started:** 2026-11-01 · **Updated:** 2026-11-19
 
@@ -1423,27 +1441,32 @@ Both surfaces render.
 
 - 2026-11-19: scaffolded. Bar: two members share a contract.
 `;
+    }
     const API_ROW = '| `api` | the API | `pnpm --filter api check` |';
     const WEB_ROW = '|`web`|the web app|`pnpm --filter web check`|';
 
-    const memberRoadmap = (slug: string, phaseStatus: string) =>
-      `# ROADMAP: ${slug}\n\n**Status:** IN PROGRESS\n\n## Phases\n\n- [ ] **Phase 1: ${slug}** · Status: ${phaseStatus} · [sub-plan](phase-1-${slug}.md)\n`;
-    const memberPhase = (status: string, domain: string, body: string) =>
-      `# Phase 1\n\n**Status:** ${status}\n**Domain:** \`${domain}\`\n**Signals:** none\n\n${body}\n`;
+    function memberRoadmap(slug: string, phaseStatus: string) {
+      return `# ROADMAP: ${slug}\n\n**Status:** IN PROGRESS\n\n## Phases\n\n- [ ] **Phase 1: ${slug}** · Status: ${phaseStatus} · [sub-plan](phase-1-${slug}.md)\n`;
+    }
+    function memberPhase(status: string, domain: string, body: string) {
+      return `# Phase 1\n\n**Status:** ${status}\n**Domain:** \`${domain}\`\n**Signals:** none\n\n${body}\n`;
+    }
 
-    const cleanMilestone = (): Record<string, string> => ({
-      'launch/MILESTONE.md': milestoneFile(
-        'IN PROGRESS',
-        `${API_ROW}\n${WEB_ROW}`,
-      ),
-      'launch/api/ROADMAP.md': memberRoadmap('routes', 'TODO'),
-      'launch/api/phase-1-routes.md': memberPhase('TODO', 'lib/api', ''),
-      'launch/web/ROADMAP.md': memberRoadmap('pages', 'TODO'),
-      'launch/web/phase-1-pages.md': memberPhase('TODO', 'lib/web/', ''),
-    });
+    function cleanMilestone(): Record<string, string> {
+      return {
+        'launch/MILESTONE.md': milestoneFile(
+          'IN PROGRESS',
+          `${API_ROW}\n${WEB_ROW}`,
+        ),
+        'launch/api/ROADMAP.md': memberRoadmap('routes', 'TODO'),
+        'launch/api/phase-1-routes.md': memberPhase('TODO', 'lib/api', ''),
+        'launch/web/ROADMAP.md': memberRoadmap('pages', 'TODO'),
+        'launch/web/phase-1-pages.md': memberPhase('TODO', 'lib/web/', ''),
+      };
+    }
     const BAD_SLICE_PHASE = `# Phase 1\n\n**Status:** TODO\n\n${SLICE_TABLE('In Progress')}`;
 
-    const runOver = (files: Record<string, string>, args: string[] = []) => {
+    function runOver(files: Record<string, string>, args: string[] = []) {
       const root = useInstalledRepo('pnpm-monorepo', {
         modules: 'orchestrate',
       });
@@ -1453,7 +1476,7 @@ Both surfaces render.
         writeFileSync(filePath, content);
       }
       return runScript(root, SCRIPT, { args });
-    };
+    }
 
     it('exits 0 with no milestone finding on two members in one step with disjoint domains', () => {
       const result = runOver(cleanMilestone());
@@ -1655,10 +1678,12 @@ Both surfaces render.
 });
 
 describe('DROPPED phases', () => {
-  const droppedPhaseLine = (phaseNumber: number, afterTarget: string | null) =>
-    `- [-] **Phase ${phaseNumber}: part ${phaseNumber}** · Status: DROPPED (2026-11-19, moved to phase 3) · [sub-plan](phase-${phaseNumber}.md)${afterTarget === null ? '' : ` · After: ${afterTarget}`}`;
-  const run = (markdown: string, domains: Record<string, string[] | null>) =>
-    checkPhaseSchedule('ROADMAP.md', markdown, domains, {}, {}).findings;
+  function droppedPhaseLine(phaseNumber: number, afterTarget: string | null) {
+    return `- [-] **Phase ${phaseNumber}: part ${phaseNumber}** · Status: DROPPED (2026-11-19, moved to phase 3) · [sub-plan](phase-${phaseNumber}.md)${afterTarget === null ? '' : ` · After: ${afterTarget}`}`;
+  }
+  function run(markdown: string, domains: Record<string, string[] | null>) {
+    return checkPhaseSchedule('ROADMAP.md', markdown, domains, {}, {}).findings;
+  }
 
   it('parses a [-] line with its DROPPED status', () => {
     expect(
@@ -1800,8 +1825,10 @@ describe('checkBudget', () => {
 });
 
 describe('checkWorkspacePhaseFlat', () => {
-  const run = (header: string) =>
-    checkWorkspacePhaseFlat('phase-2-x.md', `# Phase\n\n${header}\n`).findings;
+  function run(header: string) {
+    return checkWorkspacePhaseFlat('phase-2-x.md', `# Phase\n\n${header}\n`)
+      .findings;
+  }
 
   it.each([
     '**Domain:** `.claude/plans/demo`',
@@ -1830,7 +1857,7 @@ describe('checkWorkspacePhaseFlat', () => {
 
   describe('through the script', () => {
     const SCRIPT = '.claude/scripts/plan-lint.mjs';
-    const stage = (status: string) => {
+    function stage(status: string) {
       const root = useInstalledRepo('pnpm-monorepo', {
         modules: 'orchestrate',
       });
@@ -1845,7 +1872,7 @@ describe('checkWorkspacePhaseFlat', () => {
         `# Phase\n\n**Status:** ${status}\n**Domain:** \`.claude/plans/demo\`\n`,
       );
       return runScript(root, SCRIPT);
-    };
+    }
 
     it.each(['TODO', 'IN PROGRESS'])('warns on a %s phase', (status) => {
       expect(stage(status).stdout).toContain(

@@ -9,8 +9,15 @@ import { deriveLibActions } from '../copy-actions.js';
 const payloadPackageJson = createRequire(import.meta.url).resolve(
   '@houserules/payload/package.json',
 );
-const payloadLibPath = (name: string) =>
-  join(dirname(payloadPackageJson), 'payload-dist', 'scripts', 'lib', name);
+function payloadLibPath(name: string) {
+  return join(
+    dirname(payloadPackageJson),
+    'payload-dist',
+    'scripts',
+    'lib',
+    name,
+  );
+}
 
 function copyAction(module: string, dest: string): Action {
   return {

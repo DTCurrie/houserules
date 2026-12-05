@@ -187,9 +187,15 @@ that covers it is part of the change, not a follow-up.
   step broke. If the behavior is a stepwise process (spend, spend again, spend past zero), the
   test may alternate act/assert pairs separated by blank lines, with an `expect` message on
   each pair naming the step, so the failure says which step broke.
-- **Push a complicated Arrange into a named helper**, kept in the test file next to the tests
-  that use it. `forgeManifestHash(root, path)` says what five lines of hashing and JSON
-  rewriting are for.
+- **Push a complicated Arrange into a named helper.** `forgeManifestHash(root, path)` says what
+  five lines of hashing and JSON rewriting are for.
+- **A spec helper is a `function` declaration above the `describe` blocks, never inside one.**
+  It stays in the spec that uses it. A value that only one `describe` reads hoists with the
+  other values. A spec reads in this order: values, types, helper functions, top-level hooks,
+  then `describe` blocks.
+- **A helper a second spec needs moves to the shared test directory**, into a module named for
+  its job, such as `locators.ts`, `readouts.ts`, or `waits.ts`. A value an assertion depends on
+  stays in the spec even when another spec repeats it.
 - **Assert is where the test earns its keep.** A test whose Arrange dwarfs its Assert is usually
   testing setup, or is missing an extraction from the code under test.
 

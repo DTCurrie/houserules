@@ -132,15 +132,17 @@ function parsePackage(
   file: string,
   text: string,
 ): { parsed: Json } | { problem: Finding } {
-  const unreadable = (msg: string): { problem: Finding } => ({
-    problem: {
-      rule: 'wireit/unreadable',
-      level: 'error',
-      file,
-      line: null,
-      msg,
-    },
-  });
+  function unreadable(msg: string): { problem: Finding } {
+    return {
+      problem: {
+        rule: 'wireit/unreadable',
+        level: 'error',
+        file,
+        line: null,
+        msg,
+      },
+    };
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
