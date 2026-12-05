@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { useRepo } from '#test/repo';
 import { checkWorkerToolCoverage } from '../worker-tool-coverage.js';
 
+const RULE_NAMING_TOOL = 'Run `mcp__x__y` over every file.\n';
+
 function stage(root: string, files: { rule?: string; worker?: string }): void {
   mkdirSync(join(root, '.claude', 'rules'), { recursive: true });
   mkdirSync(join(root, '.claude', 'agents'), { recursive: true });
@@ -16,8 +18,6 @@ function stage(root: string, files: { rule?: string; worker?: string }): void {
       files.worker,
     );
 }
-
-const RULE_NAMING_TOOL = 'Run `mcp__x__y` over every file.\n';
 
 function workerWithTools(toolsLine: string | null): string {
   const tools = toolsLine === null ? [] : [`tools: ${toolsLine}`];

@@ -38,6 +38,14 @@ const STATE_DIR = '.claude/state';
 const STATE_FILE = 'changeset-check.json';
 const MAX_LISTED_PENDING = 5;
 
+const input = readStdinJson<HookInput>();
+
+interface HookInput {
+  stop_hook_active?: boolean;
+  transcript_path?: string;
+  background_tasks?: unknown[];
+}
+
 function signatureOf(paths: string[]): string {
   return createHash('sha256')
     .update([...paths].sort().join('\n'))
@@ -81,17 +89,17 @@ function writeLastSignature(root: string, signature: string): void {
   }
 }
 
-interface HookInput {
-  stop_hook_active?: boolean;
-  transcript_path?: string;
-  background_tasks?: unknown[];
+function isAnyPathUnderSource(
+  paths: readonly string[],
+  sourcePath: string | undefined,
+): boolean {
+  if (sourcePath === undefined) return false;
+  if (sourcePath === '') return paths.length > 0;
+  for (const path of paths) {
+    if (path === sourcePath || path.startsWith(`${sourcePath}/`)) return true;
+  }
+  return false;
 }
-
-const input = readStdinJson<HookInput>();
-if (input.stop_hook_active) process.exit(0);
-if (Array.isArray(input.background_tasks) && input.background_tasks.length > 0)
-  process.exit(0);
-if (turnTouchedFiles(input.transcript_path) === false) process.exit(0);
 
 function isChangesetMd(p: string): boolean {
   return (
@@ -135,6 +143,10 @@ function listPendingChangesets(root: string): string[] {
 function generatedFileRe(pattern?: string): RegExp {
   return new RegExp(pattern ?? '/(?:CHANGELOG|BACKLOG)\\.md$');
 }
+if (input.stop_hook_active) process.exit(0);
+if (Array.isArray(input.background_tasks) && input.background_tasks.length > 0)
+  process.exit(0);
+if (turnTouchedFiles(input.transcript_path) === false) process.exit(0);
 
 try {
   // Resolved before the config load so the root is passed in rather than spawned twice.
@@ -224,11 +236,7 @@ try {
   if (readLastSignature(root) === signature) process.exit(0);
 
   const targets = (config.targets ?? []).filter((t) =>
-    srcChanged.some((p) =>
-      t.sourcePath === ''
-        ? true
-        : p === t.sourcePath || p.startsWith(`${t.sourcePath}/`),
-    ),
+    isAnyPathUnderSource(srcChanged, t.sourcePath),
   );
   const names = targets.map((t) => t.packageName).filter((n) => n && n !== '.');
   const pkgHint = names.length

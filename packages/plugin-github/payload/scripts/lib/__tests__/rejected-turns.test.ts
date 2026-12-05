@@ -103,6 +103,16 @@ function ms(iso: string): number {
   return Date.parse(iso);
 }
 
+function row(overrides: Partial<LedgerRecord>): LedgerRecord {
+  return {
+    ts: '2026-11-24T10:01:10.000Z',
+    id: 'HOUSERULES-aaaaaa',
+    action: 'add',
+    chat: SESSION,
+    ...overrides,
+  };
+}
+
 describe('rejectedTurnWindows', () => {
   it('spans a rejected turn from its prompt to the next prompt', () => {
     const lines = [
@@ -208,16 +218,6 @@ describe('rowsInRejectedTurns, given one rejected turn from 10:01:00 to 10:02:00
       end: ms('2026-11-24T10:02:00.000Z'),
     },
   ];
-
-  function row(overrides: Partial<LedgerRecord>): LedgerRecord {
-    return {
-      ts: '2026-11-24T10:01:10.000Z',
-      id: 'HOUSERULES-aaaaaa',
-      action: 'add',
-      chat: SESSION,
-      ...overrides,
-    };
-  }
 
   it.each([
     {

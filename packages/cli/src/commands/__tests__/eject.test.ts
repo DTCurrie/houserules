@@ -41,6 +41,14 @@ const END = '# houserules:gitignore end';
 const ABOVE = '# my own lines above\n/user-above.txt\n';
 const BELOW = '\n# my own lines below\n/user-below.txt\n';
 
+const ORCHESTRATE_DIR = '.claude/skills/orchestrate';
+
+const KIT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const FIXTURE_PLUGIN = join(KIT_ROOT, 'test/plugin-fixture');
+const FIXTURE_SKILL = '.claude/skills/fixture-skill/SKILL.md';
+const TEAM_EDIT = '\nmy team edit\n';
+const SHIPPED_BUMP = '\nhouserules shipped a newer line\n';
+
 function install(): string {
   const root = useInstalledRepo('pnpm-monorepo', {
     modules: 'code-cleanliness,orchestrate',
@@ -95,6 +103,98 @@ function configWith(before: string, ejected: string[] | null): string {
   else delete config.ejected;
   return `${JSON.stringify(config, null, 2)}\n`;
 }
+
+function expectRefused(root: string, args: string[], reason: RegExp): void {
+  const config = read(root, CONFIG);
+  const gitignore = read(root, GITIGNORE);
+  const files = indexFiles(root);
+
+  const result = eject(root, ...args);
+
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(reason);
+  expect(read(root, CONFIG)).toBe(config);
+  expect(read(root, GITIGNORE)).toBe(gitignore);
+  expect(indexFiles(root)).toBe(files);
+}
+
+/** Ejects `dest`, then edits it so a changed byte shows whether undo touched the file. */
+function ejectedAndEdited(dest: string): {
+  root: string;
+  configBefore: string;
+  gitignoreBefore: string;
+  edited: string;
+} {
+  const root = install();
+  const configBefore = read(root, CONFIG);
+  const gitignoreBefore = read(root, GITIGNORE);
+  expect(eject(root, dest).status).toBe(0);
+  appendFileSync(join(root, dest), '\nmy team edit\n');
+  return { root, configBefore, gitignoreBefore, edited: read(root, dest) };
+}
+
+function expectListed(stderr: string, dests: string[]): void {
+  const listed = stderr
+    .split('\n')
+    .filter((line) => line.startsWith('  .claude/'))
+    .map((line) => line.trim())
+    .sort();
+  expect(listed).toEqual(dests);
+}
+
+function ignoredUnder(root: string, dir: string): string[] {
+  return runIn(root, 'git', [
+    'ls-files',
+    '--others',
+    '--ignored',
+    '--exclude-standard',
+    '--',
+    dir,
+  ])
+    .split('\n')
+    .filter(Boolean)
+    .sort();
+}
+
+function snapshot(root: string) {
+  return {
+    config: read(root, CONFIG),
+    gitignore: read(root, GITIGNORE),
+    files: indexFiles(root),
+  };
+}
+
+function inProcess(
+  root: string,
+  paths: string[],
+  options: { shouldUndo?: boolean; yes?: boolean } = {},
+): Promise<number> {
+  return ejectCommand(
+    root,
+    paths,
+    { shouldUndo: false, yes: false, dryRun: false, ...options },
+    '0.0.0',
+  );
+}
+
+function ensureFixtureSelfLink(): void {
+  const link = join(FIXTURE_PLUGIN, 'node_modules', '@houserules', 'cli');
+  if (existsSync(link)) return;
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(KIT_ROOT, link, 'dir');
+}
+
+function untrackedFiles(root: string): string[] {
+  return runIn(root, 'git', ['status', '--porcelain', '--untracked-files=all'])
+    .split('\n')
+    .filter((line) => line.startsWith('?? '))
+    .map((line) => line.slice('?? '.length));
+}
+
+vi.mock('../../ui.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../ui.js')>();
+  return { ...actual, selectFiles: vi.fn() };
+});
 
 describe('eject of an owned file', () => {
   it.each([
@@ -177,20 +277,6 @@ describe('eject of an owned file', () => {
 });
 
 describe('eject refusals', () => {
-  function expectRefused(root: string, args: string[], reason: RegExp): void {
-    const config = read(root, CONFIG);
-    const gitignore = read(root, GITIGNORE);
-    const files = indexFiles(root);
-
-    const result = eject(root, ...args);
-
-    expect(result.status).toBe(1);
-    expect(result.stderr).toMatch(reason);
-    expect(read(root, CONFIG)).toBe(config);
-    expect(read(root, GITIGNORE)).toBe(gitignore);
-    expect(indexFiles(root)).toBe(files);
-  }
-
   it('refuses a path houserules does not own', () => {
     expectRefused(install(), ['package.json'], /does not own/);
   });
@@ -258,21 +344,6 @@ describe('eject refusals', () => {
 });
 
 describe('eject --undo', () => {
-  /** Ejects `dest`, then edits it so a changed byte shows whether undo touched the file. */
-  function ejectedAndEdited(dest: string): {
-    root: string;
-    configBefore: string;
-    gitignoreBefore: string;
-    edited: string;
-  } {
-    const root = install();
-    const configBefore = read(root, CONFIG);
-    const gitignoreBefore = read(root, GITIGNORE);
-    expect(eject(root, dest).status).toBe(0);
-    appendFileSync(join(root, dest), '\nmy team edit\n');
-    return { root, configBefore, gitignoreBefore, edited: read(root, dest) };
-  }
-
   it('returns an untracked file to the ignored set, bytes untouched', () => {
     const { root, configBefore, gitignoreBefore, edited } =
       ejectedAndEdited(SKILL);
@@ -393,48 +464,6 @@ describe('eject --undo', () => {
   });
 });
 
-vi.mock('../../ui.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../ui.js')>();
-  return { ...actual, selectFiles: vi.fn() };
-});
-
-const ORCHESTRATE_DIR = '.claude/skills/orchestrate';
-
-function ignoredUnder(root: string, dir: string): string[] {
-  return runIn(root, 'git', [
-    'ls-files',
-    '--others',
-    '--ignored',
-    '--exclude-standard',
-    '--',
-    dir,
-  ])
-    .split('\n')
-    .filter(Boolean)
-    .sort();
-}
-
-function snapshot(root: string) {
-  return {
-    config: read(root, CONFIG),
-    gitignore: read(root, GITIGNORE),
-    files: indexFiles(root),
-  };
-}
-
-function inProcess(
-  root: string,
-  paths: string[],
-  options: { shouldUndo?: boolean; yes?: boolean } = {},
-): Promise<number> {
-  return ejectCommand(
-    root,
-    paths,
-    { shouldUndo: false, yes: false, dryRun: false, ...options },
-    '0.0.0',
-  );
-}
-
 describe('eject with no manifest', () => {
   const MANIFEST = '.claude/houserules.manifest.json';
 
@@ -552,15 +581,6 @@ describe('eject picker', () => {
 });
 
 describe('eject with no terminal', () => {
-  function expectListed(stderr: string, dests: string[]): void {
-    const listed = stderr
-      .split('\n')
-      .filter((line) => line.startsWith('  .claude/'))
-      .map((line) => line.trim())
-      .sort();
-    expect(listed).toEqual(dests);
-  }
-
   it('refuses a directory and lists the dests under it', () => {
     const root = install();
     const before = snapshot(root);
@@ -648,26 +668,6 @@ describe('eject across several files', () => {
     expect(stagedChanges(root)).toBe('');
   });
 });
-
-const KIT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const FIXTURE_PLUGIN = join(KIT_ROOT, 'test/plugin-fixture');
-const FIXTURE_SKILL = '.claude/skills/fixture-skill/SKILL.md';
-const TEAM_EDIT = '\nmy team edit\n';
-const SHIPPED_BUMP = '\nhouserules shipped a newer line\n';
-
-function ensureFixtureSelfLink(): void {
-  const link = join(FIXTURE_PLUGIN, 'node_modules', '@houserules', 'cli');
-  if (existsSync(link)) return;
-  mkdirSync(dirname(link), { recursive: true });
-  symlinkSync(KIT_ROOT, link, 'dir');
-}
-
-function untrackedFiles(root: string): string[] {
-  return runIn(root, 'git', ['status', '--porcelain', '--untracked-files=all'])
-    .split('\n')
-    .filter((line) => line.startsWith('?? '))
-    .map((line) => line.slice('?? '.length));
-}
 
 describe('eject, edit, sync and undo on one git repo', () => {
   let pluginCopy: string;

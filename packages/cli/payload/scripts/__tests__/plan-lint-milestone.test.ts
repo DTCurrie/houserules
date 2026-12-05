@@ -94,6 +94,146 @@ Items are written when this step is next.
 - 2026-11-19: started
 `;
 
+const FILE = '.claude/plans/demo/MILESTONE.md';
+
+const MEMBERS_TABLE = `# MILESTONE: demo
+
+**Status:** IN PROGRESS · **Started:** 2026-11-01
+
+## Members
+
+| Member | Owns | Verify |
+| --- | --- | --- |
+| \`backend\` | the API | \`pnpm --filter api check\` |
+|\`web\`|the web app|\`pnpm --filter web check\`|
+`;
+
+const SHARED_SLUG_PLANS: MemberPlans = {
+  backend: [
+    phase(1, 'scaffold', { status: 'DONE (2026-11-10)', domain: ['api'] }),
+    phase(2, 'signup', { domain: ['api/signup'] }),
+  ],
+  web: [
+    phase(1, 'scaffold', { status: 'DONE', domain: ['web'] }),
+    phase(2, 'signup', { domain: ['web/signup'] }),
+  ],
+};
+
+type MilestoneCheck = (
+  file: string,
+  milestone: Milestone,
+  members: MemberPlans,
+) => ReturnType<typeof checkMilestoneUnknownItems>;
+
+function milestoneOf(sections: string): Milestone {
+  return parseMilestone(`${MEMBERS_TABLE}\n${sections}`);
+}
+
+function phase(
+  number: number,
+  slug: string,
+  overrides: Partial<Omit<MemberPhase, 'number' | 'slug'>>,
+): MemberPhase {
+  return {
+    number,
+    slug,
+    status: 'TODO',
+    domain: [`packages/${slug}`],
+    signals: [],
+    stepFiles: [],
+    ...overrides,
+  };
+}
+
+function rulesOf(
+  check: MilestoneCheck,
+  milestone: Milestone,
+  members: MemberPlans,
+): Array<[string, string]> {
+  return check(FILE, milestone, members).findings.map((finding) => [
+    finding.rule,
+    finding.level,
+  ]);
+}
+
+function horizonSlugs(steps: string): string[] {
+  return checkMilestoneHorizonWritten(
+    FILE,
+    milestoneOf(`## Steps\n\n${steps}`),
+    {},
+  ).findings.map((finding) => finding.msg.split('`')[1] ?? '');
+}
+
+function withGate(stepStatus: string, gateState: string): Milestone {
+  return milestoneOf(`## Gates
+
+- G1 · ${gateState} · decision · auth approach · blocks \`sign-up\`
+
+## Steps
+
+### Step: sign-up · Status: ${stepStatus}
+`);
+}
+
+function plansWithDomains(
+  backendDomain: string[] | null,
+  webDomain: string[] | null,
+): MemberPlans {
+  return {
+    backend: [phase(1, 'signup', { domain: backendDomain })],
+    web: [phase(1, 'signup', { domain: webDomain })],
+  };
+}
+
+function plansWithOverrides(
+  backend: Partial<MemberPhase>,
+  web: Partial<MemberPhase>,
+): MemberPlans {
+  return {
+    backend: [phase(1, 'signup', { domain: ['packages/api'], ...backend })],
+    web: [phase(1, 'signup', { domain: ['packages/api/routes'], ...web })],
+  };
+}
+
+function heldPaths(paths: string): Milestone {
+  return milestoneOf(`## Held paths
+
+${paths}
+`);
+}
+
+function withUses(uses: string): Milestone {
+  return milestoneOf(`## Resources
+
+- \`bench-rig\`: the one provisioned device
+- \`sim\`: a simulator
+
+## Steps
+
+### Step: one · Status: TODO
+
+- Items: \`backend/signup\`, \`web/signup\`
+- Uses: ${uses}
+`);
+}
+
+function stepWithNeeds(slug: string, needs: string) {
+  return `### Step: ${slug} · Status: TODO
+
+Increment.
+
+- Items: \`backend/${slug}\`
+- Close: \`pnpm check\`
+- Needs: ${needs}
+`;
+}
+
+function withLog(log: string, status = 'IN PROGRESS'): Milestone {
+  return parseMilestone(
+    `${MEMBERS_TABLE.replace('IN PROGRESS', status)}\n${log}`,
+  );
+}
+
 describe('parseMilestone', () => {
   const milestone = parseMilestone(FULL);
 
@@ -226,68 +366,6 @@ describe('parseMilestone', () => {
     ]);
   });
 });
-
-const FILE = '.claude/plans/demo/MILESTONE.md';
-
-const MEMBERS_TABLE = `# MILESTONE: demo
-
-**Status:** IN PROGRESS · **Started:** 2026-11-01
-
-## Members
-
-| Member | Owns | Verify |
-| --- | --- | --- |
-| \`backend\` | the API | \`pnpm --filter api check\` |
-|\`web\`|the web app|\`pnpm --filter web check\`|
-`;
-
-function milestoneOf(sections: string): Milestone {
-  return parseMilestone(`${MEMBERS_TABLE}\n${sections}`);
-}
-
-function phase(
-  number: number,
-  slug: string,
-  overrides: Partial<Omit<MemberPhase, 'number' | 'slug'>>,
-): MemberPhase {
-  return {
-    number,
-    slug,
-    status: 'TODO',
-    domain: [`packages/${slug}`],
-    signals: [],
-    stepFiles: [],
-    ...overrides,
-  };
-}
-
-type MilestoneCheck = (
-  file: string,
-  milestone: Milestone,
-  members: MemberPlans,
-) => ReturnType<typeof checkMilestoneUnknownItems>;
-
-function rulesOf(
-  check: MilestoneCheck,
-  milestone: Milestone,
-  members: MemberPlans,
-): Array<[string, string]> {
-  return check(FILE, milestone, members).findings.map((finding) => [
-    finding.rule,
-    finding.level,
-  ]);
-}
-
-const SHARED_SLUG_PLANS: MemberPlans = {
-  backend: [
-    phase(1, 'scaffold', { status: 'DONE (2026-11-10)', domain: ['api'] }),
-    phase(2, 'signup', { domain: ['api/signup'] }),
-  ],
-  web: [
-    phase(1, 'scaffold', { status: 'DONE', domain: ['web'] }),
-    phase(2, 'signup', { domain: ['web/signup'] }),
-  ],
-};
 
 describe('checkMilestoneUnknownItems', () => {
   it.each([
@@ -474,14 +552,6 @@ describe('checkMilestoneStepTodoLate', () => {
 });
 
 describe('checkMilestoneHorizonWritten', () => {
-  function horizonSlugs(steps: string): string[] {
-    return checkMilestoneHorizonWritten(
-      FILE,
-      milestoneOf(`## Steps\n\n${steps}`),
-      {},
-    ).findings.map((finding) => finding.msg.split('`')[1] ?? '');
-  }
-
   it('errors on each of the first two steps not DONE that has no Items line', () => {
     const slugs = horizonSlugs(`### Step: one · Status: DONE (2026-11-18)
 
@@ -576,17 +646,6 @@ describe('checkMilestoneOneOpenStep', () => {
 });
 
 describe('checkMilestoneOpenGates', () => {
-  function withGate(stepStatus: string, gateState: string): Milestone {
-    return milestoneOf(`## Gates
-
-- G1 · ${gateState} · decision · auth approach · blocks \`sign-up\`
-
-## Steps
-
-### Step: sign-up · Status: ${stepStatus}
-`);
-  }
-
   it.each(['IN PROGRESS', 'DONE (2026-11-19)'])(
     'errors on a %s step an OPEN gate blocks',
     (stepStatus) => {
@@ -623,16 +682,6 @@ describe('checkMilestoneItemDomains', () => {
 
 - Items: \`backend/signup\`, \`web/signup\`
 `);
-
-  function plansWithDomains(
-    backendDomain: string[] | null,
-    webDomain: string[] | null,
-  ): MemberPlans {
-    return {
-      backend: [phase(1, 'signup', { domain: backendDomain })],
-      web: [phase(1, 'signup', { domain: webDomain })],
-    };
-  }
 
   it('errors on two items whose roots are parent and child', () => {
     expect(
@@ -700,22 +749,15 @@ describe('checkMilestoneItemDomains with the worktree signal', () => {
 - Items: \`backend/signup\`, \`web/signup\`
 `);
 
-  function plans(
-    backend: Partial<MemberPhase>,
-    web: Partial<MemberPhase>,
-  ): MemberPlans {
-    return {
-      backend: [phase(1, 'signup', { domain: ['packages/api'], ...backend })],
-      web: [phase(1, 'signup', { domain: ['packages/api/routes'], ...web })],
-    };
-  }
-
   it('passes overlapping roots when both items carry worktree', () => {
     expect(
       rulesOf(
         checkMilestoneItemDomains,
         pairStep,
-        plans({ signals: ['worktree'] }, { signals: ['worktree'] }),
+        plansWithOverrides(
+          { signals: ['worktree'] },
+          { signals: ['worktree'] },
+        ),
       ),
     ).toEqual([]);
   });
@@ -725,7 +767,7 @@ describe('checkMilestoneItemDomains with the worktree signal', () => {
       rulesOf(
         checkMilestoneItemDomains,
         pairStep,
-        plans({ signals: ['worktree'] }, {}),
+        plansWithOverrides({ signals: ['worktree'] }, {}),
       ),
     ).toEqual([['milestone/item-domain-overlap', 'error']]);
   });
@@ -734,7 +776,7 @@ describe('checkMilestoneItemDomains with the worktree signal', () => {
     const report = checkMilestoneItemDomains(
       FILE,
       pairStep,
-      plans({ signals: ['worktree'] }, {}),
+      plansWithOverrides({ signals: ['worktree'] }, {}),
     );
 
     expect(report.findings.map((finding) => finding.msg)).toEqual([
@@ -747,7 +789,7 @@ describe('checkMilestoneItemDomains with the worktree signal', () => {
       rulesOf(
         checkMilestoneItemDomains,
         pairStep,
-        plans(
+        plansWithOverrides(
           { signals: ['worktree'] },
           { signals: ['worktree'], domain: null },
         ),
@@ -759,7 +801,7 @@ describe('checkMilestoneItemDomains with the worktree signal', () => {
     const report = checkMilestoneItemDomains(
       FILE,
       pairStep,
-      plans(
+      plansWithOverrides(
         { signals: ['worktree'], stepFiles: ['a.ts', 'pnpm-lock.yaml'] },
         { signals: ['worktree'], stepFiles: ['pnpm-lock.yaml', 'b.ts'] },
       ),
@@ -785,7 +827,7 @@ describe('checkMilestoneItemDomains with the worktree signal', () => {
       rulesOf(
         checkMilestoneItemDomains,
         pairStep,
-        plans(
+        plansWithOverrides(
           { signals: ['worktree'], stepFiles: ['a.ts'] },
           { signals: ['worktree'], stepFiles: ['b.ts'] },
         ),
@@ -795,13 +837,6 @@ describe('checkMilestoneItemDomains with the worktree signal', () => {
 });
 
 describe('checkMilestoneHeldPathOverlap', () => {
-  function heldPaths(paths: string): Milestone {
-    return milestoneOf(`## Held paths
-
-${paths}
-`);
-  }
-
   it.each([
     ['a parent of', '- `packages/`'],
     ['a child of', '-   `packages/api/generated`'],
@@ -935,21 +970,6 @@ describe('checkMilestoneLiveItems', () => {
 });
 
 describe('checkMilestoneResources', () => {
-  function withUses(uses: string): Milestone {
-    return milestoneOf(`## Resources
-
-- \`bench-rig\`: the one provisioned device
-- \`sim\`: a simulator
-
-## Steps
-
-### Step: one · Status: TODO
-
-- Items: \`backend/signup\`, \`web/signup\`
-- Uses: ${uses}
-`);
-  }
-
   it('errors on two items holding one resource', () => {
     expect(
       rulesOf(
@@ -1098,16 +1118,6 @@ Items are written when this step is next.
 });
 
 describe('checkMilestoneNeedsMatchBlocks', () => {
-  function step(slug: string, needs: string) {
-    return `### Step: ${slug} · Status: TODO
-
-Increment.
-
-- Items: \`backend/${slug}\`
-- Close: \`pnpm check\`
-- Needs: ${needs}
-`;
-  }
   const gates = `## Gates
 
 - G1 · OPEN · decision · auth approach · blocks \`sign-up\`
@@ -1118,14 +1128,14 @@ Increment.
 
   it('passes a step whose Needs ids are exactly its blocking gates', () => {
     const milestone = milestoneOf(
-      `${gates}## Steps\n\n${step('sign-up', 'G1, G2')}\n${step('provision', 'G3')}\n${step('skeleton', 'none')}`,
+      `${gates}## Steps\n\n${stepWithNeeds('sign-up', 'G1, G2')}\n${stepWithNeeds('provision', 'G3')}\n${stepWithNeeds('skeleton', 'none')}`,
     );
     expect(rulesOf(checkMilestoneNeedsMatchBlocks, milestone, {})).toEqual([]);
   });
 
   it('errors on a Needs id whose gate blocks another step', () => {
     const milestone = milestoneOf(
-      `${gates}## Steps\n\n${step('sign-up', 'G1,G2,G3')}\n${step('provision', 'G3')}`,
+      `${gates}## Steps\n\n${stepWithNeeds('sign-up', 'G1,G2,G3')}\n${stepWithNeeds('provision', 'G3')}`,
     );
     const { findings } = checkMilestoneNeedsMatchBlocks(FILE, milestone, {});
     expect(findings.map((finding) => finding.rule)).toEqual([
@@ -1136,7 +1146,7 @@ Increment.
 
   it('errors once on a Needs id that no gate defines', () => {
     const milestone = milestoneOf(
-      `${gates}## Steps\n\n${step('sign-up', 'G1, G2, G9')}\n${step('provision', 'G3')}`,
+      `${gates}## Steps\n\n${stepWithNeeds('sign-up', 'G1, G2, G9')}\n${stepWithNeeds('provision', 'G3')}`,
     );
     const plans: MemberPlans = {
       backend: [phase(1, 'sign-up', {}), phase(2, 'provision', {})],
@@ -1152,7 +1162,7 @@ Increment.
 
   it('errors on a blocking gate the Needs line omits', () => {
     const milestone = milestoneOf(
-      `${gates}## Steps\n\n${step('sign-up', 'G1')}\n${step('provision', 'none')}`,
+      `${gates}## Steps\n\n${stepWithNeeds('sign-up', 'G1')}\n${stepWithNeeds('provision', 'none')}`,
     );
     const { findings } = checkMilestoneNeedsMatchBlocks(FILE, milestone, {});
     expect(findings.map((finding) => finding.msg)).toEqual([
@@ -1170,12 +1180,6 @@ Increment.
 });
 
 describe('checkMilestoneBarRecorded', () => {
-  function withLog(log: string, status = 'IN PROGRESS'): Milestone {
-    return parseMilestone(
-      `${MEMBERS_TABLE.replace('IN PROGRESS', status)}\n${log}`,
-    );
-  }
-
   it.each([
     ['no Log section', ''],
     ['an empty Log section', '## Log\n\n'],
@@ -1213,7 +1217,7 @@ describe('checkMilestoneBarRecorded', () => {
 });
 
 describe('the milestone checks over a milestone with nothing runnable', () => {
-  const ALL_CHECKS: MilestoneCheck[] = [
+  const allChecks: MilestoneCheck[] = [
     checkMilestoneUnknownItems,
     checkMilestoneDuplicatePhaseSlugs,
     checkMilestonePhaseInTwoSteps,
@@ -1255,7 +1259,7 @@ A user signs up.
         `${steps}\n## Log\n\n- 2026-11-19: scaffolded. Bar: two members share a contract.\n`,
       );
 
-      const findings = ALL_CHECKS.flatMap(
+      const findings = allChecks.flatMap(
         (check) => check(FILE, milestone, SHARED_SLUG_PLANS).findings,
       );
 

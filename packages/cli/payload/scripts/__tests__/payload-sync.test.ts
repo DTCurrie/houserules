@@ -53,6 +53,17 @@ const SETTLE_MS = 1000;
 const POLL_LIMIT_MS = 10_000;
 const UNREACHABLE_REGISTRY = 'http://127.0.0.1:1';
 
+const registry: Registry = { url: '', latest: {}, requests: [] };
+let server: Server;
+
+const QUIET = { NO_UPDATE_NOTIFIER: '1' };
+
+interface Registry {
+  url: string;
+  latest: Record<string, string>;
+  requests: { name: string; headers: Record<string, unknown> }[];
+}
+
 function tmp(): string {
   const dir = mkdtempSync(join(tmpdir(), 'kit-sync-'));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
@@ -103,42 +114,6 @@ function nodeDir(): string {
   symlinkSync(process.execPath, join(dir, 'node'));
   return dir;
 }
-
-interface Registry {
-  url: string;
-  latest: Record<string, string>;
-  requests: { name: string; headers: Record<string, unknown> }[];
-}
-
-const registry: Registry = { url: '', latest: {}, requests: [] };
-let server: Server;
-
-beforeAll(async () => {
-  server = createServer((request, response) => {
-    const match = /^\/-\/package\/(.+)\/dist-tags$/.exec(request.url ?? '');
-    const name = match ? decodeURIComponent(match[1]!) : '';
-    registry.requests.push({ name, headers: { ...request.headers } });
-    const latest = registry.latest[name];
-    if (!latest) {
-      response.writeHead(404).end();
-      return;
-    }
-    response
-      .writeHead(200, { 'content-type': 'application/json' })
-      .end(JSON.stringify({ latest }));
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  registry.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-});
-
-afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
-
-beforeEach(() => {
-  registry.latest = {};
-  registry.requests = [];
-});
-
-const QUIET = { NO_UPDATE_NOTIFIER: '1' };
 
 function run(
   root: string,
@@ -210,6 +185,57 @@ function hoursAgo(hours: number): string {
   return new Date(Date.now() - hours * HOUR_MS).toISOString();
 }
 
+function current(extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    kitVersion: '2.0.0',
+    files: { '.claude/scripts/a.mjs': 'h' },
+    ...extra,
+  };
+}
+
+function synced(r: { stdout: string }, kit?: string) {
+  return expect(r.stdout.split('\n')).toEqual([
+    '[houserules] synced 3 files',
+    expect.stringContaining('Restart the session'),
+    ...(kit ? [`[houserules] kit ${kit}`] : []),
+  ]);
+}
+
+function cacheAnnouncedAt(version: string, at: number) {
+  return {
+    checkedAt: new Date(NOW).toISOString(),
+    latest: { '@houserules/cli': '2.1.0' },
+    announced: {
+      '@houserules/cli': { version, at: new Date(at).toISOString() },
+    },
+  };
+}
+
+beforeAll(async () => {
+  server = createServer((request, response) => {
+    const match = /^\/-\/package\/(.+)\/dist-tags$/.exec(request.url ?? '');
+    const name = match ? decodeURIComponent(match[1]!) : '';
+    registry.requests.push({ name, headers: { ...request.headers } });
+    const latest = registry.latest[name];
+    if (!latest) {
+      response.writeHead(404).end();
+      return;
+    }
+    response
+      .writeHead(200, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ latest }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  registry.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+beforeEach(() => {
+  registry.latest = {};
+  registry.requests = [];
+});
+
 describe('payload-sync.mjs', () => {
   let root: string;
   let argvFile: string;
@@ -226,30 +252,12 @@ describe('payload-sync.mjs', () => {
     put(root, '.claude/scripts/a.mjs', 'x');
   });
 
-  function current(
-    extra: Record<string, unknown> = {},
-  ): Record<string, unknown> {
-    return {
-      kitVersion: '2.0.0',
-      files: { '.claude/scripts/a.mjs': 'h' },
-      ...extra,
-    };
-  }
-
   function installPlugin(name: string, version: string): void {
     put(
       root,
       `node_modules/${name}/package.json`,
       JSON.stringify({ name, version }),
     );
-  }
-
-  function synced(r: { stdout: string }, kit?: string) {
-    return expect(r.stdout.split('\n')).toEqual([
-      '[houserules] synced 3 files',
-      expect.stringContaining('Restart the session'),
-      ...(kit ? [`[houserules] kit ${kit}`] : []),
-    ]);
   }
 
   it('spawns no sync and prints only the kit line on a current install', () => {
@@ -814,16 +822,6 @@ describe('versionNotices', () => {
   } as const;
   const line =
     '[houserules] 2.1.0 available (installed 2.0.0). Upgrade: npm install -D @houserules/cli@latest';
-
-  function cacheAnnouncedAt(version: string, at: number) {
-    return {
-      checkedAt: new Date(NOW).toISOString(),
-      latest: { '@houserules/cli': '2.1.0' },
-      announced: {
-        '@houserules/cli': { version, at: new Date(at).toISOString() },
-      },
-    };
-  }
 
   it('announces and records the version and time', () => {
     const result = versionNotices(

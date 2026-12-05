@@ -20,23 +20,11 @@ import { pathToFileURL } from 'node:url';
 
 import { git, repoRoot } from '@houserules/payload/proc';
 
-function fail(message: string): never {
-  process.stderr.write(`review-package: ${message}\n`);
-  process.exit(1);
-}
-
-/** A fence longer than any backtick run already inside `text`, so it can never collide. */
-function fenceFor(text: string): string {
-  let longest = 0;
-  for (const m of text.matchAll(/`+/g))
-    longest = Math.max(longest, m[0].length);
-  return '`'.repeat(Math.max(longest + 1, 3));
-}
-
-function fenced(text: string): string {
-  const fence = fenceFor(text);
-  return [fence, text, fence].join('\n');
-}
+/** The outcome of pulling a `## Slices` table out of a phase file's lines. */
+export type SliceTableResult =
+  | { kind: 'no-section' }
+  | { kind: 'no-table' }
+  | { kind: 'ok'; header: string; divider: string; rows: string[] };
 
 /** Splits `<base>..<head>` into its two refs, or `null` when either side is empty. */
 export function parseRange(
@@ -98,12 +86,6 @@ export function buildReviewContent(input: {
   ].join('\n')}\n`;
 }
 
-/** The outcome of pulling a `## Slices` table out of a phase file's lines. */
-export type SliceTableResult =
-  | { kind: 'no-section' }
-  | { kind: 'no-table' }
-  | { kind: 'ok'; header: string; divider: string; rows: string[] };
-
 /**
  * The `## Slices` table: everything from just after that heading to the next `## ` heading
  * or EOF, filtered to table rows. `no-section` when the heading is absent, `no-table` when
@@ -137,6 +119,24 @@ export function findSliceRow(
   sliceId: string,
 ): string | undefined {
   return rows.find((r) => r.split('|')[1]?.trim() === sliceId);
+}
+
+function fail(message: string): never {
+  process.stderr.write(`review-package: ${message}\n`);
+  process.exit(1);
+}
+
+/** A fence longer than any backtick run already inside `text`, so it can never collide. */
+function fenceFor(text: string): string {
+  let longest = 0;
+  for (const m of text.matchAll(/`+/g))
+    longest = Math.max(longest, m[0].length);
+  return '`'.repeat(Math.max(longest + 1, 3));
+}
+
+function fenced(text: string): string {
+  const fence = fenceFor(text);
+  return [fence, text, fence].join('\n');
 }
 
 function resolveSha(root: string, ref: string): string {

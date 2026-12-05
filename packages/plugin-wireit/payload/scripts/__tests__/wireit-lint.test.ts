@@ -21,10 +21,6 @@ function tempDir(): string {
   return dir;
 }
 
-afterAll(() => {
-  for (const dir of made) rmSync(dir, { recursive: true, force: true });
-});
-
 function writePkg(dir: string, pkg: unknown): string {
   mkdirSync(dir, { recursive: true });
   const path = join(dir, 'package.json');
@@ -40,6 +36,17 @@ function lint(dir: string, pkg: unknown) {
 function rules(findings: { rule: string }[]): string[] {
   return findings.map((f) => f.rule);
 }
+
+function pkg(files: string[]) {
+  return {
+    scripts: { x: 'wireit' },
+    wireit: { x: { command: 'c', files, output: [] } },
+  };
+}
+
+afterAll(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
 
 describe('wireit/missing-block', () => {
   it('fires when a wireit script has no block', () => {
@@ -69,13 +76,6 @@ describe('wireit/orphan-block', () => {
 });
 
 describe('wireit/node-modules-glob', () => {
-  function pkg(files: string[]) {
-    return {
-      scripts: { x: 'wireit' },
-      wireit: { x: { command: 'c', files, output: [] } },
-    };
-  }
-
   it.each([
     ['**/*.md'],
     ['../**/x'],

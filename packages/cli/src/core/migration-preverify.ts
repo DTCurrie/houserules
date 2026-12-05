@@ -8,22 +8,17 @@ import { trackedAmong } from '../detect.js';
 import type { Ctx } from '../detect.js';
 import type { MigrationClassification } from './migration-classify.js';
 
-type MigrationFindingKind =
-  'mass-misread' | 'manifest-disagrees' | 'staged-or-unmerged';
+const STOP_LABEL =
+  'Stop. Changes nothing, so you can run `npx houserules doctor` and read the diffs.';
+
+// Strictly more than this share of the classified set reading as edited raises mass misread.
+const MASS_MISREAD_SHARE = 0.5;
 
 /**
  * How the user answers a finding. `force` is today's `--force`, `eject-all` keeps every
  * edited file as the team's own, and `stop` changes nothing and exits 1.
  */
 export type MigrationChoice = 'force' | 'eject-all' | 'stop';
-
-interface MigrationOption {
-  choice: MigrationChoice;
-  /** One line saying what the choice does to which files. */
-  label: string;
-  /** The flag that picks this option with no terminal, or null for `stop`. */
-  flag: '--force' | '--eject-all' | null;
-}
 
 /** One reason the migration will not proceed on its own. */
 export interface MigrationFinding {
@@ -39,8 +34,54 @@ export interface MigrationFinding {
   options: MigrationOption[];
 }
 
-const STOP_LABEL =
-  'Stop. Changes nothing, so you can run `npx houserules doctor` and read the diffs.';
+type MigrationFindingKind =
+  'mass-misread' | 'manifest-disagrees' | 'staged-or-unmerged';
+
+interface MigrationOption {
+  choice: MigrationChoice;
+  /** One line saying what the choice does to which files. */
+  label: string;
+  /** The flag that picks this option with no terminal, or null for `stop`. */
+  flag: '--force' | '--eject-all' | null;
+}
+
+/**
+ * The pre-verify pass: each finding is its own function of the repo state returning one
+ * finding or null, and this keeps the non-null results in a fixed order (mass misread,
+ * manifest disagrees, staged or unmerged). Reads everything and writes nothing, neither the
+ * config nor the index.
+ */
+export function preverifyMigration(
+  root: string,
+  ctx: Ctx,
+  classification: MigrationClassification,
+): MigrationFinding[] {
+  return [
+    massMisread(classification),
+    manifestDisagrees(root, ctx, classification),
+    stagedOrUnmerged(root, classification),
+  ].filter((finding): finding is MigrationFinding => finding !== null);
+}
+
+/**
+ * The lines `update` prints when a finding stops a run with no terminal: the finding, then
+ * each option with the flag that picks it.
+ */
+export function noTerminalReport(
+  findings: readonly MigrationFinding[],
+): string {
+  const lines: string[] = [];
+  for (const finding of findings) {
+    lines.push(finding.message);
+    for (const option of finding.options) {
+      lines.push(
+        `  ${option.flag ?? 'no flag (the default)'}: ${option.label}`,
+      );
+    }
+  }
+  lines.push('No terminal to ask on, so nothing was written.');
+  return lines.join('\n');
+}
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
@@ -101,9 +142,6 @@ function ignoredAmong(root: string, paths: readonly string[]): Set<string> {
   }
   return new Set(out.split('\n').filter(Boolean));
 }
-
-// Strictly more than this share of the classified set reading as edited raises mass misread.
-const MASS_MISREAD_SHARE = 0.5;
 
 function massMisread(
   classification: MigrationClassification,
@@ -180,42 +218,4 @@ function stagedOrUnmerged(
     paths,
     options: [stopOption()],
   };
-}
-
-/**
- * The pre-verify pass: each finding is its own function of the repo state returning one
- * finding or null, and this keeps the non-null results in a fixed order (mass misread,
- * manifest disagrees, staged or unmerged). Reads everything and writes nothing, neither the
- * config nor the index.
- */
-export function preverifyMigration(
-  root: string,
-  ctx: Ctx,
-  classification: MigrationClassification,
-): MigrationFinding[] {
-  return [
-    massMisread(classification),
-    manifestDisagrees(root, ctx, classification),
-    stagedOrUnmerged(root, classification),
-  ].filter((finding): finding is MigrationFinding => finding !== null);
-}
-
-/**
- * The lines `update` prints when a finding stops a run with no terminal: the finding, then
- * each option with the flag that picks it.
- */
-export function noTerminalReport(
-  findings: readonly MigrationFinding[],
-): string {
-  const lines: string[] = [];
-  for (const finding of findings) {
-    lines.push(finding.message);
-    for (const option of finding.options) {
-      lines.push(
-        `  ${option.flag ?? 'no flag (the default)'}: ${option.label}`,
-      );
-    }
-  }
-  lines.push('No terminal to ask on, so nothing was written.');
-  return lines.join('\n');
 }

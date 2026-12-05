@@ -22,15 +22,6 @@ export function parseSemver(version: string): Semver | null {
   };
 }
 
-/** Semver precedence of two prerelease identifiers: numeric ones compare as numbers and sort first. */
-function compareIdentifiers(left: string, right: string): number {
-  const leftNumeric = /^\d+$/.test(left);
-  const rightNumeric = /^\d+$/.test(right);
-  if (leftNumeric && rightNumeric) return Number(left) - Number(right);
-  if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
 /**
  * Semver precedence: numeric release parts first, then a prerelease sorts below its release.
  *
@@ -52,4 +43,14 @@ export function compareSemver(left: Semver, right: Semver): number {
     if (difference !== 0) return difference;
   }
   return left.prerelease.length - right.prerelease.length;
+}
+
+/** Semver precedence of two prerelease identifiers: numeric ones compare as numbers and sort first. */
+function compareIdentifiers(left: string, right: string): number {
+  const leftNumeric = /^\d+$/.test(left);
+  const rightNumeric = /^\d+$/.test(right);
+  if (leftNumeric && rightNumeric) return Number(left) - Number(right);
+  if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
 }

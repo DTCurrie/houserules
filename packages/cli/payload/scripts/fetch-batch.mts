@@ -49,12 +49,12 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 const EXIT_NO_SUCCESS = 1;
 const EXIT_USAGE_ERROR = 2;
-const FETCHABLE_PROTOCOLS = new Set(['http:', 'https:']);
+const FETCHABLE_PROTOCOLS: ReadonlySet<string> = new Set(['http:', 'https:']);
 
 const USAGE =
   'usage: fetch-batch.mjs --out <dir> [--max-urls <n>] [--timeout <ms>] [--max-bytes <n>] [--raw] <url>...';
 
-const EXTENSIONS: [RegExp, string][] = [
+const extensions: [RegExp, string][] = [
   [/html/, 'html'],
   [/json/, 'json'],
   [/pdf/, 'pdf'],
@@ -63,10 +63,20 @@ const EXTENSIONS: [RegExp, string][] = [
 
 const HEADING_LINE = /^(#{1,6}) (.+)$/;
 
+const entry = process.argv[1];
+
 interface Outcome {
   index: number;
   line: string;
   isSuccess: boolean;
+}
+
+interface BatchOptions {
+  out: string;
+  urls: string[];
+  timeoutMs: number;
+  maxBytes: number;
+  isRaw: boolean;
 }
 
 function usageError(message: string): never {
@@ -83,7 +93,7 @@ function positiveInteger(name: string, value: string): number {
 
 function extensionFor(contentType: string): string {
   const type = contentType.toLowerCase();
-  return EXTENSIONS.find(([pattern]) => pattern.test(type))?.[1] ?? 'bin';
+  return extensions.find(([pattern]) => pattern.test(type))?.[1] ?? 'bin';
 }
 
 function fileStem(index: number, url: URL): string {
@@ -199,14 +209,6 @@ function describeFailure(error: unknown): string {
   return cause instanceof Error ? `${message}: ${cause.message}` : message;
 }
 
-interface BatchOptions {
-  out: string;
-  urls: string[];
-  timeoutMs: number;
-  maxBytes: number;
-  isRaw: boolean;
-}
-
 /** Parses and validates the command line, exiting with a usage error before any request. */
 function parseOptions(): BatchOptions {
   let parsed;
@@ -284,7 +286,5 @@ async function main(): Promise<void> {
     outcomes.some((outcome) => outcome.isSuccess) ? 0 : EXIT_NO_SUCCESS,
   );
 }
-
-const entry = process.argv[1];
 if (entry && import.meta.url === pathToFileURL(realpathSync(entry)).href)
   await main();

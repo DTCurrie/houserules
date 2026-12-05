@@ -1,5 +1,66 @@
 import { renderTable } from './render-table.js';
 
+const TOP_FAMILIES = 15;
+const SLOWEST_CALLS = 10;
+const SLOW_COMMAND_MAX_CHARS = 120;
+
+const LEADING_KEYWORDS: ReadonlySet<string> = new Set([
+  'do',
+  'then',
+  'else',
+  'elif',
+  'if',
+  'while',
+  'until',
+  '!',
+  '{',
+  '(',
+]);
+const SKIPPED_HEADS: ReadonlySet<string> = new Set([
+  'for',
+  'case',
+  'done',
+  'fi',
+  'esac',
+  'cd',
+]);
+const KNOWN_FAMILY_HEADS: ReadonlySet<string> = new Set([
+  'pnpm',
+  'npm',
+  'yarn',
+  'bun',
+  'npx',
+  'node',
+  'git',
+  'gh',
+]);
+
+/** Marks the `||` between two commands, so the fallback after it can be dropped. */
+const FALLBACK_MARKER = '||';
+
+const PACKAGE_RUNNERS: ReadonlySet<string> = new Set([
+  'pnpm',
+  'npm',
+  'yarn',
+  'bun',
+  'npx',
+]);
+const RUNNER_VALUE_FLAGS = ['--filter', '-F', '--dir', '-C'];
+const FILE_EXTENSION = /\.[A-Za-z0-9]+$/;
+const GIT_VALUE_FLAGS = ['-C', '-c', '--git-dir', '--work-tree'];
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const REDIRECTION = /^\d*[<>]/;
+const GROUP_OPENERS = /^[({]+/;
+
+const MILLISECONDS_PER_SECOND = 1000;
+/** Seconds keep 3 decimals, a millisecond, the resolution of a transcript timestamp. */
+const SECONDS_ROUNDING_FACTOR = 1000;
+const P90_QUANTILE = 0.9;
+const SESSION_ID_DISPLAY_CHARS = 8;
+
+const UNSCOPED_FOOTNOTE =
+  '  unscoped calls: package-runner calls with no --filter, -F, --dir, or -C and no path argument, where a lone . is the whole tree.';
+
 /** One Bash `tool_use` and, when one arrived, its `tool_result`. */
 export interface BashCall {
   /** The `tool_use` block's id. */
@@ -36,6 +97,30 @@ export interface BashCallOptions {
   isSubagent: boolean;
 }
 
+export interface BashWallReport {
+  /** Every Bash call seen. */
+  calls: number;
+  /** Calls with non-null `seconds`. */
+  timed: number;
+  /** Calls kept out of the seconds because they ran in the background. */
+  background: number;
+  /** Calls kept out because no result arrived or a timestamp was missing. */
+  unanswered: number;
+  /** Whether any input call came from a subagent transcript. */
+  includesSubagents: boolean;
+  /** The families with the most total seconds, most first, ties by family name, at most `families`. */
+  families: FamilyWall[];
+  /** The slowest single timed calls, slowest first, ties by `startedAt`, at most `slowest`. */
+  slowest: SlowCall[];
+}
+
+export interface SummarizeOptions {
+  /** Defaults to {@link TOP_FAMILIES}. */
+  families?: number;
+  /** Defaults to {@link SLOWEST_CALLS}. */
+  slowest?: number;
+}
+
 /** One family's timed calls. Background, unanswered, and unstamped calls are not in it. */
 interface FamilyWall {
   family: string;
@@ -64,34 +149,6 @@ interface SlowCall {
   isSubagent: boolean;
 }
 
-export interface BashWallReport {
-  /** Every Bash call seen. */
-  calls: number;
-  /** Calls with non-null `seconds`. */
-  timed: number;
-  /** Calls kept out of the seconds because they ran in the background. */
-  background: number;
-  /** Calls kept out because no result arrived or a timestamp was missing. */
-  unanswered: number;
-  /** Whether any input call came from a subagent transcript. */
-  includesSubagents: boolean;
-  /** The families with the most total seconds, most first, ties by family name, at most `families`. */
-  families: FamilyWall[];
-  /** The slowest single timed calls, slowest first, ties by `startedAt`, at most `slowest`. */
-  slowest: SlowCall[];
-}
-
-export interface SummarizeOptions {
-  /** Defaults to {@link TOP_FAMILIES}. */
-  families?: number;
-  /** Defaults to {@link SLOWEST_CALLS}. */
-  slowest?: number;
-}
-
-const TOP_FAMILIES = 15;
-const SLOWEST_CALLS = 10;
-const SLOW_COMMAND_MAX_CHARS = 120;
-
 /**
  * The family a command's wall time counts under. Drop leading env assignments and any
  * `cd <dir> &&`, take the first command of a pipeline or `&&`, `||`, `;` chain, then:
@@ -113,32 +170,193 @@ export function bashFamily(command: string): string {
   return first;
 }
 
-const LEADING_KEYWORDS = new Set([
-  'do',
-  'then',
-  'else',
-  'elif',
-  'if',
-  'while',
-  'until',
-  '!',
-  '{',
-  '(',
-]);
-const SKIPPED_HEADS = new Set(['for', 'case', 'done', 'fi', 'esac', 'cd']);
-const KNOWN_FAMILY_HEADS = new Set([
-  'pnpm',
-  'npm',
-  'yarn',
-  'bun',
-  'npx',
-  'node',
-  'git',
-  'gh',
-]);
+/**
+ * Whether the command {@link bashFamily} names is a package runner with no scope flag
+ * (`--filter`, `-F`, `--dir`, or `-C`, spaced or `=`-joined) and no path argument after its
+ * script word, where a path contains `/` or ends in a file extension and a lone `.` is the
+ * whole tree. A `cd` is not a scope. Any other command is not unscoped.
+ */
+export function isUnscopedRunnerCall(command: string): boolean {
+  const [first, ...args] = namedCommandWords(command);
+  if (first === undefined || !PACKAGE_RUNNERS.has(first)) return false;
+  const hasScopeFlag = args.some(isRunnerScopeFlag);
+  return !hasScopeFlag && !scriptArguments(args).some(isPathArgument);
+}
 
-/** Marks the `||` between two commands, so the fallback after it can be dropped. */
-const FALLBACK_MARKER = '||';
+/**
+ * A collector over one transcript, the one extractor that both the `houserules report` "Bash
+ * wall time" section and `waste-audit.mjs`'s `bashWall` table read, so the two agree by
+ * construction. A call's seconds run from the timestamp of the record carrying its `tool_use`
+ * block to that of the record carrying the matching `tool_result`, paired by `tool_use_id`. A
+ * `run_in_background` call returns at once, so it is flagged and kept out of the seconds. A call
+ * with no result, or no parseable timestamp on either record, is counted and kept out. Records
+ * that are not objects are ignored. `waste-audit.mjs` imports this module from
+ * `packages/cli/dist/`, so it stays free of imports.
+ */
+export function createBashCallCollector(
+  options: BashCallOptions,
+): BashCallCollector {
+  const calls: BashCall[] = [];
+  const byId = new Map<string, BashCall>();
+
+  function settle(call: BashCall): void {
+    if (call.isBackground || call.startMs === null || call.endMs === null)
+      return;
+    call.seconds = roundMillis(
+      (call.endMs - call.startMs) / MILLISECONDS_PER_SECOND,
+    );
+  }
+
+  function recordToolUse(
+    block: Record<string, unknown>,
+    timestampMs: number | null,
+  ): void {
+    // A transcript can repeat a tool_use record, and the repeat must not count as a second call.
+    if (typeof block.id === 'string' && byId.has(block.id)) return;
+    const input = asRecord(block.input);
+    const command = typeof input?.command === 'string' ? input.command : '';
+    const call: BashCall = {
+      id: typeof block.id === 'string' ? block.id : '',
+      command,
+      family: bashFamily(command),
+      startMs: timestampMs,
+      endMs: null,
+      seconds: null,
+      isBackground: input?.run_in_background === true,
+      isSubagent: options.isSubagent,
+    };
+    calls.push(call);
+    if (call.id) byId.set(call.id, call);
+  }
+
+  function recordToolResult(
+    toolUseId: string,
+    timestampMs: number | null,
+  ): void {
+    const call = byId.get(toolUseId);
+    if (!call || call.endMs !== null) return;
+    call.endMs = timestampMs;
+    settle(call);
+  }
+
+  return {
+    add: (record) => {
+      const content = asRecord(asRecord(record)?.message)?.content;
+      if (!Array.isArray(content)) return;
+      const timestampMs = parseTimestamp(asRecord(record)?.timestamp);
+      for (const rawBlock of content) {
+        const block = asRecord(rawBlock);
+        if (block?.type === 'tool_use' && block.name === 'Bash')
+          recordToolUse(block, timestampMs);
+        else if (
+          block?.type === 'tool_result' &&
+          typeof block.tool_use_id === 'string'
+        )
+          recordToolResult(block.tool_use_id, timestampMs);
+      }
+    },
+    finish: () => calls,
+  };
+}
+
+/** Every Bash call in one transcript's parsed records, through {@link createBashCallCollector}. */
+export function extractBashCalls(
+  records: Iterable<unknown>,
+  options: BashCallOptions,
+): BashCall[] {
+  const collector = createBashCallCollector(options);
+  for (const record of records) collector.add(record);
+  return collector.finish();
+}
+
+/** Folds tagged calls into the per-family table and the slowest-calls list. */
+export function summarizeBashWall(
+  calls: readonly SessionBashCall[],
+  options: SummarizeOptions = {},
+): BashWallReport {
+  const timedCalls = calls.filter((call) => call.seconds !== null);
+  const byFamily = new Map<string, SessionBashCall[]>();
+  for (const call of timedCalls) {
+    const group = byFamily.get(call.family) ?? [];
+    group.push(call);
+    byFamily.set(call.family, group);
+  }
+  const families = [...byFamily].map(([family, group]) =>
+    familyWall(family, group),
+  );
+  families.sort(
+    (a, b) => b.seconds - a.seconds || compareText(a.family, b.family),
+  );
+  const slowest = timedCalls.map((call): SlowCall => ({
+    family: call.family,
+    command: call.command.slice(0, SLOW_COMMAND_MAX_CHARS),
+    seconds: call.seconds ?? 0,
+    session: call.session,
+    startedAt: new Date(call.startMs ?? 0).toISOString(),
+    isSubagent: call.isSubagent,
+  }));
+  slowest.sort(
+    (a, b) => b.seconds - a.seconds || compareText(a.startedAt, b.startedAt),
+  );
+  const background = calls.filter((call) => call.isBackground).length;
+  return {
+    calls: calls.length,
+    timed: timedCalls.length,
+    background,
+    unanswered: calls.length - timedCalls.length - background,
+    includesSubagents: calls.some((call) => call.isSubagent),
+    families: families.slice(0, options.families ?? TOP_FAMILIES),
+    slowest: slowest.slice(0, options.slowest ?? SLOWEST_CALLS),
+  };
+}
+
+/**
+ * The "Bash wall time" report section. Its first line under the heading says that parallel
+ * calls overlap, so family totals can exceed a session's wall, and whether subagent
+ * transcripts are counted. Then the per-family table, whose last column counts package-runner
+ * calls with no scope flag and no path argument, a footnote stating that rule, then the
+ * slowest calls with session and timestamp. An empty report renders no lines.
+ */
+export function renderBashWall(report: BashWallReport | undefined): string[] {
+  if (!report || report.calls === 0) return [];
+  const subagentNote = report.includesSubagents
+    ? 'subagent transcripts are counted'
+    : 'subagent transcripts are not counted';
+  const lines = [
+    '-- bash wall time --',
+    `  parallel calls overlap, so family totals can exceed a session's wall. ${subagentNote}.`,
+    `  calls ${report.calls}, timed ${report.timed}, background ${report.background}, unanswered ${report.unanswered}`,
+    '',
+    ...renderTable(
+      [
+        'family',
+        'calls',
+        'total s',
+        'median s',
+        'p90 s',
+        'subagent calls',
+        'unscoped calls',
+      ],
+      report.families.map((row) => [
+        row.family,
+        row.calls,
+        row.seconds.toFixed(2),
+        row.medianSeconds.toFixed(2),
+        row.p90Seconds.toFixed(2),
+        row.subagentCalls,
+        row.unscopedCalls,
+      ]),
+    ),
+    UNSCOPED_FOOTNOTE,
+    '',
+    '  slowest calls:',
+    ...report.slowest.map(
+      (call) =>
+        `    ${call.seconds.toFixed(2)}s  ${call.family}  ${call.session.slice(0, SESSION_ID_DISPLAY_CHARS)}  ${call.startedAt}  ${call.command}`,
+    ),
+  ];
+  return lines;
+}
 
 /**
  * The commands a chain runs, in order. Shell keywords before a command, loop and branch
@@ -180,27 +398,13 @@ function namedCommandWords(command: string): string[] {
   return known ?? commands[0] ?? [];
 }
 
-/**
- * Whether the command {@link bashFamily} names is a package runner with no scope flag
- * (`--filter`, `-F`, `--dir`, or `-C`, spaced or `=`-joined) and no path argument after its
- * script word, where a path contains `/` or ends in a file extension and a lone `.` is the
- * whole tree. A `cd` is not a scope. Any other command is not unscoped.
- */
-export function isUnscopedRunnerCall(command: string): boolean {
-  const [first, ...args] = namedCommandWords(command);
-  if (first === undefined || !PACKAGE_RUNNERS.has(first)) return false;
-  const hasScopeFlag = args.some((arg) =>
-    RUNNER_VALUE_FLAGS.some(
-      (flag) =>
-        arg === flag || (flag.startsWith('--') && arg.startsWith(`${flag}=`)),
-    ),
-  );
-  return !hasScopeFlag && !scriptArguments(args).some(isPathArgument);
+function isRunnerScopeFlag(arg: string): boolean {
+  for (const flag of RUNNER_VALUE_FLAGS) {
+    if (arg === flag || (flag.startsWith('--') && arg.startsWith(`${flag}=`)))
+      return true;
+  }
+  return false;
 }
-
-const PACKAGE_RUNNERS = new Set(['pnpm', 'npm', 'yarn', 'bun', 'npx']);
-const RUNNER_VALUE_FLAGS = ['--filter', '-F', '--dir', '-C'];
-const FILE_EXTENSION = /\.[A-Za-z0-9]+$/;
 
 function isPathArgument(arg: string): boolean {
   return arg.includes('/') || FILE_EXTENSION.test(arg);
@@ -218,10 +422,6 @@ function scriptArguments(args: string[]): string[] {
   const scriptIndex = head === 'run' || head === 'exec' ? 1 : 0;
   return positionals.slice(scriptIndex + 1);
 }
-const GIT_VALUE_FLAGS = ['-C', '-c', '--git-dir', '--work-tree'];
-const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const REDIRECTION = /^\d*[<>]/;
-const GROUP_OPENERS = /^[({]+/;
 
 /**
  * The words that name a segment's command: env assignments dropped, a subshell or group opener
@@ -356,141 +556,8 @@ function parseTimestamp(value: unknown): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
-const MILLISECONDS_PER_SECOND = 1000;
-/** Seconds keep 3 decimals, a millisecond, the resolution of a transcript timestamp. */
-const SECONDS_ROUNDING_FACTOR = 1000;
-const P90_QUANTILE = 0.9;
-const SESSION_ID_DISPLAY_CHARS = 8;
-
 function roundMillis(value: number): number {
   return Math.round(value * SECONDS_ROUNDING_FACTOR) / SECONDS_ROUNDING_FACTOR;
-}
-
-/**
- * A collector over one transcript, the one extractor that both the `houserules report` "Bash
- * wall time" section and `waste-audit.mjs`'s `bashWall` table read, so the two agree by
- * construction. A call's seconds run from the timestamp of the record carrying its `tool_use`
- * block to that of the record carrying the matching `tool_result`, paired by `tool_use_id`. A
- * `run_in_background` call returns at once, so it is flagged and kept out of the seconds. A call
- * with no result, or no parseable timestamp on either record, is counted and kept out. Records
- * that are not objects are ignored. `waste-audit.mjs` imports this module from
- * `packages/cli/dist/`, so it stays free of imports.
- */
-export function createBashCallCollector(
-  options: BashCallOptions,
-): BashCallCollector {
-  const calls: BashCall[] = [];
-  const byId = new Map<string, BashCall>();
-
-  function settle(call: BashCall): void {
-    if (call.isBackground || call.startMs === null || call.endMs === null)
-      return;
-    call.seconds = roundMillis(
-      (call.endMs - call.startMs) / MILLISECONDS_PER_SECOND,
-    );
-  }
-
-  function recordToolUse(
-    block: Record<string, unknown>,
-    timestampMs: number | null,
-  ): void {
-    // A transcript can repeat a tool_use record, and the repeat must not count as a second call.
-    if (typeof block.id === 'string' && byId.has(block.id)) return;
-    const input = asRecord(block.input);
-    const command = typeof input?.command === 'string' ? input.command : '';
-    const call: BashCall = {
-      id: typeof block.id === 'string' ? block.id : '',
-      command,
-      family: bashFamily(command),
-      startMs: timestampMs,
-      endMs: null,
-      seconds: null,
-      isBackground: input?.run_in_background === true,
-      isSubagent: options.isSubagent,
-    };
-    calls.push(call);
-    if (call.id) byId.set(call.id, call);
-  }
-
-  function recordToolResult(
-    toolUseId: string,
-    timestampMs: number | null,
-  ): void {
-    const call = byId.get(toolUseId);
-    if (!call || call.endMs !== null) return;
-    call.endMs = timestampMs;
-    settle(call);
-  }
-
-  return {
-    add(record) {
-      const content = asRecord(asRecord(record)?.message)?.content;
-      if (!Array.isArray(content)) return;
-      const timestampMs = parseTimestamp(asRecord(record)?.timestamp);
-      for (const rawBlock of content) {
-        const block = asRecord(rawBlock);
-        if (block?.type === 'tool_use' && block.name === 'Bash')
-          recordToolUse(block, timestampMs);
-        else if (
-          block?.type === 'tool_result' &&
-          typeof block.tool_use_id === 'string'
-        )
-          recordToolResult(block.tool_use_id, timestampMs);
-      }
-    },
-    finish: () => calls,
-  };
-}
-
-/** Every Bash call in one transcript's parsed records, through {@link createBashCallCollector}. */
-export function extractBashCalls(
-  records: Iterable<unknown>,
-  options: BashCallOptions,
-): BashCall[] {
-  const collector = createBashCallCollector(options);
-  for (const record of records) collector.add(record);
-  return collector.finish();
-}
-
-/** Folds tagged calls into the per-family table and the slowest-calls list. */
-export function summarizeBashWall(
-  calls: readonly SessionBashCall[],
-  options: SummarizeOptions = {},
-): BashWallReport {
-  const timedCalls = calls.filter((call) => call.seconds !== null);
-  const byFamily = new Map<string, SessionBashCall[]>();
-  for (const call of timedCalls) {
-    const group = byFamily.get(call.family) ?? [];
-    group.push(call);
-    byFamily.set(call.family, group);
-  }
-  const families = [...byFamily].map(([family, group]) =>
-    familyWall(family, group),
-  );
-  families.sort(
-    (a, b) => b.seconds - a.seconds || compareText(a.family, b.family),
-  );
-  const slowest = timedCalls.map((call): SlowCall => ({
-    family: call.family,
-    command: call.command.slice(0, SLOW_COMMAND_MAX_CHARS),
-    seconds: call.seconds ?? 0,
-    session: call.session,
-    startedAt: new Date(call.startMs ?? 0).toISOString(),
-    isSubagent: call.isSubagent,
-  }));
-  slowest.sort(
-    (a, b) => b.seconds - a.seconds || compareText(a.startedAt, b.startedAt),
-  );
-  const background = calls.filter((call) => call.isBackground).length;
-  return {
-    calls: calls.length,
-    timed: timedCalls.length,
-    background,
-    unanswered: calls.length - timedCalls.length - background,
-    includesSubagents: calls.some((call) => call.isSubagent),
-    families: families.slice(0, options.families ?? TOP_FAMILIES),
-    slowest: slowest.slice(0, options.slowest ?? SLOWEST_CALLS),
-  };
 }
 
 function compareText(a: string, b: string): number {
@@ -515,55 +582,4 @@ function familyWall(family: string, group: SessionBashCall[]): FamilyWall {
     medianSeconds: roundMillis(median),
     p90Seconds: sorted[Math.ceil(P90_QUANTILE * sorted.length) - 1] ?? 0,
   };
-}
-
-const UNSCOPED_FOOTNOTE =
-  '  unscoped calls: package-runner calls with no --filter, -F, --dir, or -C and no path argument, where a lone . is the whole tree.';
-
-/**
- * The "Bash wall time" report section. Its first line under the heading says that parallel
- * calls overlap, so family totals can exceed a session's wall, and whether subagent
- * transcripts are counted. Then the per-family table, whose last column counts package-runner
- * calls with no scope flag and no path argument, a footnote stating that rule, then the
- * slowest calls with session and timestamp. An empty report renders no lines.
- */
-export function renderBashWall(report: BashWallReport | undefined): string[] {
-  if (!report || report.calls === 0) return [];
-  const subagentNote = report.includesSubagents
-    ? 'subagent transcripts are counted'
-    : 'subagent transcripts are not counted';
-  const lines = [
-    '-- bash wall time --',
-    `  parallel calls overlap, so family totals can exceed a session's wall. ${subagentNote}.`,
-    `  calls ${report.calls}, timed ${report.timed}, background ${report.background}, unanswered ${report.unanswered}`,
-    '',
-    ...renderTable(
-      [
-        'family',
-        'calls',
-        'total s',
-        'median s',
-        'p90 s',
-        'subagent calls',
-        'unscoped calls',
-      ],
-      report.families.map((row) => [
-        row.family,
-        row.calls,
-        row.seconds.toFixed(2),
-        row.medianSeconds.toFixed(2),
-        row.p90Seconds.toFixed(2),
-        row.subagentCalls,
-        row.unscopedCalls,
-      ]),
-    ),
-    UNSCOPED_FOOTNOTE,
-    '',
-    '  slowest calls:',
-    ...report.slowest.map(
-      (call) =>
-        `    ${call.seconds.toFixed(2)}s  ${call.family}  ${call.session.slice(0, SESSION_ID_DISPLAY_CHARS)}  ${call.startedAt}  ${call.command}`,
-    ),
-  ];
-  return lines;
 }

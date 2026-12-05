@@ -57,6 +57,19 @@ function line(lines: number, files: number, limits = '600 lines, 50 files') {
   return `diff-size: ${lines} of ${lineLimit} lines, ${files} of ${fileLimit} files, within budget\n`;
 }
 
+function twoPackagesEdited(): string {
+  const dir = repo({
+    'packages/a/one.txt': numbered(10),
+    'packages/b/two.txt': numbered(10),
+    'docs/guide.md': numbered(10),
+  });
+  write(join(dir, 'packages/a/one.txt'), `${numbered(10)}extra\n`);
+  write(join(dir, 'packages/a/new.txt'), numbered(5));
+  write(join(dir, 'packages/b/two.txt'), `${numbered(10)}x\ny\nz\n`);
+  write(join(dir, 'docs/guide.md'), numbered(2));
+  return dir;
+}
+
 describe('diff-size', () => {
   it('counts added plus deleted lines of an edit as one file', () => {
     const dir = repo({ 'a.txt': numbered(10) });
@@ -308,19 +321,6 @@ describe('diff-size', () => {
   });
 
   describe('--paths', () => {
-    function twoPackagesEdited(): string {
-      const dir = repo({
-        'packages/a/one.txt': numbered(10),
-        'packages/b/two.txt': numbered(10),
-        'docs/guide.md': numbered(10),
-      });
-      write(join(dir, 'packages/a/one.txt'), `${numbered(10)}extra\n`);
-      write(join(dir, 'packages/a/new.txt'), numbered(5));
-      write(join(dir, 'packages/b/two.txt'), `${numbered(10)}x\ny\nz\n`);
-      write(join(dir, 'docs/guide.md'), numbered(2));
-      return dir;
-    }
-
     it('counts the whole tree without it', () => {
       const result = diffSize(['--base', 'HEAD'], twoPackagesEdited());
 

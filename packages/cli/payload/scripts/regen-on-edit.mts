@@ -33,11 +33,6 @@ interface RegenPayload {
   permission_mode?: string;
 }
 
-/** The stderr text for a manual-mode session, naming each generator command that was not run. */
-function manualModeNotice(commands: string[]): string {
-  return `houserules regen: skipped the generator because this session reviews each edit. Run the command${commands.length > 1 ? 's' : ''} below, then continue:\n${commands.join('\n')}\n`;
-}
-
 /**
  * The distinct generator commands to run for an edit to `rel`, one per target whose
  * `regen.sourceGlob` matches, in target order, each command listed once.
@@ -57,6 +52,11 @@ export function regenCommandsFor(
       commands.push(regen.command);
   }
   return commands;
+}
+
+/** The stderr text for a manual-mode session, naming each generator command that was not run. */
+function manualModeNotice(commands: string[]): string {
+  return `houserules regen: skipped the generator because this session reviews each edit. Run the command${commands.length > 1 ? 's' : ''} below, then continue:\n${commands.join('\n')}\n`;
 }
 
 function runCommand(

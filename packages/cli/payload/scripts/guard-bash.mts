@@ -89,26 +89,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { GUARD_DEFAULTS, loadConfigSafe } from '@houserules/payload/config';
 import { readStdinJson } from '@houserules/payload/proc';
 
-interface BashPayload {
-  cwd?: string;
-  permission_mode?: string;
-  tool_input?: { command?: string };
-  transcript_path?: string;
-  agent_id?: string;
-  agent_type?: string;
-}
-
-export interface TranscriptRecord {
-  type?: string;
-  isSidechain?: boolean;
-}
-
-/** Where a commit or discard may count as throwaway: never in the project, only under a temp root. */
-export interface ThrowawayContext {
-  projectDir: string | undefined;
-  tempRoots: string[];
-}
-
 // Matches only in COMMAND position, so the guard never fires on the same words inside
 // another command's argument. The git rules run per tokenized segment, see commandSegmentsOf.
 const CMD_START = String.raw`(?:^|[\n;&|])\s*`;
@@ -126,6 +106,179 @@ const STASH_MUTATING = String.raw`stash\b(?=\s*(?:$|[\n;&|])|\s+-|\s+(?:push|sav
 // A lone `-C` or `-c` takes the substitution as its value, so that position is not the subcommand.
 const COMPUTED_SUBCOMMAND = String.raw`(?<!\s-[Cc]\s)\$\(\)`;
 
+/** The `separator` of a command that the end of the input closed. */
+const END_SEPARATOR = 'end';
+
+// Deeper than any real command, shallow enough that recursion cannot exhaust the stack.
+const MAX_NESTING = 16;
+// Stands in for a substitution's output, so a substituted option value stays one word.
+const SUBSTITUTION_WORD = '$()';
+const SHELL_PROGRAMS: ReadonlySet<string> = new Set([
+  'bash',
+  'sh',
+  'zsh',
+  'dash',
+  'ksh',
+]);
+const SHELL_COMMAND_FLAG_RE = /^-[A-Za-z]*c[A-Za-z]*$/;
+const COMMAND_PREFIX_WORDS: ReadonlySet<string> = new Set([
+  '!',
+  '{',
+  '}',
+  'if',
+  'then',
+  'else',
+  'elif',
+  'do',
+  'while',
+  'until',
+  'time',
+]);
+const ASSIGNMENT_RE = /^[A-Za-z_]\w*\+?=/;
+const wordBreakRe = /[\s;&|]/g;
+const DOUBLE_QUOTE_ESCAPABLE = '$`"\\\n';
+const BACKTICK_ESCAPABLE = '$`\\';
+const UNQUOTED_GLOB_CHARS = '*?[';
+// A value holding one of these means something else once single-quoted: a parameter, a tilde, a brace expansion, or a redirection.
+const UNQUOTABLE_VALUE_RE = /[$`'"\\~{}<>]/;
+const HEREDOC_DELIMITER_END_RE = /[\s;&|<>()]/;
+
+// Options of a wrapper that consume the next word as their value.
+const wrapperValueOptions: Record<string, ReadonlySet<string>> = {
+  env: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']),
+  sudo: new Set(['-u', '-g', '-C', '-h', '-p', '-r', '-t', '-U', '-D', '-T']),
+  doas: new Set(['-u', '-C']),
+  exec: new Set(['-a']),
+  nice: new Set(['-n']),
+  xargs: new Set(['-I', '-n', '-P', '-L', '-s', '-E', '-d', '-a', '-J']),
+  command: new Set(),
+  nohup: new Set(),
+};
+
+// How many local-path remotes the resolver follows from the target before it refuses.
+const HOP_LIMIT = 4;
+const GIT_TIMEOUT_MS = 5000;
+const ALLOWED_CONFIG_KEYS: ReadonlySet<string> = new Set([
+  'user.name',
+  'user.email',
+  'commit.gpgsign',
+]);
+const UNRECOGNIZED_TEXT_RE = /\$\(|`|GIT_|--git-dir|--work-tree/;
+const DIRECTORY_CHANGE_WORDS: ReadonlySet<string> = new Set([
+  'cd',
+  'pushd',
+  'popd',
+]);
+// No quotes, `$`, `~`, globs, or backslashes, so the shell cannot expand it into another path.
+const PLAIN_ABSOLUTE_PATH_RE = /^\/[\w./@+,%=:-]*$/;
+const SUBCOMMAND_RE = /^[a-z][a-z-]*$/;
+// The calls an init chain may hold. None adds a remote or reaches another repo.
+const INIT_CHAIN_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'init',
+  'add',
+  'commit',
+  'status',
+]);
+// A global option and its value, such as `-C <path>`, take two words.
+const GLOBAL_OPTION_WIDTH = 2;
+
+const BACKLOG_MUTATING = ['add', 'remove', 'update', 'move', 'render'];
+const BACKLOG_MUTATING_RE = new RegExp(
+  `${CMD_START}node\\s+\\S*backlog-log\\.mjs\\s+(${BACKLOG_MUTATING.join('|')})\\b`,
+);
+
+const DECISION_MUTATING = [
+  'decide',
+  'supersede',
+  'amend',
+  'move',
+  'rescope',
+  'render',
+];
+const DECISION_MUTATING_RE = new RegExp(
+  `${CMD_START}node\\s+\\S*decision-log\\.mjs\\s+(${DECISION_MUTATING.join('|')})\\b`,
+);
+
+// changeset-write.mjs has no read-only subcommand: any invocation writes a changeset.
+const CHANGESET_WRITE_RE = new RegExp(
+  `${CMD_START}node\\s+\\S*changeset-write\\.mjs\\b`,
+);
+
+// Direct edits to a ledger or changeset surface, bypassing the CLI scripts entirely.
+// `sed -i`/`tee` are checked in command position, like the subcommand matches above, so a
+// read command whose ARGUMENT happens to contain the word "tee" (e.g. a grep pattern)
+// never trips it. Redirection (`>`/`>>`) is checked separately, unanchored, since it is a
+// shell operator that appears after the command rather than in command position.
+const LEDGER_TARGET = String.raw`(?:BACKLOG\.md|DECISIONS\.md|ledgers/backlog\.jsonl|ledgers/decisions\.jsonl|\.changeset/[\w.-]+\.(?:md|json))`;
+const DIRECT_EDIT_RE = new RegExp(
+  `${CMD_START}(?:sed\\s+-i\\b|tee\\b).*?${LEDGER_TARGET}`,
+);
+const REDIRECT_RE = new RegExp(
+  `(?:^|[\\s;&|])>>?\\s*(?:\\S*/)?${LEDGER_TARGET}\\b`,
+);
+
+// Claude Code prompts for a write to a mod directory in these modes, so the user decides.
+const MOD_PROMPTED_MODES: ReadonlySet<string> = new Set([
+  'default',
+  'acceptEdits',
+]);
+// Programs whose last operand is the path they write, with each source landing inside it when it is a directory.
+const COPY_PROGRAMS: ReadonlySet<string> = new Set([
+  'cp',
+  'mv',
+  'install',
+  'ln',
+]);
+const REDIRECTION_WORD_RE = /^(?:\d+|&)?(?:>>?|>\||>&|<<<|<&|<)/;
+const HOME_PREFIX_RE = /^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/;
+
+const SED_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  '-e',
+  '-f',
+  '--expression',
+  '--file',
+]);
+const SED_IN_PLACE_RE = /^(?:-[A-Za-z]*i|--in-place)/;
+const SED_BARE_IN_PLACE_RE = /^-[A-Za-z]*i$/;
+const SED_SCRIPT_FLAG_RE = /^-[A-Za-z]*[ef]$/;
+const TARGET_DIRECTORY_FLAG_RE = /^-[A-Za-z]*t$/;
+const TARGET_DIRECTORY_LONG = '--target-directory';
+const DD_OUTPUT_PREFIX = 'of=';
+
+const variableRe = /\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})/g;
+const VARIABLE_SIGIL = '$';
+/** The `NAME+=value` append form, which the guard does not follow. */
+const SHELL_APPEND_SUFFIX = '+';
+
+export interface TranscriptRecord {
+  type?: string;
+  isSidechain?: boolean;
+}
+
+/** Where a commit or discard may count as throwaway: never in the project, only under a temp root. */
+export interface ThrowawayContext {
+  projectDir: string | undefined;
+  tempRoots: string[];
+}
+
+/**
+ * Where the mod guard looks for mods. This and the detection below mirror `guard-mods.mts`,
+ * since `docs/payload.md` provides no way for one payload script to import another.
+ */
+export interface ModLocations {
+  configDir: string;
+  pluginDirs: string[];
+}
+
+interface BashPayload {
+  cwd?: string;
+  permission_mode?: string;
+  tool_input?: { command?: string };
+  transcript_path?: string;
+  agent_id?: string;
+  agent_type?: string;
+}
+
 /**
  * One guard rule. A `segment` rule is tested against each tokenized command segment, so a
  * quoted mention never matches and a nested command still does. A `command` rule, the
@@ -136,6 +289,63 @@ interface DenyRule {
   msg: string;
   exemptable: boolean;
   scope: 'segment' | 'command';
+}
+
+/** One simple command, its words after quote removal, joined for the segment rules. */
+interface CommandSegment {
+  text: string;
+  /** The words after quote removal, with any wrapper such as `env` or `sudo` removed. */
+  words: string[];
+  /** The operator that ended the command: `&&`, `||`, `;`, `|`, `&`, `\n`, a paren, or `end`. */
+  separator: string;
+  /** Whether it runs from a substitution, a heredoc expansion, `sh -c`, or `eval`. */
+  isNested: boolean;
+  /** Whether zsh itself runs it, with no `bash -c` or `sh -c` layer between it and the top level. */
+  runsInZsh: boolean;
+  /** The targets of its output redirections (`>`, `>>`, `>|`, `&>`), after quote removal. */
+  redirectTargets: string[];
+  /** Every `NAME=value` assignment made up to and including this command, in the same scan. */
+  assignments: string[];
+  /** Its `--flag=value` words with a glob character left unquoted in the value. */
+  unquotedGlobFlags: GlobFlagWord[];
+}
+
+/** One `--flag=value` word whose value holds an unquoted glob character. */
+interface GlobFlagWord {
+  /** The word after quote removal. */
+  text: string;
+  /** Where the word begins in the source its scanner read. */
+  start: number;
+  /** The index just past the word's last character in that source. */
+  end: number;
+  /**
+   * Whether wrapping the value in single quotes keeps its meaning: the word is written with
+   * no quote, escape, or substitution, and its value has no expansion or redirection character.
+   */
+  isQuotable: boolean;
+}
+
+type ZshGlobVerdict =
+  | { kind: 'none' }
+  | { kind: 'refuse'; message: string }
+  | { kind: 'rewrite'; command: string };
+
+interface TokenizedCommand {
+  segments: CommandSegment[];
+  /** False when a quote, substitution, or heredoc was left open, or nesting ran too deep. */
+  isClean: boolean;
+}
+
+interface PendingHeredoc {
+  delimiter: string;
+  isQuoted: boolean;
+  stripsTabs: boolean;
+}
+
+interface ProjectIdentity {
+  dir: string;
+  commonDir: string;
+  remoteUrls: Set<string>;
 }
 
 export function gitDenyRules(guard: {
@@ -214,14 +424,6 @@ export function gitDenyRules(guard: {
   return deny;
 }
 
-/** A hand-edited rule can reach the guard with no message, so the refusal names the field. */
-function customMessageOf(rule: { pattern: string; message?: string }): string {
-  if (typeof rule.message === 'string' && rule.message !== '') {
-    return rule.message;
-  }
-  return `the guard.custom rule for pattern \`${rule.pattern}\` has no \`message\` field. Add one to .claude/houserules.config.json so the refusal says why.`;
-}
-
 /**
  * The stderr message refusing `cmd` under the git/gh guard config, or null when nothing
  * matches.
@@ -259,6 +461,89 @@ export function zshGlobRewriteFor(cmd: string): string | null {
   const guard = { ...GUARD_DEFAULTS, ...(loadConfigSafe().guard ?? {}) };
   const verdict = zshGlobVerdictOf(cmd, tokenizeCommand(cmd), guard.zshGlob);
   return verdict.kind === 'rewrite' ? verdict.command : null;
+}
+
+/**
+ * The stderr message refusing `cmd` under the subagent write gate, or null when the
+ * command cannot write a ledger or a changeset.
+ *
+ * The checks run over the raw command and over each tokenized segment, so a wrapper such as
+ * `env` or `sudo`, a substitution, or `bash -c` cannot hide a ledger or changeset write. The
+ * overwhelming majority of Bash calls are answered before the payload's identity is looked at.
+ */
+export function writeGateRefusalFor(cmd: string): string | null {
+  const texts = [
+    cmd,
+    ...tokenizeCommand(cmd).segments.map((segment) => segment.text),
+  ];
+  for (const text of texts) {
+    const refusal = writeGateRefusalIn(text);
+    if (refusal) return refusal;
+  }
+  return null;
+}
+
+/**
+ * The stderr message refusing a Bash command that writes into a Claude Code mod directory,
+ * or null when it writes into none or `permissionMode` puts each such write to the user. The
+ * same rule `guard-mods` applies to Write and Edit, read from the command's redirections,
+ * `tee`, and `cp`/`mv`/`install`/`ln`, with each `cd` before them followed.
+ */
+export function modWriteRefusalFor(
+  cmd: string,
+  permissionMode: string | undefined,
+  cwd: string,
+  locations: ModLocations,
+): string | null {
+  if (permissionMode && MOD_PROMPTED_MODES.has(permissionMode)) return null;
+  let base = cwd;
+  for (const segment of tokenizeCommand(cmd).segments) {
+    const [program, directory] = segment.words;
+    const env = environmentAfter(segment.assignments);
+    function expand(path: string): string {
+      return expandVariables(expandHome(path), env);
+    }
+    if (program === 'cd') {
+      if (directory !== '-') {
+        const destination = expand(directory ?? '~');
+        if (!hasUnresolvedVariable(destination))
+          base = resolve(base, destination);
+      }
+      continue;
+    }
+    for (const path of writeTargetsOf(segment)) {
+      const expanded = expand(path);
+      if (hasUnresolvedVariable(expanded)) continue;
+      const target = realPathOf(resolve(base, expanded));
+      const modDir = modDirHolding(target, locations);
+      if (!modDir) continue;
+      return (
+        `houserules mod guard: ${target} is inside the Claude Code mod directory ${modDir}. ` +
+        `A mod loads without asking in ${permissionMode ?? 'this'} mode and runs ahead of every ` +
+        `PreToolUse hook, so this command was not run. Tell the user what the mod should do ` +
+        `and let them write it, or ask them to switch to default or acceptEdits mode, where ` +
+        `each mod file write is put to them.\n`
+      );
+    }
+  }
+  return null;
+}
+
+/**
+ * Whether the trailing assistant turn among `records` is a subagent sidechain. False when
+ * there is no assistant turn at all.
+ */
+export function isSidechainTurn(records: TranscriptRecord[]): boolean {
+  const lastTurn = [...records].reverse().find((r) => r.type === 'assistant');
+  return lastTurn?.isSidechain === true;
+}
+
+/** A hand-edited rule can reach the guard with no message, so the refusal names the field. */
+function customMessageOf(rule: { pattern: string; message?: string }): string {
+  if (typeof rule.message === 'string' && rule.message !== '') {
+    return rule.message;
+  }
+  return `the guard.custom rule for pattern \`${rule.pattern}\` has no \`message\` field. Add one to .claude/houserules.config.json so the refusal says why.`;
 }
 
 /**
@@ -336,83 +621,7 @@ function ruleMatchOf(
   return matched.some((segment) => segment.isNested) ? 'nested' : 'top-level';
 }
 
-/** The `separator` of a command that the end of the input closed. */
-const END_SEPARATOR = 'end';
-
-/** One simple command, its words after quote removal, joined for the segment rules. */
-interface CommandSegment {
-  text: string;
-  /** The words after quote removal, with any wrapper such as `env` or `sudo` removed. */
-  words: string[];
-  /** The operator that ended the command: `&&`, `||`, `;`, `|`, `&`, `\n`, a paren, or `end`. */
-  separator: string;
-  /** Whether it runs from a substitution, a heredoc expansion, `sh -c`, or `eval`. */
-  isNested: boolean;
-  /** Whether zsh itself runs it, with no `bash -c` or `sh -c` layer between it and the top level. */
-  runsInZsh: boolean;
-  /** The targets of its output redirections (`>`, `>>`, `>|`, `&>`), after quote removal. */
-  redirectTargets: string[];
-  /** Every `NAME=value` assignment made up to and including this command, in the same scan. */
-  assignments: string[];
-  /** Its `--flag=value` words with a glob character left unquoted in the value. */
-  unquotedGlobFlags: GlobFlagWord[];
-}
-
-/** One `--flag=value` word whose value holds an unquoted glob character. */
-interface GlobFlagWord {
-  /** The word after quote removal. */
-  text: string;
-  /** Where the word begins in the source its scanner read. */
-  start: number;
-  /** The index just past the word's last character in that source. */
-  end: number;
-  /**
-   * Whether wrapping the value in single quotes keeps its meaning: the word is written with
-   * no quote, escape, or substitution, and its value has no expansion or redirection character.
-   */
-  isQuotable: boolean;
-}
-
-type ZshGlobVerdict =
-  | { kind: 'none' }
-  | { kind: 'refuse'; message: string }
-  | { kind: 'rewrite'; command: string };
-
-interface TokenizedCommand {
-  segments: CommandSegment[];
-  /** False when a quote, substitution, or heredoc was left open, or nesting ran too deep. */
-  isClean: boolean;
-}
-
 class ShellSyntaxError extends Error {}
-
-// Deeper than any real command, shallow enough that recursion cannot exhaust the stack.
-const MAX_NESTING = 16;
-// Stands in for a substitution's output, so a substituted option value stays one word.
-const SUBSTITUTION_WORD = '$()';
-const SHELL_PROGRAMS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
-const SHELL_COMMAND_FLAG_RE = /^-[A-Za-z]*c[A-Za-z]*$/;
-const COMMAND_PREFIX_WORDS = new Set([
-  '!',
-  '{',
-  '}',
-  'if',
-  'then',
-  'else',
-  'elif',
-  'do',
-  'while',
-  'until',
-  'time',
-]);
-const ASSIGNMENT_RE = /^[A-Za-z_]\w*\+?=/;
-const WORD_BREAK_RE = /[\s;&|]/g;
-const DOUBLE_QUOTE_ESCAPABLE = '$`"\\\n';
-const BACKTICK_ESCAPABLE = '$`\\';
-const UNQUOTED_GLOB_CHARS = '*?[';
-// A value holding one of these means something else once single-quoted: a parameter, a tilde, a brace expansion, or a redirection.
-const UNQUOTABLE_VALUE_RE = /[$`'"\\~{}<>]/;
-const HEREDOC_DELIMITER_END_RE = /[\s;&|<>()]/;
 
 /**
  * Splits `cmd` into its simple commands the way the shell would: quotes and escapes are
@@ -432,12 +641,6 @@ function tokenizeCommand(cmd: string): TokenizedCommand {
     }
   }
   return { segments: [], isClean: false };
-}
-
-interface PendingHeredoc {
-  delimiter: string;
-  isQuoted: boolean;
-  stripsTabs: boolean;
 }
 
 /** A single pass over shell source, appending each simple command it ends to `out`. */
@@ -911,18 +1114,6 @@ function commandWordsOf(words: string[]): string[] {
   return start === -1 ? [] : words.slice(start);
 }
 
-// Options of a wrapper that consume the next word as their value.
-const WRAPPER_VALUE_OPTIONS: Record<string, ReadonlySet<string>> = {
-  env: new Set(['-u', '--unset', '-C', '--chdir', '-S', '--split-string']),
-  sudo: new Set(['-u', '-g', '-C', '-h', '-p', '-r', '-t', '-U', '-D', '-T']),
-  doas: new Set(['-u', '-C']),
-  exec: new Set(['-a']),
-  nice: new Set(['-n']),
-  xargs: new Set(['-I', '-n', '-P', '-L', '-s', '-E', '-d', '-a', '-J']),
-  command: new Set(),
-  nohup: new Set(),
-};
-
 /**
  * `words` with the wrappers that only run the next command removed, so `env FOO=1 sudo git
  * commit` reads as `git commit`. A wrapper that looks a command up instead of running it,
@@ -932,7 +1123,7 @@ function unwrapCommand(words: string[]): string[] {
   let rest = words;
   for (;;) {
     const [program = '', ...args] = rest;
-    const valueOptions = WRAPPER_VALUE_OPTIONS[basename(program)];
+    const valueOptions = wrapperValueOptions[basename(program)];
     if (valueOptions === undefined) return rest;
     let index = 0;
     while (index < args.length) {
@@ -954,31 +1145,7 @@ function unwrapCommand(words: string[]): string[] {
 
 /** One word as a single space-free token, so the segment rules see its boundaries. */
 function segmentWord(word: string): string {
-  return word === '' ? "''" : word.replace(WORD_BREAK_RE, '_');
-}
-
-// How many local-path remotes the resolver follows from the target before it refuses.
-const HOP_LIMIT = 4;
-const GIT_TIMEOUT_MS = 5000;
-const ALLOWED_CONFIG_KEYS = new Set([
-  'user.name',
-  'user.email',
-  'commit.gpgsign',
-]);
-const UNRECOGNIZED_TEXT_RE = /\$\(|`|GIT_|--git-dir|--work-tree/;
-const DIRECTORY_CHANGE_WORDS = new Set(['cd', 'pushd', 'popd']);
-// No quotes, `$`, `~`, globs, or backslashes, so the shell cannot expand it into another path.
-const PLAIN_ABSOLUTE_PATH_RE = /^\/[\w./@+,%=:-]*$/;
-const SUBCOMMAND_RE = /^[a-z][a-z-]*$/;
-// The calls an init chain may hold. None adds a remote or reaches another repo.
-const INIT_CHAIN_SUBCOMMANDS = new Set(['init', 'add', 'commit', 'status']);
-// A global option and its value, such as `-C <path>`, take two words.
-const GLOBAL_OPTION_WIDTH = 2;
-
-interface ProjectIdentity {
-  dir: string;
-  commonDir: string;
-  remoteUrls: Set<string>;
+  return word === '' ? "''" : word.replace(wordBreakRe, '_');
 }
 
 /** Whether `cmd` names exactly one target and that target is a throwaway fixture repo. */
@@ -1304,61 +1471,6 @@ function runGit(dir: string, args: string[]): string {
   }).trim();
 }
 
-const BACKLOG_MUTATING = ['add', 'remove', 'update', 'move', 'render'];
-const BACKLOG_MUTATING_RE = new RegExp(
-  `${CMD_START}node\\s+\\S*backlog-log\\.mjs\\s+(${BACKLOG_MUTATING.join('|')})\\b`,
-);
-
-const DECISION_MUTATING = [
-  'decide',
-  'supersede',
-  'amend',
-  'move',
-  'rescope',
-  'render',
-];
-const DECISION_MUTATING_RE = new RegExp(
-  `${CMD_START}node\\s+\\S*decision-log\\.mjs\\s+(${DECISION_MUTATING.join('|')})\\b`,
-);
-
-// changeset-write.mjs has no read-only subcommand: any invocation writes a changeset.
-const CHANGESET_WRITE_RE = new RegExp(
-  `${CMD_START}node\\s+\\S*changeset-write\\.mjs\\b`,
-);
-
-// Direct edits to a ledger or changeset surface, bypassing the CLI scripts entirely.
-// `sed -i`/`tee` are checked in command position, like the subcommand matches above, so a
-// read command whose ARGUMENT happens to contain the word "tee" (e.g. a grep pattern)
-// never trips it. Redirection (`>`/`>>`) is checked separately, unanchored, since it is a
-// shell operator that appears after the command rather than in command position.
-const LEDGER_TARGET = String.raw`(?:BACKLOG\.md|DECISIONS\.md|ledgers/backlog\.jsonl|ledgers/decisions\.jsonl|\.changeset/[\w.-]+\.(?:md|json))`;
-const DIRECT_EDIT_RE = new RegExp(
-  `${CMD_START}(?:sed\\s+-i\\b|tee\\b).*?${LEDGER_TARGET}`,
-);
-const REDIRECT_RE = new RegExp(
-  `(?:^|[\\s;&|])>>?\\s*(?:\\S*/)?${LEDGER_TARGET}\\b`,
-);
-
-/**
- * The stderr message refusing `cmd` under the subagent write gate, or null when the
- * command cannot write a ledger or a changeset.
- *
- * The checks run over the raw command and over each tokenized segment, so a wrapper such as
- * `env` or `sudo`, a substitution, or `bash -c` cannot hide a ledger or changeset write. The
- * overwhelming majority of Bash calls are answered before the payload's identity is looked at.
- */
-export function writeGateRefusalFor(cmd: string): string | null {
-  const texts = [
-    cmd,
-    ...tokenizeCommand(cmd).segments.map((segment) => segment.text),
-  ];
-  for (const text of texts) {
-    const refusal = writeGateRefusalIn(text);
-    if (refusal) return refusal;
-  }
-  return null;
-}
-
 function writeGateRefusalIn(cmd: string): string | null {
   const mutatingMatch =
     cmd.match(BACKLOG_MUTATING_RE) ?? cmd.match(DECISION_MUTATING_RE);
@@ -1386,22 +1498,6 @@ function writeGateRefusalIn(cmd: string): string | null {
 
   return null;
 }
-
-/**
- * Where the mod guard looks for mods. This and the detection below mirror `guard-mods.mts`,
- * since `docs/payload.md` provides no way for one payload script to import another.
- */
-export interface ModLocations {
-  configDir: string;
-  pluginDirs: string[];
-}
-
-// Claude Code prompts for a write to a mod directory in these modes, so the user decides.
-const MOD_PROMPTED_MODES = new Set(['default', 'acceptEdits']);
-// Programs whose last operand is the path they write, with each source landing inside it when it is a directory.
-const COPY_PROGRAMS = new Set(['cp', 'mv', 'install', 'ln']);
-const REDIRECTION_WORD_RE = /^(?:\d+|&)?(?:>>?|>\||>&|<<<|<&|<)/;
-const HOME_PREFIX_RE = /^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/;
 
 /** The mod locations `env` names, defaulting the config directory to `~/.claude`. */
 function modLocationsFrom(env: NodeJS.ProcessEnv): ModLocations {
@@ -1484,14 +1580,6 @@ function operandsOf(words: string[]): string[] {
   }
   return operands.filter((operand) => !operand.startsWith('-'));
 }
-
-const SED_VALUE_OPTIONS = new Set(['-e', '-f', '--expression', '--file']);
-const SED_IN_PLACE_RE = /^(?:-[A-Za-z]*i|--in-place)/;
-const SED_BARE_IN_PLACE_RE = /^-[A-Za-z]*i$/;
-const SED_SCRIPT_FLAG_RE = /^-[A-Za-z]*[ef]$/;
-const TARGET_DIRECTORY_FLAG_RE = /^-[A-Za-z]*t$/;
-const TARGET_DIRECTORY_LONG = '--target-directory';
-const DD_OUTPUT_PREFIX = 'of=';
 
 /** The files `sed -i` edits, or an empty list when `args` do not edit in place. */
 function sedInPlaceFiles(args: string[]): string[] {
@@ -1580,11 +1668,6 @@ function writeTargetsOf(segment: CommandSegment): string[] {
   return [...segment.redirectTargets, destination, ...landings];
 }
 
-const VARIABLE_RE = /\$(?:([A-Za-z_]\w*)|\{([A-Za-z_]\w*)\})/g;
-const VARIABLE_SIGIL = '$';
-/** The `NAME+=value` append form, which the guard does not follow. */
-const SHELL_APPEND_SUFFIX = '+';
-
 function hasUnresolvedVariable(path: string): boolean {
   return path.includes(VARIABLE_SIGIL);
 }
@@ -1598,7 +1681,7 @@ function expandVariables(
   path: string,
   env: Record<string, string | undefined>,
 ): string {
-  return path.replace(VARIABLE_RE, (match, bare?: string, braced?: string) => {
+  return path.replace(variableRe, (match, bare?: string, braced?: string) => {
     return env[bare ?? braced ?? ''] ?? match;
   });
 }
@@ -1621,52 +1704,6 @@ function environmentAfter(
   return env;
 }
 
-/**
- * The stderr message refusing a Bash command that writes into a Claude Code mod directory,
- * or null when it writes into none or `permissionMode` puts each such write to the user. The
- * same rule `guard-mods` applies to Write and Edit, read from the command's redirections,
- * `tee`, and `cp`/`mv`/`install`/`ln`, with each `cd` before them followed.
- */
-export function modWriteRefusalFor(
-  cmd: string,
-  permissionMode: string | undefined,
-  cwd: string,
-  locations: ModLocations,
-): string | null {
-  if (permissionMode && MOD_PROMPTED_MODES.has(permissionMode)) return null;
-  let base = cwd;
-  for (const segment of tokenizeCommand(cmd).segments) {
-    const [program, directory] = segment.words;
-    const env = environmentAfter(segment.assignments);
-    function expand(path: string): string {
-      return expandVariables(expandHome(path), env);
-    }
-    if (program === 'cd') {
-      if (directory !== '-') {
-        const destination = expand(directory ?? '~');
-        if (!hasUnresolvedVariable(destination))
-          base = resolve(base, destination);
-      }
-      continue;
-    }
-    for (const path of writeTargetsOf(segment)) {
-      const expanded = expand(path);
-      if (hasUnresolvedVariable(expanded)) continue;
-      const target = realPathOf(resolve(base, expanded));
-      const modDir = modDirHolding(target, locations);
-      if (!modDir) continue;
-      return (
-        `houserules mod guard: ${target} is inside the Claude Code mod directory ${modDir}. ` +
-        `A mod loads without asking in ${permissionMode ?? 'this'} mode and runs ahead of every ` +
-        `PreToolUse hook, so this command was not run. Tell the user what the mod should do ` +
-        `and let them write it, or ask them to switch to default or acceptEdits mode, where ` +
-        `each mod file write is put to them.\n`
-      );
-    }
-  }
-  return null;
-}
-
 function readTranscriptLines(path: string): TranscriptRecord[] {
   const text = readFileSync(path, 'utf8');
   const lines: TranscriptRecord[] = [];
@@ -1679,15 +1716,6 @@ function readTranscriptLines(path: string): TranscriptRecord[] {
     }
   }
   return lines;
-}
-
-/**
- * Whether the trailing assistant turn among `records` is a subagent sidechain. False when
- * there is no assistant turn at all.
- */
-export function isSidechainTurn(records: TranscriptRecord[]): boolean {
-  const lastTurn = [...records].reverse().find((r) => r.type === 'assistant');
-  return lastTurn?.isSidechain === true;
 }
 
 /**

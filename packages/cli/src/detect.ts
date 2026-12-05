@@ -41,13 +41,35 @@ export type {
 // them, and plugin.ts never carried them either.
 import type { ChangesetsState, ClaudeState } from '@houserules/api/internal';
 
-// `prettier --write` writes but `prettier --check` only verifies. Wiring a checker
-// into the auto-fix hook would fail unfixably on every stop.
-function isWriteFormatScript(cmd: unknown): boolean {
-  if (typeof cmd !== 'string') return false;
-  if (/--check\b|--list-different\b/.test(cmd)) return false;
-  return /--write\b|(?:^|\s)-w\b/.test(cmd);
-}
+const MAX_PREFIX_LENGTH = 12;
+
+let warnedGitMissing = false;
+
+// A whole-repo `git ls-files` outgrows execFileSync's 1 MiB default on a large monorepo.
+const GIT_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
+
+// Git honors these over its own discovery, so the index file cannot be found by walking up.
+const GIT_LOCATION_ENV = ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE'];
+const GITDIR_LINE = /^gitdir: (.+)$/m;
+
+const trackedListings = new Map<string, { state: string; files: string[] }>();
+
+// Config file OR dependency OR an existing ignore file. Any one of them means a
+// `prettier --write .` can reach `.claude/`, which is all this needs to decide.
+const PRETTIER_CONFIG_FILES = [
+  '.prettierrc',
+  '.prettierrc.json',
+  '.prettierrc.yaml',
+  '.prettierrc.yml',
+  '.prettierrc.json5',
+  '.prettierrc.js',
+  '.prettierrc.mjs',
+  '.prettierrc.cjs',
+  'prettier.config.js',
+  'prettier.config.mjs',
+  'prettier.config.cjs',
+  '.prettierignore',
+];
 
 type ScriptsBag = Record<string, string | undefined>;
 
@@ -91,129 +113,11 @@ export function detectVerifyCommands(
   return out.length ? out : null;
 }
 
-const MAX_PREFIX_LENGTH = 12;
-
 export function suggestPrefix(name: string): string {
   const short = name.includes('/') ? (name.split('/').pop() ?? name) : name;
   const cleaned = short.toUpperCase().replace(/[^A-Z0-9]/g, '');
   const prefix = cleaned.replace(/^[0-9]+/, '').slice(0, MAX_PREFIX_LENGTH);
   return prefix || 'PKG';
-}
-
-function titleCase(s: string): string {
-  return s
-    .replace(/[-_]+/g, ' ')
-    .replace(/\b\w/g, (c) => c.toUpperCase())
-    .trim();
-}
-
-function shortName(pkgName: string | undefined, dir: string): string {
-  const short = pkgName?.includes('/') ? pkgName.split('/').pop() : pkgName;
-  return (short || basename(dir)).toLowerCase().replace(/[^a-z0-9-]/g, '-');
-}
-
-let warnedGitMissing = false;
-
-// A whole-repo `git ls-files` outgrows execFileSync's 1 MiB default on a large monorepo.
-const GIT_MAX_BUFFER_BYTES = 256 * 1024 * 1024;
-
-function git(root: string, args: string[]): string | null {
-  return gitRaw(root, args)?.trim() ?? null;
-}
-
-function gitRaw(root: string, args: string[]): string | null {
-  try {
-    return execFileSync('git', args, {
-      cwd: root,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      maxBuffer: GIT_MAX_BUFFER_BYTES,
-    });
-  } catch (error) {
-    // A non-repo dir fails with git's own exit code, not ENOENT: only the "git binary is
-    // not on PATH" case is worth telling the user about, and only once per run.
-    if (
-      !warnedGitMissing &&
-      (error as NodeJS.ErrnoException).code === 'ENOENT'
-    ) {
-      warnedGitMissing = true;
-      console.error(
-        'houserules: git could not be run (is it installed and on PATH?). Git-derived detection will read as "not a repo".',
-      );
-    }
-    return null;
-  }
-}
-
-// Git honors these over its own discovery, so the index file cannot be found by walking up.
-const GIT_LOCATION_ENV = ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE'];
-const GITDIR_LINE = /^gitdir: (.+)$/m;
-
-/**
- * The index file git would read for `root`, found the way git discovers it: the nearest `.git`
- * at or above `root`, a directory or a `gitdir:` file. Null when the env relocates it or none exists.
- */
-function gitIndexFile(root: string): string | null {
-  if (GIT_LOCATION_ENV.some((name) => process.env[name])) return null;
-  let dir = resolve(root);
-  for (;;) {
-    const dotGit = join(dir, '.git');
-    const stats = statSync(dotGit, { throwIfNoEntry: false });
-    if (stats?.isDirectory()) return join(dotGit, 'index');
-    if (stats?.isFile()) {
-      const gitDir = GITDIR_LINE.exec(readFileSync(dotGit, 'utf8'))?.[1];
-      return gitDir ? join(resolve(dir, gitDir.trim()), 'index') : null;
-    }
-    const parent = dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
-  }
-}
-
-// Git replaces the index by rename on every write, so a new inode marks a new index state.
-// Null, which means "do not cache", whenever the index cannot be located or read.
-function gitIndexState(root: string): string | null {
-  try {
-    const indexFile = gitIndexFile(root);
-    if (!indexFile) return null;
-    const stats = statSync(indexFile, { throwIfNoEntry: false });
-    return stats
-      ? `${indexFile}:${stats.ino}:${stats.mtimeMs}:${stats.size}`
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-const trackedListings = new Map<string, { state: string; files: string[] }>();
-
-/**
- * Every file git tracks under `root`, cwd-relative, in git's order. One `git ls-files` per index
- * state, so a run's many tracked-file questions cost one spawn. Null on any git failure.
- */
-function trackedFiles(root: string): string[] | null {
-  const state = gitIndexState(root);
-  const cached = state ? trackedListings.get(root) : undefined;
-  if (cached && cached.state === state) return cached.files;
-  const out = gitRaw(root, ['ls-files', '-c', '-z']);
-  if (out === null) return null;
-  const files = out.split('\0').filter(Boolean);
-  if (state) trackedListings.set(root, { state, files });
-  return files;
-}
-
-// A literal pathspec: the path itself, or anything under it when it names a directory.
-function isUnderPathspec(file: string, pathspec: string): boolean {
-  const spec = pathspec.replace(/^\.\//, '').replace(/\/+$/, '');
-  if (spec === '' || spec === '.') return true;
-  return file === spec || file.startsWith(`${spec}/`);
-}
-
-// The directory's own .gitignore is excluded: it stays committed so the intent travels
-// with the repo. Empty on any git failure or non-repo.
-function trackedFilesUnder(root: string, dir: string): string[] {
-  const ownGitignore = `${dir}/.gitignore`;
-  return trackedAmong(root, [dir]).filter((p) => p !== ownGitignore);
 }
 
 /**
@@ -225,9 +129,7 @@ export function trackedAmong(root: string, paths: readonly string[]): string[] {
   if (!paths.length) return [];
   const files = trackedFiles(root);
   if (!files) return [];
-  return files.filter((file) =>
-    paths.some((pathspec) => isUnderPathspec(file, pathspec)),
-  );
+  return files.filter((file) => isUnderAnyPathspec(file, paths));
 }
 
 /** Committed reference templates from installs that predate the self-gitignore. */
@@ -238,34 +140,6 @@ export function trackedTemplateFiles(root: string): string[] {
 /** Committed hook scripts from installs that predate the self-gitignore. */
 export function trackedScriptFiles(root: string): string[] {
   return trackedFilesUnder(root, '.claude/scripts');
-}
-
-/** Distinct repo-relative `file` values recorded in one ledger's JSONL entries. */
-function ledgerRecordedFiles(ledgerFile: string): Set<string> {
-  const files = new Set<string>();
-  if (!existsSync(ledgerFile)) return files;
-  let text: string;
-  try {
-    text = readFileSync(ledgerFile, 'utf8');
-  } catch (error) {
-    console.error(
-      `houserules: could not read ${ledgerFile} (${(error as Error).message}). Treating it as having no recorded files.`,
-    );
-    return files;
-  }
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    let record: { file?: unknown };
-    try {
-      record = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (typeof record.file === 'string' && record.file.includes('/')) {
-      files.add(record.file);
-    }
-  }
-  return files;
 }
 
 /**
@@ -362,6 +236,180 @@ export function detectPackageManager(
   return rootPkg ? { name: 'npm', source: 'default' } : null;
 }
 
+/**
+ * Profiles a repo into the `ctx` every module's `defaultEnabled()` and `plan()` decides
+ * from. Read-only: nothing in this file may write.
+ */
+export function detect(root: string): Ctx {
+  const gitState = detectGitState(root);
+  const rootPkg = readJson(join(root, 'package.json'));
+  const packages = listWorkspacePackages(root);
+  const changesets = detectChangesets(root, rootPkg);
+
+  return {
+    root,
+    git: gitState,
+    packageManager: detectPackageManager(root, rootPkg),
+    rootPkg,
+    isMonorepo: packages.length > 0,
+    packages,
+    targets: buildTargets(root, rootPkg, packages),
+    typescript: detectTypescript(root, rootPkg, packages),
+    prettier: detectPrettier(root, rootPkg),
+    changesets,
+    pnpmCatalogModeStrict: detectPnpmCatalogModeStrict(root),
+    claude: detectClaudeState(root),
+  };
+}
+
+// `prettier --write` writes but `prettier --check` only verifies. Wiring a checker
+// into the auto-fix hook would fail unfixably on every stop.
+function isWriteFormatScript(cmd: unknown): boolean {
+  if (typeof cmd !== 'string') return false;
+  if (/--check\b|--list-different\b/.test(cmd)) return false;
+  return /--write\b|(?:^|\s)-w\b/.test(cmd);
+}
+
+function titleCase(s: string): string {
+  return s
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .trim();
+}
+
+function shortName(pkgName: string | undefined, dir: string): string {
+  const short = pkgName?.includes('/') ? pkgName.split('/').pop() : pkgName;
+  return (short || basename(dir)).toLowerCase().replace(/[^a-z0-9-]/g, '-');
+}
+
+function git(root: string, args: string[]): string | null {
+  return gitRaw(root, args)?.trim() ?? null;
+}
+
+function gitRaw(root: string, args: string[]): string | null {
+  try {
+    return execFileSync('git', args, {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: GIT_MAX_BUFFER_BYTES,
+    });
+  } catch (error) {
+    // A non-repo dir fails with git's own exit code, not ENOENT: only the "git binary is
+    // not on PATH" case is worth telling the user about, and only once per run.
+    if (
+      !warnedGitMissing &&
+      (error as NodeJS.ErrnoException).code === 'ENOENT'
+    ) {
+      warnedGitMissing = true;
+      console.error(
+        'houserules: git could not be run (is it installed and on PATH?). Git-derived detection will read as "not a repo".',
+      );
+    }
+    return null;
+  }
+}
+
+/**
+ * The index file git would read for `root`, found the way git discovers it: the nearest `.git`
+ * at or above `root`, a directory or a `gitdir:` file. Null when the env relocates it or none exists.
+ */
+function gitIndexFile(root: string): string | null {
+  if (GIT_LOCATION_ENV.some((name) => process.env[name])) return null;
+  let dir = resolve(root);
+  for (;;) {
+    const dotGit = join(dir, '.git');
+    const stats = statSync(dotGit, { throwIfNoEntry: false });
+    if (stats?.isDirectory()) return join(dotGit, 'index');
+    if (stats?.isFile()) {
+      const gitDir = GITDIR_LINE.exec(readFileSync(dotGit, 'utf8'))?.[1];
+      return gitDir ? join(resolve(dir, gitDir.trim()), 'index') : null;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+// Git replaces the index by rename on every write, so a new inode marks a new index state.
+// Null, which means "do not cache", whenever the index cannot be located or read.
+function gitIndexState(root: string): string | null {
+  try {
+    const indexFile = gitIndexFile(root);
+    if (!indexFile) return null;
+    const stats = statSync(indexFile, { throwIfNoEntry: false });
+    return stats
+      ? `${indexFile}:${stats.ino}:${stats.mtimeMs}:${stats.size}`
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Every file git tracks under `root`, cwd-relative, in git's order. One `git ls-files` per index
+ * state, so a run's many tracked-file questions cost one spawn. Null on any git failure.
+ */
+function trackedFiles(root: string): string[] | null {
+  const state = gitIndexState(root);
+  const cached = state ? trackedListings.get(root) : undefined;
+  if (cached && cached.state === state) return cached.files;
+  const out = gitRaw(root, ['ls-files', '-c', '-z']);
+  if (out === null) return null;
+  const files = out.split('\0').filter(Boolean);
+  if (state) trackedListings.set(root, { state, files });
+  return files;
+}
+
+// A literal pathspec: the path itself, or anything under it when it names a directory.
+function isUnderPathspec(file: string, pathspec: string): boolean {
+  const spec = pathspec.replace(/^\.\//, '').replace(/\/+$/, '');
+  if (spec === '' || spec === '.') return true;
+  return file === spec || file.startsWith(`${spec}/`);
+}
+
+// The directory's own .gitignore is excluded: it stays committed so the intent travels
+// with the repo. Empty on any git failure or non-repo.
+function trackedFilesUnder(root: string, dir: string): string[] {
+  const ownGitignore = `${dir}/.gitignore`;
+  return trackedAmong(root, [dir]).filter((p) => p !== ownGitignore);
+}
+
+function isUnderAnyPathspec(file: string, paths: readonly string[]): boolean {
+  for (const pathspec of paths) {
+    if (isUnderPathspec(file, pathspec)) return true;
+  }
+  return false;
+}
+
+/** Distinct repo-relative `file` values recorded in one ledger's JSONL entries. */
+function ledgerRecordedFiles(ledgerFile: string): Set<string> {
+  const files = new Set<string>();
+  if (!existsSync(ledgerFile)) return files;
+  let text: string;
+  try {
+    text = readFileSync(ledgerFile, 'utf8');
+  } catch (error) {
+    console.error(
+      `houserules: could not read ${ledgerFile} (${(error as Error).message}). Treating it as having no recorded files.`,
+    );
+    return files;
+  }
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let record: { file?: unknown };
+    try {
+      record = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof record.file === 'string' && record.file.includes('/')) {
+      files.add(record.file);
+    }
+  }
+  return files;
+}
+
 function hasDep(pkg: PackageJson | null | undefined, name: string): boolean {
   return Boolean(pkg?.dependencies?.[name] || pkg?.devDependencies?.[name]);
 }
@@ -393,13 +441,11 @@ function detectChangesets(
       typeof cmd === 'string' &&
       /(^|[\s/])(changeset|@changesets\/cli)\b/.test(cmd),
   );
-  const invocation: ChangesetInvocation = devDep
-    ? 'devdep'
-    : scriptEntry
-      ? 'root-script'
-      : configExists
-        ? 'external-cli'
-        : 'absent';
+  const invocation = resolveChangesetInvocation({
+    devDep,
+    hasRootScript: Boolean(scriptEntry),
+    configExists,
+  });
   return {
     configExists,
     config,
@@ -410,6 +456,16 @@ function detectChangesets(
     baseBranch:
       typeof config?.baseBranch === 'string' ? config.baseBranch : 'main',
   };
+}
+
+function resolveChangesetInvocation(found: {
+  devDep: boolean;
+  hasRootScript: boolean;
+  configExists: boolean;
+}): ChangesetInvocation {
+  if (found.devDep) return 'devdep';
+  if (found.hasRootScript) return 'root-script';
+  return found.configExists ? 'external-cli' : 'absent';
 }
 
 function detectTypescript(
@@ -424,23 +480,6 @@ function detectTypescript(
       hasDep(p.pkg, 'typescript') || existsSync(join(p.dir, 'tsconfig.json')),
   );
 }
-
-// Config file OR dependency OR an existing ignore file. Any one of them means a
-// `prettier --write .` can reach `.claude/`, which is all this needs to decide.
-const PRETTIER_CONFIG_FILES = [
-  '.prettierrc',
-  '.prettierrc.json',
-  '.prettierrc.yaml',
-  '.prettierrc.yml',
-  '.prettierrc.json5',
-  '.prettierrc.js',
-  '.prettierrc.mjs',
-  '.prettierrc.cjs',
-  'prettier.config.js',
-  'prettier.config.mjs',
-  'prettier.config.cjs',
-  '.prettierignore',
-];
 
 /**
  * Whether prettier can run over this repo. houserules only writes its `.prettierignore` block
@@ -594,31 +633,5 @@ function detectGitState(root: string): Ctx['git'] {
     top: fallbackTop,
     hasCommits: false,
     branch: null,
-  };
-}
-
-/**
- * Profiles a repo into the `ctx` every module's `defaultEnabled()` and `plan()` decides
- * from. Read-only: nothing in this file may write.
- */
-export function detect(root: string): Ctx {
-  const gitState = detectGitState(root);
-  const rootPkg = readJson(join(root, 'package.json'));
-  const packages = listWorkspacePackages(root);
-  const changesets = detectChangesets(root, rootPkg);
-
-  return {
-    root,
-    git: gitState,
-    packageManager: detectPackageManager(root, rootPkg),
-    rootPkg,
-    isMonorepo: packages.length > 0,
-    packages,
-    targets: buildTargets(root, rootPkg, packages),
-    typescript: detectTypescript(root, rootPkg, packages),
-    prettier: detectPrettier(root, rootPkg),
-    changesets,
-    pnpmCatalogModeStrict: detectPnpmCatalogModeStrict(root),
-    claude: detectClaudeState(root),
   };
 }

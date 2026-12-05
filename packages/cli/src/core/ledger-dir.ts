@@ -2,6 +2,15 @@ import { DEFAULT_LEDGER_DIR } from '@houserules/payload/entry-ledger';
 
 import type { Ctx } from '../detect.js';
 
+// Matched against a plugin entry's last path segment rather than its full name, because an
+// entry may be an npm name (`@houserules/plugin-backlog`) or a repo-relative path
+// (`packages/plugin-backlog`), and both end in the package directory.
+const LEDGER_CONSUMER_PLUGINS: ReadonlySet<string> = new Set([
+  'plugin-backlog',
+  'plugin-decisions',
+  'plugin-github',
+]);
+
 /**
  * The repo-relative ledger directory, or null when houserules must not manage it.
  *
@@ -23,15 +32,6 @@ export function ledgerDirFor(ctx: Ctx): string | null {
   }
   return normalized.split('/').includes('..') ? null : normalized;
 }
-
-// Matched against a plugin entry's last path segment rather than its full name, because an
-// entry may be an npm name (`@houserules/plugin-backlog`) or a repo-relative path
-// (`packages/plugin-backlog`), and both end in the package directory.
-const LEDGER_CONSUMER_PLUGINS = new Set([
-  'plugin-backlog',
-  'plugin-decisions',
-  'plugin-github',
-]);
 
 /**
  * Whether anything in this install writes into the ledger directory: one of the

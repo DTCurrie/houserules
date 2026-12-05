@@ -36,73 +36,6 @@ import { readCorpus } from './report/transcript-events.js';
 
 const SINCE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
-function parseSince(since: string): number {
-  const parsed = SINCE_PATTERN.test(since) ? Date.parse(since) : Number.NaN;
-  if (Number.isNaN(parsed))
-    throw new HouseError(
-      `--since expects a date as YYYY-MM-DD, got "${since}".`,
-    );
-  return parsed;
-}
-
-function isoDay(ts: number): string {
-  return new Date(ts).toISOString().slice(0, 10);
-}
-
-/** Renders every section of a document, one blank line between sections. */
-function renderDocument(document: ReportDocument): string[] {
-  const sections = [
-    renderTokenUsage(deserializeTokenUsage(document.tokens)),
-    renderHookHealth(document.hooks),
-    renderGuardEfficacy(document.guard),
-    renderSkillAdoption(document.skills),
-    renderSkillOutcomes(
-      document.outcomes.changesets,
-      document.outcomes.ledgers,
-    ),
-    renderFriction(document.friction),
-    renderBashWall(document.bashWall),
-    renderArtifactEpisodes(document.artifacts),
-    renderResidentContext(document.residentContext),
-    renderKitVersions(document.kitVersions),
-  ];
-  return sections
-    .filter((section) => section.length > 0)
-    .flatMap((section, index) => (index === 0 ? section : ['', ...section]));
-}
-
-function reportImports(paths: string[], flags: Flags): number {
-  if (
-    flags.since !== undefined ||
-    flags.export !== undefined ||
-    flags.slug?.length
-  )
-    throw new HouseError(
-      '--since, --export, and --slug do not apply to an import.',
-    );
-  const documents = readImportFiles(paths);
-  if (flags.json) {
-    json(documents);
-    return 0;
-  }
-  const labels = documents.map((document) => document.meta.label);
-  const [only] = documents;
-  if (documents.length === 1 && only) {
-    const version = only.meta.cliVersion
-      ? ` (houserules ${only.meta.cliVersion})`
-      : '';
-    console.log(
-      `\n=== houserules report — import ${only.meta.label}${version} ===\n`,
-    );
-    console.log(renderDocument(only).join('\n'));
-  } else {
-    console.log(`\n=== houserules report — ${labels.join(' vs ')} ===\n`);
-    console.log(renderComparison(documents).join('\n'));
-  }
-  console.log('');
-  return 0;
-}
-
 /**
  * Read-only transcript telemetry with three paths. The live path reads this repo's session
  * logs, including subagent transcripts folded into their parent session, and prints one
@@ -187,6 +120,73 @@ export async function report(dir: string, flags: Flags): Promise<number> {
     return 0;
   }
   if (!cutEverySession) console.log(renderDocument(document).join('\n'));
+  console.log('');
+  return 0;
+}
+
+function parseSince(since: string): number {
+  const parsed = SINCE_PATTERN.test(since) ? Date.parse(since) : Number.NaN;
+  if (Number.isNaN(parsed))
+    throw new HouseError(
+      `--since expects a date as YYYY-MM-DD, got "${since}".`,
+    );
+  return parsed;
+}
+
+function isoDay(ts: number): string {
+  return new Date(ts).toISOString().slice(0, 10);
+}
+
+/** Renders every section of a document, one blank line between sections. */
+function renderDocument(document: ReportDocument): string[] {
+  const sections = [
+    renderTokenUsage(deserializeTokenUsage(document.tokens)),
+    renderHookHealth(document.hooks),
+    renderGuardEfficacy(document.guard),
+    renderSkillAdoption(document.skills),
+    renderSkillOutcomes(
+      document.outcomes.changesets,
+      document.outcomes.ledgers,
+    ),
+    renderFriction(document.friction),
+    renderBashWall(document.bashWall),
+    renderArtifactEpisodes(document.artifacts),
+    renderResidentContext(document.residentContext),
+    renderKitVersions(document.kitVersions),
+  ];
+  return sections
+    .filter((section) => section.length > 0)
+    .flatMap((section, index) => (index === 0 ? section : ['', ...section]));
+}
+
+function reportImports(paths: string[], flags: Flags): number {
+  if (
+    flags.since !== undefined ||
+    flags.export !== undefined ||
+    flags.slug?.length
+  )
+    throw new HouseError(
+      '--since, --export, and --slug do not apply to an import.',
+    );
+  const documents = readImportFiles(paths);
+  if (flags.json) {
+    json(documents);
+    return 0;
+  }
+  const labels = documents.map((document) => document.meta.label);
+  const [only] = documents;
+  if (documents.length === 1 && only) {
+    const version = only.meta.cliVersion
+      ? ` (houserules ${only.meta.cliVersion})`
+      : '';
+    console.log(
+      `\n=== houserules report — import ${only.meta.label}${version} ===\n`,
+    );
+    console.log(renderDocument(only).join('\n'));
+  } else {
+    console.log(`\n=== houserules report — ${labels.join(' vs ')} ===\n`);
+    console.log(renderComparison(documents).join('\n'));
+  }
   console.log('');
   return 0;
 }

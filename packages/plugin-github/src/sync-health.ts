@@ -24,6 +24,48 @@ interface ParsedOutcome {
   pending: { backlog: number; decisions: number } | null;
 }
 
+/**
+ * Reports how the last background ledger push ended, read from the hook's log.
+ *
+ * Prints nothing when sync is not allowed here: no enable token in the ledger directory, or
+ * `projects.autoSync` set to false. A failed last push is one WARN naming its time, error,
+ * pending counts, and the dry-run command to inspect it. Reads only, never spawns, never throws.
+ */
+export function checkSyncHealth(ctx: Ctx): CheckResult {
+  const findings: Finding[] = [];
+  const readouts: string[] = [];
+
+  if (ctx.claude.houseConfig?.projects?.autoSync === false)
+    return { findings, readouts };
+  const ledgers = resolveLedgerDir(
+    ctx.root,
+    ctx.claude.houseConfig?.ledgers?.dir,
+  );
+  if (!existsSync(resolve(ledgers, PROJECTS_ENABLE_TOKEN))) {
+    return { findings, readouts };
+  }
+
+  const log = readLog(resolve(ctx.root, PUSH_LOG_PATH));
+  const outcome = log === null ? null : lastOutcome(log);
+  if (outcome === null) {
+    readouts.push('projects: no ledger push is recorded yet');
+    return { findings, readouts };
+  }
+
+  if (outcome.exitCode === 0) {
+    readouts.push(
+      `projects: last ledger push succeeded at ${outcome.at}, ${describePending(outcome.pending)}`,
+    );
+    return { findings, readouts };
+  }
+
+  findings.push({
+    level: 'WARN',
+    msg: `projects: last ledger push failed at ${outcome.at} (exit ${outcome.exitCode}): ${outcome.error ?? 'no error was recorded'}. ${describePending(outcome.pending)}. Inspect with \`${INSPECT_COMMAND}\`.`,
+  });
+  return { findings, readouts };
+}
+
 /** Mirrors `ledgerDir` in `entry-ledger.mts`: a configured dir outside the root falls back. */
 function resolveLedgerDir(
   root: string,
@@ -83,46 +125,4 @@ function readLog(path: string): string | null {
   } catch {
     return null;
   }
-}
-
-/**
- * Reports how the last background ledger push ended, read from the hook's log.
- *
- * Prints nothing when sync is not allowed here: no enable token in the ledger directory, or
- * `projects.autoSync` set to false. A failed last push is one WARN naming its time, error,
- * pending counts, and the dry-run command to inspect it. Reads only, never spawns, never throws.
- */
-export function checkSyncHealth(ctx: Ctx): CheckResult {
-  const findings: Finding[] = [];
-  const readouts: string[] = [];
-
-  if (ctx.claude.houseConfig?.projects?.autoSync === false)
-    return { findings, readouts };
-  const ledgers = resolveLedgerDir(
-    ctx.root,
-    ctx.claude.houseConfig?.ledgers?.dir,
-  );
-  if (!existsSync(resolve(ledgers, PROJECTS_ENABLE_TOKEN))) {
-    return { findings, readouts };
-  }
-
-  const log = readLog(resolve(ctx.root, PUSH_LOG_PATH));
-  const outcome = log === null ? null : lastOutcome(log);
-  if (outcome === null) {
-    readouts.push('projects: no ledger push is recorded yet');
-    return { findings, readouts };
-  }
-
-  if (outcome.exitCode === 0) {
-    readouts.push(
-      `projects: last ledger push succeeded at ${outcome.at}, ${describePending(outcome.pending)}`,
-    );
-    return { findings, readouts };
-  }
-
-  findings.push({
-    level: 'WARN',
-    msg: `projects: last ledger push failed at ${outcome.at} (exit ${outcome.exitCode}): ${outcome.error ?? 'no error was recorded'}. ${describePending(outcome.pending)}. Inspect with \`${INSPECT_COMMAND}\`.`,
-  });
-  return { findings, readouts };
 }

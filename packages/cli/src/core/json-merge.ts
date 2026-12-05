@@ -63,9 +63,11 @@ export function deepRemove(target: JsonObject, patch: JsonObject): JsonObject {
       if (Object.keys(removed).length === 0) delete result[key];
       else result[key] = removed;
     } else if (Array.isArray(current) && Array.isArray(patchValue)) {
-      const kept = current.filter(
-        (el) => !patchValue.some((p) => dequal(p, el)),
-      );
+      const kept: JsonValue[] = [];
+      for (const el of current) {
+        if (patchValue.some((p) => dequal(p, el))) continue;
+        kept.push(el);
+      }
       if (kept.length === 0) delete result[key];
       else result[key] = kept;
     } else if (key in result) {

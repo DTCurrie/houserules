@@ -26,6 +26,7 @@ Assembles payload-dist/ and rewrites cross-package imports. Run it after a plugi
 Exits 0 after writing the sidecar, or 1 with the reason on stderr.`;
 
 const arg = process.argv[2];
+const payloadRoot = join(process.cwd(), arg ?? DEFAULT_PAYLOAD_ROOT);
 
 if (arg === '--help' || arg === '-h') {
   console.log(USAGE);
@@ -39,8 +40,6 @@ if (arg?.startsWith('-')) {
   console.error(`houserules-payload: unknown option "${arg}"\n\n${USAGE}`);
   process.exit(1);
 }
-
-const payloadRoot = join(process.cwd(), arg ?? DEFAULT_PAYLOAD_ROOT);
 
 try {
   assemblePayload(payloadRoot, process.cwd());

@@ -1,5 +1,48 @@
 import { hookCommand, type HookFallback } from './hook-wiring.js';
 
+const kitScriptRe = /([\w-]+\.mjs)\b/g;
+
+// Every command format houserules has ever emitted, oldest first, before hookCommand grew a
+// guard. Kept as exact whitespace-normalized strings, since the shape check below only covers
+// the current guarded form.
+const kitStockFormats: ((basename: string) => string)[] = [
+  (name) => `node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}"`,
+  // The guarded wrapper before the 2026-08-20 sweep moved the fallback to stderr. Installs
+  // updated before that carry this form, and it is the population issue 86 was filed about.
+  (name) =>
+    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || echo "[houserules] ${name} missing. Run: npx houserules update"`,
+  // The same wrapper from before the agent-kit to houserules rename.
+  (name) =>
+    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || echo "[kit] ${name} missing — run: npx agent-kit update"`,
+  // The pre-rename wrapper after its message was reworded and before the houserules rename.
+  (name) =>
+    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || echo "[kit] ${name} missing. Run: npx agent-kit update"`,
+  // The em-dash wrapper with a stdout echo, stock just before the 2026-08-20 sweep. Installs
+  // last updated then still carry it.
+  (name) =>
+    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || echo "[houserules] ${name} missing — run: npx houserules update"`,
+  // The guard wrapper from before its notice said the call is blocked.
+  (name) =>
+    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || { echo "[houserules] ${name} missing. Run: npx houserules update" >&2; exit 1; }`,
+  // The hint and guard wrappers from before their notices named the dependency install
+  // instead of `npx houserules update`.
+  (name) =>
+    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || { echo "[houserules] ${name} missing. Run: npx houserules update"; exit 0; }`,
+  (name) =>
+    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || { echo "[houserules] ${name} is missing, so this call is blocked. Restore it from your terminal: npx houserules update" >&2; exit 1; }`,
+];
+
+// A placeholder basename, standing in for hookCommand's own scriptName parameter so the shape
+// pattern below is derived from hookCommand's actual output rather than a second, hand-copied
+// literal that could drift from it.
+const SHAPE_PLACEHOLDER = 'ZZZKITSCRIPTPLACEHOLDERZZZ';
+
+const HOOK_FALLBACKS: HookFallback[] = ['guard', 'hint', 'silent', 'bootstrap'];
+
+// Keys houserules contributes as one scalar or object rather than a list, so the
+// array-append rules do not fit them. Set only when the user has none.
+const SINGLE_VALUE_KEYS = ['statusLine'] as const;
+
 export interface HookEntry {
   type: 'command';
   command: string;
@@ -16,8 +59,8 @@ export interface HookEntry {
 }
 
 export interface HookGroup {
-  matcher?: string;
   hooks: HookEntry[];
+  matcher?: string;
 }
 
 export interface Permissions {
@@ -63,68 +106,11 @@ export interface SettingsSignature {
   permissions: string[];
 }
 
-const KIT_SCRIPT_RE = /([\w-]+\.mjs)\b/g;
-
-function normalizeCommand(cmd: unknown): string {
-  return String(cmd ?? '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function kitBasenames(cmd: unknown): string[] {
-  return [...String(cmd ?? '').matchAll(KIT_SCRIPT_RE)].map((m) => m[1]!);
-}
-
-// Every command format houserules has ever emitted, oldest first, before hookCommand grew a
-// guard. Kept as exact whitespace-normalized strings, since the shape check below only covers
-// the current guarded form.
-const KIT_STOCK_FORMATS: ((basename: string) => string)[] = [
-  (name) => `node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}"`,
-  // The guarded wrapper before the 2026-08-20 sweep moved the fallback to stderr. Installs
-  // updated before that carry this form, and it is the population issue 86 was filed about.
-  (name) =>
-    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || echo "[houserules] ${name} missing. Run: npx houserules update"`,
-  // The same wrapper from before the agent-kit to houserules rename.
-  (name) =>
-    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || echo "[kit] ${name} missing — run: npx agent-kit update"`,
-  // The pre-rename wrapper after its message was reworded and before the houserules rename.
-  (name) =>
-    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || echo "[kit] ${name} missing. Run: npx agent-kit update"`,
-  // The em-dash wrapper with a stdout echo, stock just before the 2026-08-20 sweep. Installs
-  // last updated then still carry it.
-  (name) =>
-    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || echo "[houserules] ${name} missing — run: npx houserules update"`,
-  // The guard wrapper from before its notice said the call is blocked.
-  (name) =>
-    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || { echo "[houserules] ${name} missing. Run: npx houserules update" >&2; exit 1; }`,
-  // The hint and guard wrappers from before their notices named the dependency install
-  // instead of `npx houserules update`.
-  (name) =>
-    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || { echo "[houserules] ${name} missing. Run: npx houserules update"; exit 0; }`,
-  (name) =>
-    `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${name}" || { echo "[houserules] ${name} is missing, so this call is blocked. Restore it from your terminal: npx houserules update" >&2; exit 1; }`,
-];
-
-// A placeholder basename, standing in for hookCommand's own scriptName parameter so the shape
-// pattern below is derived from hookCommand's actual output rather than a second, hand-copied
-// literal that could drift from it.
-const SHAPE_PLACEHOLDER = 'ZZZKITSCRIPTPLACEHOLDERZZZ';
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-const HOOK_FALLBACKS: HookFallback[] = ['guard', 'hint', 'silent', 'bootstrap'];
-
-function stockShapePatterns(): RegExp[] {
-  return HOOK_FALLBACKS.map((fallback) => {
-    const template = normalizeCommand(hookCommand(SHAPE_PLACEHOLDER, fallback));
-    const withCapture = escapeRegExp(template)
-      .split(SHAPE_PLACEHOLDER)
-      .join('([\\w-]+\\.mjs)');
-    return new RegExp(`^${withCapture}$`);
-  });
-}
+type HookMatch =
+  | { kind: 'none' }
+  | { kind: 'exact' }
+  | { kind: 'stock-upgrade'; hook: HookEntry }
+  | { kind: 'user-variant' };
 
 /**
  * True when `command` is a form houserules itself would emit to run `scriptBasename`: the
@@ -139,7 +125,7 @@ export function isKitStockCommand(
 ): boolean {
   const normalized = normalizeCommand(command);
   if (
-    KIT_STOCK_FORMATS.some(
+    kitStockFormats.some(
       (f) => normalizeCommand(f(scriptBasename)) === normalized,
     )
   )
@@ -147,146 +133,6 @@ export function isKitStockCommand(
   return stockShapePatterns().some(
     (pattern) => pattern.exec(normalized)?.[1] === scriptBasename,
   );
-}
-
-type HookMatch =
-  | { kind: 'none' }
-  | { kind: 'exact' }
-  | { kind: 'stock-upgrade'; hook: HookEntry }
-  | { kind: 'user-variant' };
-
-function matchExistingHook(
-  existingGroups: HookGroup[] | undefined,
-  candidateCommand: string,
-): HookMatch {
-  const normalized = normalizeCommand(candidateCommand);
-  const candidateBases = kitBasenames(candidateCommand);
-  for (const group of existingGroups ?? []) {
-    for (const hook of group?.hooks ?? []) {
-      if (normalizeCommand(hook.command) === normalized)
-        return { kind: 'exact' };
-    }
-  }
-  for (const group of existingGroups ?? []) {
-    for (const hook of group?.hooks ?? []) {
-      const matchedBase = kitBasenames(hook.command).find((b) =>
-        candidateBases.includes(b),
-      );
-      if (!matchedBase) continue;
-      if (isKitStockCommand(hook.command, matchedBase))
-        return { kind: 'stock-upgrade', hook };
-      return { kind: 'user-variant' };
-    }
-  }
-  return { kind: 'none' };
-}
-
-// Keys houserules contributes as one scalar or object rather than a list, so the
-// array-append rules do not fit them. Set only when the user has none.
-const SINGLE_VALUE_KEYS = ['statusLine'] as const;
-
-/** Sets a single-value key only when the user has none yet — never clobbers one they set. */
-function mergeSingleValueKeys(
-  merged: Settings,
-  fragment: SettingsFragment,
-  changes: SettingsChange[],
-): void {
-  for (const key of SINGLE_VALUE_KEYS) {
-    if (fragment[key] === undefined) continue;
-    if (merged[key] !== undefined) continue;
-    merged[key] = structuredClone(fragment[key]);
-    changes.push({ kind: key, detail: 'set (was unset)' });
-  }
-}
-
-/** Adds each fragment permission entry as a set-union on exact strings, per allow/deny/ask list. */
-function mergePermissions(
-  merged: Settings,
-  fragment: SettingsFragment,
-  changes: SettingsChange[],
-): void {
-  for (const list of ['allow', 'deny', 'ask'] as const) {
-    const additions = fragment.permissions?.[list];
-    if (!additions?.length) continue;
-    merged.permissions ??= {};
-    merged.permissions[list] ??= [];
-    const present = new Set(merged.permissions[list]);
-    for (const entry of additions) {
-      if (present.has(entry)) continue;
-      merged.permissions[list].push(entry);
-      present.add(entry);
-      changes.push({ kind: 'permission', detail: `${list}: ${entry}` });
-    }
-  }
-}
-
-/**
- * Adds each fragment hook, upgrading a byte-for-byte historical stock command in place and
- * leaving a user's edited variant or an already-present houserules hook untouched.
- */
-function mergeHooks(
-  merged: Settings,
-  fragment: SettingsFragment,
-  changes: SettingsChange[],
-): void {
-  for (const [event, groups] of Object.entries(fragment.hooks ?? {})) {
-    for (const group of groups) {
-      for (const hook of group.hooks ?? []) {
-        const match = matchExistingHook(merged.hooks?.[event], hook.command);
-        if (match.kind === 'exact' || match.kind === 'user-variant') continue;
-        if (match.kind === 'stock-upgrade') {
-          const base = kitBasenames(hook.command)[0] ?? '';
-          match.hook.command = hook.command;
-          changes.push({
-            kind: 'hook',
-            detail: `${event}${group.matcher ? `(${group.matcher})` : ''}: ${base} (upgraded)`,
-          });
-          continue;
-        }
-        merged.hooks ??= {};
-        merged.hooks[event] ??= [];
-        // Reuse an existing group with the same matcher so the file stays tidy.
-        function matcherOf(g: HookGroup) {
-          return g.matcher ?? null;
-        }
-        let target = merged.hooks[event].find(
-          (g) => matcherOf(g) === (group.matcher ?? null),
-        );
-        if (!target) {
-          target =
-            group.matcher !== undefined
-              ? { matcher: group.matcher, hooks: [] }
-              : { hooks: [] };
-          merged.hooks[event].push(target);
-        }
-        target.hooks ??= [];
-        target.hooks.push(structuredClone(hook));
-        const base =
-          kitBasenames(hook.command)[0] ??
-          normalizeCommand(hook.command).slice(0, 40);
-        changes.push({
-          kind: 'hook',
-          detail: `${event}${group.matcher ? `(${group.matcher})` : ''}: ${base}`,
-        });
-      }
-    }
-  }
-}
-
-/**
- * Every hook entry across a fragment list, flattened with the event it belongs to.
- *
- * The settings hook shape nests four deep, fragment to event to group to hook, and two
- * callers walked all four inline. Flattening once keeps each caller at one level and means
- * a change to the shape has one place to land rather than two.
- */
-function* eachHook(
-  fragments: SettingsFragment[],
-): Generator<{ event: string; group: HookGroup; hook: HookEntry }> {
-  for (const fragment of fragments)
-    for (const [event, groups] of Object.entries(fragment.hooks ?? {}))
-      for (const group of groups ?? [])
-        for (const hook of group.hooks ?? []) yield { event, group, hook };
 }
 
 /**
@@ -298,7 +144,7 @@ function* eachHook(
  * already present when an existing command normalizes to the same string or mentions the
  * same houserules script basename, and a user's edited variant always wins over houserules' stock
  * version. The one exception is an existing command that is byte-for-byte a known
- * historical stock form (see `KIT_STOCK_FORMATS`), which houserules upgrades in place and
+ * historical stock form (see `kitStockFormats`), which houserules upgrades in place and
  * reports. Everything else in the file passes through untouched.
  */
 export function mergeSettings(
@@ -333,15 +179,20 @@ export function removeHooksByScript(
   for (const [event, groups] of Object.entries(merged.hooks)) {
     const keptGroups: HookGroup[] = [];
     for (const group of groups ?? []) {
-      const keptHooks = (group?.hooks ?? []).filter((hook) => {
-        const hit = kitBasenames(hook.command).find((b) => targets.has(b));
-        if (hit)
-          changes.push({
-            kind: 'remove-hook',
-            detail: `${event}${group.matcher ? `(${group.matcher})` : ''}: ${hit}`,
-          });
-        return !hit;
-      });
+      const keptHooks: HookEntry[] = [];
+      for (const hook of group?.hooks ?? []) {
+        const hit = kitBasenames(hook.command).find((basename) =>
+          targets.has(basename),
+        );
+        if (!hit) {
+          keptHooks.push(hook);
+          continue;
+        }
+        changes.push({
+          kind: 'remove-hook',
+          detail: `${event}${group.matcher ? `(${group.matcher})` : ''}: ${hit}`,
+        });
+      }
       if (keptHooks.length) keptGroups.push({ ...group, hooks: keptHooks });
     }
     if (keptGroups.length) merged.hooks[event] = keptGroups;
@@ -509,4 +360,158 @@ export function parseSettingsText(text: string): Settings {
 
 export function renderSettings(settings: Settings): string {
   return `${JSON.stringify(settings, null, 2)}\n`;
+}
+
+function normalizeCommand(cmd: unknown): string {
+  return String(cmd ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function kitBasenames(cmd: unknown): string[] {
+  return [...String(cmd ?? '').matchAll(kitScriptRe)].map((m) => m[1]!);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function stockShapePatterns(): RegExp[] {
+  return HOOK_FALLBACKS.map((fallback) => {
+    const template = normalizeCommand(hookCommand(SHAPE_PLACEHOLDER, fallback));
+    const withCapture = escapeRegExp(template)
+      .split(SHAPE_PLACEHOLDER)
+      .join('([\\w-]+\\.mjs)');
+    return new RegExp(`^${withCapture}$`);
+  });
+}
+
+function matchExistingHook(
+  existingGroups: HookGroup[] | undefined,
+  candidateCommand: string,
+): HookMatch {
+  const normalized = normalizeCommand(candidateCommand);
+  const candidateBases = kitBasenames(candidateCommand);
+  for (const group of existingGroups ?? []) {
+    for (const hook of group?.hooks ?? []) {
+      if (normalizeCommand(hook.command) === normalized)
+        return { kind: 'exact' };
+    }
+  }
+  for (const group of existingGroups ?? []) {
+    for (const hook of group?.hooks ?? []) {
+      const matchedBase = kitBasenames(hook.command).find((b) =>
+        candidateBases.includes(b),
+      );
+      if (!matchedBase) continue;
+      if (isKitStockCommand(hook.command, matchedBase))
+        return { kind: 'stock-upgrade', hook };
+      return { kind: 'user-variant' };
+    }
+  }
+  return { kind: 'none' };
+}
+
+/** Sets a single-value key only when the user has none yet — never clobbers one they set. */
+function mergeSingleValueKeys(
+  merged: Settings,
+  fragment: SettingsFragment,
+  changes: SettingsChange[],
+): void {
+  for (const key of SINGLE_VALUE_KEYS) {
+    if (fragment[key] === undefined) continue;
+    if (merged[key] !== undefined) continue;
+    merged[key] = structuredClone(fragment[key]);
+    changes.push({ kind: key, detail: 'set (was unset)' });
+  }
+}
+
+/** Adds each fragment permission entry as a set-union on exact strings, per allow/deny/ask list. */
+function mergePermissions(
+  merged: Settings,
+  fragment: SettingsFragment,
+  changes: SettingsChange[],
+): void {
+  for (const list of ['allow', 'deny', 'ask'] as const) {
+    const additions = fragment.permissions?.[list];
+    if (!additions?.length) continue;
+    merged.permissions ??= {};
+    merged.permissions[list] ??= [];
+    const present = new Set(merged.permissions[list]);
+    for (const entry of additions) {
+      if (present.has(entry)) continue;
+      merged.permissions[list].push(entry);
+      present.add(entry);
+      changes.push({ kind: 'permission', detail: `${list}: ${entry}` });
+    }
+  }
+}
+
+/**
+ * Adds each fragment hook, upgrading a byte-for-byte historical stock command in place and
+ * leaving a user's edited variant or an already-present houserules hook untouched.
+ */
+function mergeHooks(
+  merged: Settings,
+  fragment: SettingsFragment,
+  changes: SettingsChange[],
+): void {
+  for (const [event, groups] of Object.entries(fragment.hooks ?? {})) {
+    for (const group of groups) {
+      for (const hook of group.hooks ?? []) {
+        const match = matchExistingHook(merged.hooks?.[event], hook.command);
+        if (match.kind === 'exact' || match.kind === 'user-variant') continue;
+        if (match.kind === 'stock-upgrade') {
+          const base = kitBasenames(hook.command)[0] ?? '';
+          match.hook.command = hook.command;
+          changes.push({
+            kind: 'hook',
+            detail: `${event}${group.matcher ? `(${group.matcher})` : ''}: ${base} (upgraded)`,
+          });
+          continue;
+        }
+        merged.hooks ??= {};
+        merged.hooks[event] ??= [];
+        // Reuse an existing group with the same matcher so the file stays tidy.
+        function matcherOf(g: HookGroup) {
+          return g.matcher ?? null;
+        }
+        let target = merged.hooks[event].find(
+          (g) => matcherOf(g) === (group.matcher ?? null),
+        );
+        if (!target) {
+          target =
+            group.matcher !== undefined
+              ? { matcher: group.matcher, hooks: [] }
+              : { hooks: [] };
+          merged.hooks[event].push(target);
+        }
+        target.hooks ??= [];
+        target.hooks.push(structuredClone(hook));
+        const base =
+          kitBasenames(hook.command)[0] ??
+          normalizeCommand(hook.command).slice(0, 40);
+        changes.push({
+          kind: 'hook',
+          detail: `${event}${group.matcher ? `(${group.matcher})` : ''}: ${base}`,
+        });
+      }
+    }
+  }
+}
+
+/**
+ * Every hook entry across a fragment list, flattened with the event it belongs to.
+ *
+ * The settings hook shape nests four deep, fragment to event to group to hook, and two
+ * callers walked all four inline. Flattening once keeps each caller at one level and means
+ * a change to the shape has one place to land rather than two.
+ */
+function* eachHook(
+  fragments: SettingsFragment[],
+): Generator<{ event: string; group: HookGroup; hook: HookEntry }> {
+  for (const fragment of fragments)
+    for (const [event, groups] of Object.entries(fragment.hooks ?? {}))
+      for (const group of groups ?? [])
+        for (const hook of group.hooks ?? []) yield { event, group, hook };
 }

@@ -26,6 +26,8 @@ const INSTALLED_CHANGESETS_CLI = dirname(
 
 const PACKAGE_DIRS = ['games/cityville', 'apps/studio'];
 
+const PROMPT_AT = '2026-01-01T01:00:00.000Z';
+
 /** The shared fixture's packages are private, which the gate skips, so each test flips them. */
 function installChangesets(): string {
   const root = useInstalledRepo('pnpm-monorepo', {
@@ -63,6 +65,152 @@ function writeToolFragment(root: string, manifestIgnoreKeys: string[]): void {
 
 function words(n: number): string {
   return Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
+}
+
+function payloadWithTools(root: string, toolNames: string[]): string {
+  const path = join(root, 'transcript.jsonl');
+  const records = [
+    { type: 'user', message: { role: 'user', content: 'do the thing' } },
+    {
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        content: toolNames.map((name, i) => ({
+          type: 'tool_use',
+          id: `toolu_${i}`,
+          name,
+          input: {},
+        })),
+      },
+    },
+  ];
+  writeFileSync(path, records.map((r) => JSON.stringify(r)).join('\n'));
+  return JSON.stringify({ transcript_path: path });
+}
+
+function declareStudioOnly(root: string): void {
+  writeFileSync(
+    join(root, '.changeset/kit-studio.md'),
+    '---\n"@fix/studio": patch\n---\n\nMore.\n',
+  );
+}
+
+function touchCityville(root: string): void {
+  appendFileSync(
+    join(root, 'games/cityville/src/game.ts'),
+    'export const x = 1;\n',
+  );
+}
+
+function writeIgnore(root: string, ignore: string[]): void {
+  writeIgnoreWithoutChangesets(root, ignore);
+  linkInstalledChangesetsCli(root, INSTALLED_CHANGESETS_CLI);
+}
+
+function writeIgnoreWithoutChangesets(root: string, ignore: string[]): void {
+  writeFileSync(
+    join(root, '.changeset/config.json'),
+    JSON.stringify({ ignore }),
+  );
+  runIn(root, 'git', ['add', '-A']);
+  runIn(root, 'git', ['commit', '-qm', 'chore: changesets config']);
+}
+
+function transcript(root: string, timestamp: string | undefined): string {
+  const path = join(root, 'transcript.jsonl');
+  const records = [
+    {
+      type: 'user',
+      timestamp,
+      message: { role: 'user', content: 'do the thing' },
+    },
+    {
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'toolu_0', name: 'Edit', input: {} }],
+      },
+    },
+  ];
+  writeFileSync(path, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  return JSON.stringify({ transcript_path: path });
+}
+
+function driftedWithChangesetAt(at: Date): string {
+  const root = installChangesets();
+  appendFileSync(
+    join(root, 'apps/studio/src/main.ts'),
+    'export const two = 2;\n',
+  );
+  const file = join(root, '.changeset/kit-drift.md');
+  writeFileSync(file, '---\n"@fix/cityville": patch\n---\n\nMore.\n');
+  utimesSync(file, at, at);
+  return root;
+}
+
+function toolUse(id: string, name: string, filePath: string) {
+  return {
+    type: 'assistant',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'tool_use', id, name, input: { file_path: filePath } }],
+    },
+  };
+}
+
+function rejection(id: string) {
+  return {
+    type: 'user',
+    permissionDecision: { decision: 'reject' },
+    message: {
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: id,
+          is_error: true,
+          content: 'The user rejected this tool use.',
+        },
+      ],
+    },
+  };
+}
+
+function acceptance(id: string) {
+  return {
+    type: 'user',
+    message: {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }],
+    },
+  };
+}
+
+function payloadFor(root: string, records: object[]): string {
+  const path = join(root, 'transcript.jsonl');
+  const prompt = {
+    type: 'user',
+    timestamp: PROMPT_AT,
+    message: { role: 'user', content: 'do the thing' },
+  };
+  writeFileSync(
+    path,
+    [prompt, ...records].map((r) => JSON.stringify(r)).join('\n') + '\n',
+  );
+  return JSON.stringify({ transcript_path: path });
+}
+
+function driftedRepo(): string {
+  const root = installChangesets();
+  appendFileSync(
+    join(root, 'apps/studio/src/main.ts'),
+    'export const two = 2;\n',
+  );
+  writeFileSync(
+    join(root, '.changeset/kit-drift.md'),
+    '---\n"@fix/cityville": patch\n---\n\nMore.\n',
+  );
+  return root;
 }
 
 describe('parseDeclaredPackages', () => {
@@ -517,41 +665,7 @@ describe('changeset-gate.mjs', () => {
   });
 });
 
-function driftedRepo(): string {
-  const root = installChangesets();
-  appendFileSync(
-    join(root, 'apps/studio/src/main.ts'),
-    'export const two = 2;\n',
-  );
-  writeFileSync(
-    join(root, '.changeset/kit-drift.md'),
-    '---\n"@fix/cityville": patch\n---\n\nMore.\n',
-  );
-  return root;
-}
-
 describe('changeset-gate.mjs, turn tool uses', () => {
-  function payloadWithTools(root: string, toolNames: string[]): string {
-    const path = join(root, 'transcript.jsonl');
-    const records = [
-      { type: 'user', message: { role: 'user', content: 'do the thing' } },
-      {
-        type: 'assistant',
-        message: {
-          role: 'assistant',
-          content: toolNames.map((name, i) => ({
-            type: 'tool_use',
-            id: `toolu_${i}`,
-            name,
-            input: {},
-          })),
-        },
-      },
-    ];
-    writeFileSync(path, records.map((r) => JSON.stringify(r)).join('\n'));
-    return JSON.stringify({ transcript_path: path });
-  }
-
   it('exits 0 silently on a drifted repo when the turn used only Read', () => {
     const root = driftedRepo();
 
@@ -609,34 +723,6 @@ describe('changeset-gate.mjs, live background work', () => {
 });
 
 describe('changeset-gate.mjs, packages and files that ship nothing', () => {
-  function declareStudioOnly(root: string): void {
-    writeFileSync(
-      join(root, '.changeset/kit-studio.md'),
-      '---\n"@fix/studio": patch\n---\n\nMore.\n',
-    );
-  }
-
-  function touchCityville(root: string): void {
-    appendFileSync(
-      join(root, 'games/cityville/src/game.ts'),
-      'export const x = 1;\n',
-    );
-  }
-
-  function writeIgnore(root: string, ignore: string[]): void {
-    writeIgnoreWithoutChangesets(root, ignore);
-    linkInstalledChangesetsCli(root, INSTALLED_CHANGESETS_CLI);
-  }
-
-  function writeIgnoreWithoutChangesets(root: string, ignore: string[]): void {
-    writeFileSync(
-      join(root, '.changeset/config.json'),
-      JSON.stringify({ ignore }),
-    );
-    runIn(root, 'git', ['add', '-A']);
-    runIn(root, 'git', ['commit', '-qm', 'chore: changesets config']);
-  }
-
   it('exits 2 naming the install fix when the ignore list has entries and changesets is not resolvable', () => {
     const root = installChangesets();
     writeIgnoreWithoutChangesets(root, ['@fix/cityville']);
@@ -807,49 +893,11 @@ describe('changeset-gate.mjs, packages and files that ship nothing', () => {
 });
 
 describe('changeset-gate.mjs, scoping h5 to the turn', () => {
-  const LONG_AGO = new Date('2026-01-01T00:00:00.000Z');
-  const PROMPT_AT = '2026-01-01T01:00:00.000Z';
-  const AFTER_PROMPT = new Date('2026-01-01T02:00:00.000Z');
-
-  function transcript(root: string, timestamp: string | undefined): string {
-    const path = join(root, 'transcript.jsonl');
-    const records = [
-      {
-        type: 'user',
-        timestamp,
-        message: { role: 'user', content: 'do the thing' },
-      },
-      {
-        type: 'assistant',
-        message: {
-          role: 'assistant',
-          content: [
-            { type: 'tool_use', id: 'toolu_0', name: 'Edit', input: {} },
-          ],
-        },
-      },
-    ];
-    writeFileSync(
-      path,
-      records.map((r) => JSON.stringify(r)).join('\n') + '\n',
-    );
-    return JSON.stringify({ transcript_path: path });
-  }
-
-  function driftedWithChangesetAt(at: Date): string {
-    const root = installChangesets();
-    appendFileSync(
-      join(root, 'apps/studio/src/main.ts'),
-      'export const two = 2;\n',
-    );
-    const file = join(root, '.changeset/kit-drift.md');
-    writeFileSync(file, '---\n"@fix/cityville": patch\n---\n\nMore.\n');
-    utimesSync(file, at, at);
-    return root;
-  }
+  const longAgo = new Date('2026-01-01T00:00:00.000Z');
+  const afterPrompt = new Date('2026-01-01T02:00:00.000Z');
 
   it('does not judge a changeset written before the prompt', () => {
-    const root = driftedWithChangesetAt(LONG_AGO);
+    const root = driftedWithChangesetAt(longAgo);
 
     const r = runScript(root, SCRIPT, {
       input: transcript(root, PROMPT_AT),
@@ -859,7 +907,7 @@ describe('changeset-gate.mjs, scoping h5 to the turn', () => {
   });
 
   it('judges a changeset written after the prompt', () => {
-    const root = driftedWithChangesetAt(AFTER_PROMPT);
+    const root = driftedWithChangesetAt(afterPrompt);
 
     const r = runScript(root, SCRIPT, {
       input: transcript(root, PROMPT_AT),
@@ -870,10 +918,10 @@ describe('changeset-gate.mjs, scoping h5 to the turn', () => {
   });
 
   it('counts a changeset written before the prompt as covering its package', () => {
-    const root = driftedWithChangesetAt(AFTER_PROMPT);
+    const root = driftedWithChangesetAt(afterPrompt);
     const settled = join(root, '.changeset/kit-settled.md');
     writeFileSync(settled, '---\n"@fix/studio": patch\n---\n\nEarlier.\n');
-    utimesSync(settled, LONG_AGO, LONG_AGO);
+    utimesSync(settled, longAgo, longAgo);
 
     const r = runScript(root, SCRIPT, {
       input: transcript(root, PROMPT_AT),
@@ -883,7 +931,7 @@ describe('changeset-gate.mjs, scoping h5 to the turn', () => {
   });
 
   it('falls back to every branch changeset when the prompt has no timestamp', () => {
-    const root = driftedWithChangesetAt(LONG_AGO);
+    const root = driftedWithChangesetAt(longAgo);
 
     const r = runScript(root, SCRIPT, {
       input: transcript(root, undefined),
@@ -895,62 +943,6 @@ describe('changeset-gate.mjs, scoping h5 to the turn', () => {
 });
 
 describe('changeset-gate.mjs, rejected edits', () => {
-  const PROMPT_AT = '2026-01-01T01:00:00.000Z';
-
-  function toolUse(id: string, name: string, filePath: string) {
-    return {
-      type: 'assistant',
-      message: {
-        role: 'assistant',
-        content: [
-          { type: 'tool_use', id, name, input: { file_path: filePath } },
-        ],
-      },
-    };
-  }
-
-  function rejection(id: string) {
-    return {
-      type: 'user',
-      permissionDecision: { decision: 'reject' },
-      message: {
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: id,
-            is_error: true,
-            content: 'The user rejected this tool use.',
-          },
-        ],
-      },
-    };
-  }
-
-  function acceptance(id: string) {
-    return {
-      type: 'user',
-      message: {
-        role: 'user',
-        content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }],
-      },
-    };
-  }
-
-  function payloadFor(root: string, records: object[]): string {
-    const path = join(root, 'transcript.jsonl');
-    const prompt = {
-      type: 'user',
-      timestamp: PROMPT_AT,
-      message: { role: 'user', content: 'do the thing' },
-    };
-    writeFileSync(
-      path,
-      [prompt, ...records].map((r) => JSON.stringify(r)).join('\n') + '\n',
-    );
-    return JSON.stringify({ transcript_path: path });
-  }
-
   it('exits 0 on a drifted tree when the only edit of the turn was rejected', () => {
     const root = driftedRepo();
 

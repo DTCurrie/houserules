@@ -18,7 +18,7 @@ const REPO = resolve(
   '..',
   '..',
 );
-const BUILD = ensureNewestBuild('HEAD', { repoDir: REPO });
+const build = ensureNewestBuild('HEAD', { repoDir: REPO });
 
 const RUNS_PER_CASE = 2;
 const DEFAULT_CASE_TIMEOUT_MS = 60000;
@@ -50,7 +50,7 @@ describe('cli suite', () => {
   before(async () => {
     workDir = mkdtempSync(join(tmpdir(), 'bench-cli-test-'));
     suite = toBenchCases(
-      await cases({ root: BUILD.root, repoDir: REPO, workDir }),
+      await cases({ root: build.root, repoDir: REPO, workDir }),
     );
   });
 

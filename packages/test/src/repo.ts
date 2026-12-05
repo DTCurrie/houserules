@@ -17,61 +17,6 @@ import { dirname, join } from 'node:path';
 
 import { runCli, runIn } from './run.js';
 
-/**
- * Which synthetic repo shape to generate.
- *
- * - `pnpm-monorepo` is schoolyard-shaped: workspace yaml, catalog blocks with
- *   `catalogMode: strict`, empty workspace dirs, two packages whose fix scripts diverge
- *   from the root's, a changesets config and two pending changesets but no
- *   `@changesets/cli` devDependency, only settings.local.json, and no CLAUDE.md.
- * - `pnpm-flow-monorepo` covers the workspace-file shapes `pnpm-monorepo` does not: an
- *   inline flow sequence, a `**` glob whose package is nested under an intermediate
- *   directory, and a negation. Each silently produced the wrong package set before the
- *   parser fixes. `workspaces.test.ts` covers the parsers in isolation, this covers detect
- *   through to targets end to end.
- * - `npm-single` is a root package with only `lint:fix`, no TypeScript or changesets, a
- *   pre-existing settings.json carrying a user hook with odd whitespace plus permissions,
- *   and an existing CLAUDE.md.
- * - `pnpm-single` is a single-package pnpm repo with a lockfile and no workspace yaml,
- *   whose fixers are `lint:fix` plus a writing `format` alongside a separate
- *   `format:check`. The shape a past detect regression broke: `filterFlag` must be empty
- *   and the writing `format` must be detected as a fixer.
- * - `npm-single-prettier` is a minimal root package with a `lint:fix` script and a
- *   `prettier` devDependency, so `ctx.prettier` is true and the `.prettierignore`
- *   protection block plans in. It carries no lockfile, no pre-existing `CLAUDE.md`, and
- *   no pre-existing `.claude/settings.json`, unlike `npm-single`.
- * - `committed-scripts` is a pre-gitignore install: `.claude/scripts/*.mjs` and
- *   `.claude/settings.json` tracked by git, which the migration has to detect and stage
- *   out.
- * - `non-js` is a git repo with no package.json.
- */
-type RepoShape =
-  | 'pnpm-monorepo'
-  | 'pnpm-flow-monorepo'
-  | 'npm-single'
-  | 'npm-single-prettier'
-  | 'pnpm-single'
-  | 'committed-scripts'
-  | 'non-js';
-
-function write(root: string, rel: string, content: string): void {
-  const abs = join(root, rel);
-  mkdirSync(dirname(abs), { recursive: true });
-  writeFileSync(abs, content);
-}
-
-function json(value: unknown): string {
-  return `${JSON.stringify(value, null, 2)}\n`;
-}
-
-function gitInit(root: string): void {
-  runIn(root, 'git', ['init', '-q', '-b', 'main']);
-  runIn(root, 'git', ['config', 'user.email', 'kit-test@example.com']);
-  runIn(root, 'git', ['config', 'user.name', 'houserules test']);
-  runIn(root, 'git', ['add', '-A']);
-  runIn(root, 'git', ['commit', '-qm', 'fixture: initial']);
-}
-
 const PKG_SCRIPTS = {
   dev: 'vite dev',
   fix: 'wireit',
@@ -142,70 +87,54 @@ const PLUGIN_FIXTURE_PACKAGES: Partial<
   },
 };
 
-/**
- * Picks the scripts that write fixes, mirroring the single rule the fixtures above
- * exercise: a `fix` script wins outright, otherwise `lint:fix` runs alone.
- */
-function fixCommandsFor(scripts: Record<string, string>): string[] {
-  if (scripts.fix) return ['fix'];
-  return scripts['lint:fix'] ? ['lint:fix'] : [];
-}
-
-/**
- * What `init`'s own detection would have produced for `packageManager` and `targets`,
- * derived from {@link PLUGIN_FIXTURE_PACKAGES} rather than restated, since that table is
- * the same data `buildRepo` writes to disk for these shapes.
- */
-function pluginFixtureFacts(shape: RepoShape):
-  | {
-      packageManager: string;
-      targets: Array<{
-        name: string;
-        prefix: string;
-        packageName: string;
-        pathPrefix: string;
-        sourcePath: string;
-        label: string;
-        fixCommands?: string[];
-      }>;
-    }
-  | undefined {
-  const spec = PLUGIN_FIXTURE_PACKAGES[shape];
-  if (!spec) return undefined;
-  const at = spec.packageManagerField.lastIndexOf('@');
-  const packageManager =
-    at > 0 ? spec.packageManagerField.slice(0, at) : spec.packageManagerField;
-  return {
-    packageManager,
-    targets: spec.packages.map((p) => ({
-      name: p.name,
-      prefix: p.prefix,
-      packageName: p.packageName,
-      pathPrefix: p.dir ? `${p.dir}/` : '',
-      sourcePath: p.dir
-        ? `${p.dir}/${dirname(p.sourceFile.rel)}`
-        : dirname(p.sourceFile.rel),
-      label: p.label,
-      fixCommands: fixCommandsFor(p.scripts),
-    })),
-  };
-}
-
 const REMOVE_RETRIES = 5;
 const REMOVE_RETRY_DELAY_MS = 100;
 
+const LOCK_POLL_MS = 100;
+const LOCK_STALE_MS = 10 * 60_000;
+
 /**
- * Removes a fixture repo. Retries, because a test whose subject spawns a detached process, such
- * as a hook's background push, can still be writing under the root when the test ends, and a
- * single pass then fails with `ENOTEMPTY`.
+ * Which synthetic repo shape to generate.
+ *
+ * - `pnpm-monorepo` is schoolyard-shaped: workspace yaml, catalog blocks with
+ *   `catalogMode: strict`, empty workspace dirs, two packages whose fix scripts diverge
+ *   from the root's, a changesets config and two pending changesets but no
+ *   `@changesets/cli` devDependency, only settings.local.json, and no CLAUDE.md.
+ * - `pnpm-flow-monorepo` covers the workspace-file shapes `pnpm-monorepo` does not: an
+ *   inline flow sequence, a `**` glob whose package is nested under an intermediate
+ *   directory, and a negation. Each silently produced the wrong package set before the
+ *   parser fixes. `workspaces.test.ts` covers the parsers in isolation, this covers detect
+ *   through to targets end to end.
+ * - `npm-single` is a root package with only `lint:fix`, no TypeScript or changesets, a
+ *   pre-existing settings.json carrying a user hook with odd whitespace plus permissions,
+ *   and an existing CLAUDE.md.
+ * - `pnpm-single` is a single-package pnpm repo with a lockfile and no workspace yaml,
+ *   whose fixers are `lint:fix` plus a writing `format` alongside a separate
+ *   `format:check`. The shape a past detect regression broke: `filterFlag` must be empty
+ *   and the writing `format` must be detected as a fixer.
+ * - `npm-single-prettier` is a minimal root package with a `lint:fix` script and a
+ *   `prettier` devDependency, so `ctx.prettier` is true and the `.prettierignore`
+ *   protection block plans in. It carries no lockfile, no pre-existing `CLAUDE.md`, and
+ *   no pre-existing `.claude/settings.json`, unlike `npm-single`.
+ * - `committed-scripts` is a pre-gitignore install: `.claude/scripts/*.mjs` and
+ *   `.claude/settings.json` tracked by git, which the migration has to detect and stage
+ *   out.
+ * - `non-js` is a git repo with no package.json.
  */
-function removeRepo(root: string): void {
-  rmSync(root, {
-    recursive: true,
-    force: true,
-    maxRetries: REMOVE_RETRIES,
-    retryDelay: REMOVE_RETRY_DELAY_MS,
-  });
+type RepoShape =
+  | 'pnpm-monorepo'
+  | 'pnpm-flow-monorepo'
+  | 'npm-single'
+  | 'npm-single-prettier'
+  | 'pnpm-single'
+  | 'committed-scripts'
+  | 'non-js';
+
+interface InstalledRepoOptions {
+  modules?: string;
+  plugins?: Array<{ name: string; alias: string }>;
+  config?: Record<string, unknown>;
+  moduleOptions?: Record<string, string[]>;
 }
 
 /**
@@ -288,8 +217,106 @@ export function prepareInstalledRepo(
   return snapshot;
 }
 
-const LOCK_POLL_MS = 100;
-const LOCK_STALE_MS = 10 * 60_000;
+/** Content hash of a whole tree, ignoring `.git`. Asserts a dry run wrote nothing. */
+export function treeHash(root: string): string {
+  const hash = createHash('sha256');
+  function walk(dir: string): void {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    )) {
+      if (entry.name === '.git') continue;
+      const abs = join(dir, entry.name);
+      if (entry.isDirectory()) walk(abs);
+      else {
+        hash.update(abs.slice(root.length));
+        hash.update(readFileSync(abs));
+      }
+    }
+  }
+  walk(root);
+  return hash.digest('hex');
+}
+
+function write(root: string, rel: string, content: string): void {
+  const abs = join(root, rel);
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, content);
+}
+
+function json(value: unknown): string {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function gitInit(root: string): void {
+  runIn(root, 'git', ['init', '-q', '-b', 'main']);
+  runIn(root, 'git', ['config', 'user.email', 'kit-test@example.com']);
+  runIn(root, 'git', ['config', 'user.name', 'houserules test']);
+  runIn(root, 'git', ['add', '-A']);
+  runIn(root, 'git', ['commit', '-qm', 'fixture: initial']);
+}
+
+/**
+ * Picks the scripts that write fixes, mirroring the single rule the fixtures above
+ * exercise: a `fix` script wins outright, otherwise `lint:fix` runs alone.
+ */
+function fixCommandsFor(scripts: Record<string, string>): string[] {
+  if (scripts.fix) return ['fix'];
+  return scripts['lint:fix'] ? ['lint:fix'] : [];
+}
+
+/**
+ * What `init`'s own detection would have produced for `packageManager` and `targets`,
+ * derived from {@link PLUGIN_FIXTURE_PACKAGES} rather than restated, since that table is
+ * the same data `buildRepo` writes to disk for these shapes.
+ */
+function pluginFixtureFacts(shape: RepoShape):
+  | {
+      packageManager: string;
+      targets: Array<{
+        name: string;
+        prefix: string;
+        packageName: string;
+        pathPrefix: string;
+        sourcePath: string;
+        label: string;
+        fixCommands?: string[];
+      }>;
+    }
+  | undefined {
+  const spec = PLUGIN_FIXTURE_PACKAGES[shape];
+  if (!spec) return undefined;
+  const at = spec.packageManagerField.lastIndexOf('@');
+  const packageManager =
+    at > 0 ? spec.packageManagerField.slice(0, at) : spec.packageManagerField;
+  return {
+    packageManager,
+    targets: spec.packages.map((p) => ({
+      name: p.name,
+      prefix: p.prefix,
+      packageName: p.packageName,
+      pathPrefix: p.dir ? `${p.dir}/` : '',
+      sourcePath: p.dir
+        ? `${p.dir}/${dirname(p.sourceFile.rel)}`
+        : dirname(p.sourceFile.rel),
+      label: p.label,
+      fixCommands: fixCommandsFor(p.scripts),
+    })),
+  };
+}
+
+/**
+ * Removes a fixture repo. Retries, because a test whose subject spawns a detached process, such
+ * as a hook's background push, can still be writing under the root when the test ends, and a
+ * single pass then fails with `ENOTEMPTY`.
+ */
+function removeRepo(root: string): void {
+  rmSync(root, {
+    recursive: true,
+    force: true,
+    maxRetries: REMOVE_RETRIES,
+    retryDelay: REMOVE_RETRY_DELAY_MS,
+  });
+}
 
 function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -352,13 +379,6 @@ function withSnapshotLock(snapshot: string, build: () => void): void {
   } finally {
     rmSync(lock, { recursive: true, force: true });
   }
-}
-
-interface InstalledRepoOptions {
-  modules?: string;
-  plugins?: Array<{ name: string; alias: string }>;
-  config?: Record<string, unknown>;
-  moduleOptions?: Record<string, string[]>;
 }
 
 /** The cache key `useInstalledRepo` keys its on-disk snapshot by. */
@@ -825,24 +845,4 @@ function writeShape(shape: RepoShape, root: string): void {
       throw new Error(`unknown repo shape: ${exhaustive}`);
     }
   }
-}
-
-/** Content hash of a whole tree, ignoring `.git`. Asserts a dry run wrote nothing. */
-export function treeHash(root: string): string {
-  const hash = createHash('sha256');
-  function walk(dir: string): void {
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) =>
-      a.name.localeCompare(b.name),
-    )) {
-      if (entry.name === '.git') continue;
-      const abs = join(dir, entry.name);
-      if (entry.isDirectory()) walk(abs);
-      else {
-        hash.update(abs.slice(root.length));
-        hash.update(readFileSync(abs));
-      }
-    }
-  }
-  walk(root);
-  return hash.digest('hex');
 }

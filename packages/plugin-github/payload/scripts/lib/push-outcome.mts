@@ -1,5 +1,12 @@
 import { writeSync } from 'node:fs';
 
+/**
+ * Starts the one line a push run writes last, so a reader finds it in a log that also holds
+ * free-form output. The plugin's doctor check matches this exact text, so changing it is a
+ * format change on both sides.
+ */
+export const PUSH_OUTCOME_PREFIX = 'projects-sync push outcome ';
+
 /** Ops still queued for each ledger when a push run ended. */
 export interface PendingCounts {
   backlog: number;
@@ -18,13 +25,6 @@ export interface PushOutcome {
   error: string | null;
   pending: PendingCounts | null;
 }
-
-/**
- * Starts the one line a push run writes last, so a reader finds it in a log that also holds
- * free-form output. The plugin's doctor check matches this exact text, so changing it is a
- * format change on both sides.
- */
-export const PUSH_OUTCOME_PREFIX = 'projects-sync push outcome ';
 
 export function formatPushOutcome(outcome: PushOutcome): string {
   return `${PUSH_OUTCOME_PREFIX}${JSON.stringify(outcome)}`;

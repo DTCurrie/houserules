@@ -30,6 +30,14 @@ const EDITED_SKILL = '.claude/skills/tidy/SKILL.md';
 const OTHER_SKILL = '.claude/skills/ready/SKILL.md';
 const EDIT = '\nmy team edit\n';
 
+const INSTALL_SHAPE = 'npm-single';
+const INSTALL_OPTIONS = { modules: 'code-cleanliness,ready,orchestrate' };
+
+const chooseMock = vi.mocked(ui.chooseMigrationOption);
+
+let errors: ReturnType<typeof vi.spyOn>;
+let printed: ReturnType<typeof vi.spyOn>;
+
 interface Snapshot {
   staged: string;
   tracked: string;
@@ -47,9 +55,6 @@ function snapshot(root: string): Snapshot {
     config: readFileSync(join(root, CONFIG), 'utf8'),
   };
 }
-
-const INSTALL_SHAPE = 'npm-single';
-const INSTALL_OPTIONS = { modules: 'code-cleanliness,ready,orchestrate' };
 
 function committedInstall(): string {
   const root = useInstalledRepo(INSTALL_SHAPE, INSTALL_OPTIONS);
@@ -108,17 +113,12 @@ function flagsWith(overrides: Partial<Flags>): Flags {
   };
 }
 
-const chooseMock = vi.mocked(ui.chooseMigrationOption);
-
 function answerWith(root: string, before: Snapshot, choice: MigrationChoice) {
   chooseMock.mockImplementation(async () => {
     expect(snapshot(root), 'state at the prompt').toEqual(before);
     return choice;
   });
 }
-
-let errors: ReturnType<typeof vi.spyOn>;
-let printed: ReturnType<typeof vi.spyOn>;
 
 function output(): string {
   return [...errors.mock.calls, ...printed.mock.calls]

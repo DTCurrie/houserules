@@ -44,32 +44,8 @@ const LEDGERS: [skill: string, ledgerFile: string][] = [
   ['decide', 'decisions.jsonl'],
 ];
 
-/**
- * Where a report came from. Carries no path and no hostname by construction, so an export
- * built from a work machine can be read anywhere.
- */
-interface ReportMeta {
-  /** The name the user gave the machine or corpus, e.g. "home" or "work". */
-  label: string;
-  cliVersion: string;
-  claudeVersions: string[];
-  sessions: number;
-  /** YYYY-MM-DD of the earliest and latest timestamped record, absent when none carried one. */
-  from?: string;
-  to?: string;
-  /** The `--since` day the corpus was filtered to, when one was given. */
-  since?: string;
-  /** ISO timestamp of the build. */
-  generatedAt: string;
-}
-
-/** {@link FileUsage} with its model set as an array and its per-model map as a record, so it survives JSON. */
-interface SerializedFileUsage extends Omit<FileUsage, 'models' | 'byModel'> {
-  models: string[];
-  byModel: Record<string, UsageSlice>;
-  /** Cost-weighted input for the session. Absent in a document exported before it was written. */
-  weightedInput?: number;
-}
+// The runner's filter flag when the config names none, matching the payload config lib.
+const DEFAULT_FILTER_FLAG = '--filter';
 
 export interface SerializedTokenUsage extends Omit<TokenUsageReport, 'files'> {
   files: SerializedFileUsage[];
@@ -129,20 +105,31 @@ export interface BuildOptions {
   now?: Date;
 }
 
-function serializeTokenUsage(report: TokenUsageReport): SerializedTokenUsage {
-  return {
-    ...report,
-    files: report.files.map((file) => ({
-      ...file,
-      weightedInput: weightedInput(file),
-      models: [...file.models].sort(),
-      byModel: Object.fromEntries(
-        [...file.byModel].sort(([leftModel], [rightModel]) =>
-          leftModel < rightModel ? -1 : leftModel > rightModel ? 1 : 0,
-        ),
-      ),
-    })),
-  };
+/**
+ * Where a report came from. Carries no path and no hostname by construction, so an export
+ * built from a work machine can be read anywhere.
+ */
+interface ReportMeta {
+  /** The name the user gave the machine or corpus, e.g. "home" or "work". */
+  label: string;
+  cliVersion: string;
+  claudeVersions: string[];
+  sessions: number;
+  /** ISO timestamp of the build. */
+  generatedAt: string;
+  /** YYYY-MM-DD of the earliest and latest timestamped record, absent when none carried one. */
+  from?: string;
+  to?: string;
+  /** The `--since` day the corpus was filtered to, when one was given. */
+  since?: string;
+}
+
+/** {@link FileUsage} with its model set as an array and its per-model map as a record, so it survives JSON. */
+interface SerializedFileUsage extends Omit<FileUsage, 'models' | 'byModel'> {
+  models: string[];
+  byModel: Record<string, UsageSlice>;
+  /** Cost-weighted input for the session. Absent in a document exported before it was written. */
+  weightedInput?: number;
 }
 
 export function deserializeTokenUsage(
@@ -155,50 +142,6 @@ export function deserializeTokenUsage(
       models: new Set(file.models),
       byModel: new Map(Object.entries(file.byModel)),
     })),
-  };
-}
-
-function isoDay(ts: number): string {
-  return new Date(ts).toISOString().slice(0, 10);
-}
-
-/** Stamps whether the install at `top` has the trim module onto the result-size readout. */
-function withTrimInstalled(
-  friction: FrictionReport,
-  top: string,
-): FrictionReport {
-  if (!friction.toolResultSizes) return friction;
-  const isTrimInstalled = readTrimInstalled(top);
-  return {
-    ...friction,
-    toolResultSizes: {
-      ...friction.toolResultSizes,
-      ...(isTrimInstalled === undefined ? {} : { isTrimInstalled }),
-    },
-  };
-}
-
-// The runner's filter flag when the config names none, matching the payload config lib.
-const DEFAULT_FILTER_FLAG = '--filter';
-
-/** Summarizes the install's `fix` config at `top`. Undefined when no config can be read. */
-function summarizeFixConfig(top: string): FixConfigSummary | undefined {
-  let config;
-  try {
-    config = detect(top).claude.houseConfig;
-  } catch {
-    return undefined;
-  }
-  if (!config) return undefined;
-  const filterFlag = config.fix?.filterFlag ?? DEFAULT_FILTER_FLAG;
-  return {
-    runsAtRoot: filterFlag === '',
-    commandCount: config.fix?.commands.length ?? 0,
-    hasFilterFlag: filterFlag !== '',
-    passPaths: config.fix?.passPaths === true,
-    targetsWithFixCommands: (config.targets ?? []).filter(
-      (target) => target.fixCommands != null,
-    ).length,
   };
 }
 
@@ -238,5 +181,67 @@ export function buildReportDocument(
     bashWall: summarizeBashWall(corpus.bashCalls),
     ...(fix ? { fix } : {}),
     ...(subagents.length > 0 ? { subagents } : {}),
+  };
+}
+
+function compareModelEntries(
+  [leftModel]: [string, UsageSlice],
+  [rightModel]: [string, UsageSlice],
+): number {
+  if (leftModel < rightModel) return -1;
+  if (leftModel > rightModel) return 1;
+  return 0;
+}
+
+function serializeTokenUsage(report: TokenUsageReport): SerializedTokenUsage {
+  return {
+    ...report,
+    files: report.files.map((file) => ({
+      ...file,
+      weightedInput: weightedInput(file),
+      models: [...file.models].sort(),
+      byModel: Object.fromEntries([...file.byModel].sort(compareModelEntries)),
+    })),
+  };
+}
+
+function isoDay(ts: number): string {
+  return new Date(ts).toISOString().slice(0, 10);
+}
+
+/** Stamps whether the install at `top` has the trim module onto the result-size readout. */
+function withTrimInstalled(
+  friction: FrictionReport,
+  top: string,
+): FrictionReport {
+  if (!friction.toolResultSizes) return friction;
+  const isTrimInstalled = readTrimInstalled(top);
+  return {
+    ...friction,
+    toolResultSizes: {
+      ...friction.toolResultSizes,
+      ...(isTrimInstalled === undefined ? {} : { isTrimInstalled }),
+    },
+  };
+}
+
+/** Summarizes the install's `fix` config at `top`. Undefined when no config can be read. */
+function summarizeFixConfig(top: string): FixConfigSummary | undefined {
+  let config;
+  try {
+    config = detect(top).claude.houseConfig;
+  } catch {
+    return undefined;
+  }
+  if (!config) return undefined;
+  const filterFlag = config.fix?.filterFlag ?? DEFAULT_FILTER_FLAG;
+  return {
+    runsAtRoot: filterFlag === '',
+    commandCount: config.fix?.commands.length ?? 0,
+    hasFilterFlag: filterFlag !== '',
+    passPaths: config.fix?.passPaths === true,
+    targetsWithFixCommands: (config.targets ?? []).filter(
+      (target) => target.fixCommands != null,
+    ).length,
   };
 }

@@ -10,112 +10,9 @@ const SCRIPT = fileURLToPath(
   new URL('../gather/wait-timeline.ts', import.meta.url),
 );
 
-interface WaitJson {
-  session: string;
-  waiter: string;
-  awaited: string;
-  start: string;
-  end: string;
-  seconds: number;
-  otherWork: string;
-  endedBy: string;
-  charge: string;
-}
-
-interface WaitsOutput {
-  schema: string;
-  waits: WaitJson[];
-}
-
-type FixtureRecord = Record<string, unknown>;
-
 const SESSION = 'e00f7290-bbb6-4128-9b3b-f53f65bd3e3a';
 const ORCHESTRATOR = 'a0a6e9de1fcbfb197';
 const SECONDS_TOLERANCE = 1;
-
-function assistantText(timestamp: string): FixtureRecord {
-  return {
-    type: 'assistant',
-    timestamp,
-    message: { role: 'assistant', content: [{ type: 'text', text: '<text>' }] },
-  };
-}
-function assistantToolUse(
-  timestamp: string,
-  id: string,
-  name: string,
-  input: FixtureRecord,
-): FixtureRecord {
-  return {
-    type: 'assistant',
-    timestamp,
-    message: {
-      role: 'assistant',
-      content: [{ type: 'tool_use', id, name, input }],
-    },
-  };
-}
-function toolResult(
-  timestamp: string,
-  toolUseId: string,
-  toolUseResult: FixtureRecord = {},
-): FixtureRecord {
-  return {
-    type: 'user',
-    timestamp,
-    toolUseResult,
-    message: {
-      role: 'user',
-      content: [
-        { type: 'tool_result', tool_use_id: toolUseId, content: '<output>' },
-      ],
-    },
-  };
-}
-function system(timestamp: string, subtype: string): FixtureRecord {
-  return {
-    type: 'system',
-    subtype,
-    timestamp,
-  };
-}
-function inputRecord(
-  timestamp: string,
-  origin: FixtureRecord | undefined,
-  text: string,
-  isMeta: boolean,
-): FixtureRecord {
-  return {
-    type: 'user',
-    timestamp,
-    isMeta,
-    origin,
-    message: { role: 'user', content: text },
-  };
-}
-function userInput(
-  timestamp: string,
-  origin: FixtureRecord | undefined,
-  text: string,
-): FixtureRecord {
-  return inputRecord(timestamp, origin, text, false);
-}
-function metaInput(
-  timestamp: string,
-  origin: FixtureRecord | undefined,
-  text: string,
-): FixtureRecord {
-  return inputRecord(timestamp, origin, text, true);
-}
-function notification(fields: Record<string, string>): string {
-  return [
-    '<task-notification>',
-    ...Object.entries(fields).map(
-      ([name, value]) => `<${name}>${value}</${name}>`,
-    ),
-    '</task-notification>',
-  ].join('\n');
-}
 
 const MAIN_RECORDS = [
   metaInput(
@@ -257,6 +154,115 @@ const ORCHESTRATOR_RECORDS = [
   assistantText('2026-11-19T20:34:05.498Z'),
 ];
 
+const KEEPALIVE_SESSION = '2ac79730-92d8-403c-9d44-3b6d8cfd6d3d';
+const KEEPALIVE_WAITER = 'a583b49c7e88192a7';
+const CHILD_AGENT = 'a30c6a7f1af04ae50';
+
+const MAIN_SESSION = '7d1f0c52-3a9e-4b7e-8c21-5e0a4f6b9d13';
+
+interface WaitJson {
+  session: string;
+  waiter: string;
+  awaited: string;
+  start: string;
+  end: string;
+  seconds: number;
+  otherWork: string;
+  endedBy: string;
+  charge: string;
+}
+
+interface WaitsOutput {
+  schema: string;
+  waits: WaitJson[];
+}
+
+type FixtureRecord = Record<string, unknown>;
+
+function assistantText(timestamp: string): FixtureRecord {
+  return {
+    type: 'assistant',
+    timestamp,
+    message: { role: 'assistant', content: [{ type: 'text', text: '<text>' }] },
+  };
+}
+function assistantToolUse(
+  timestamp: string,
+  id: string,
+  name: string,
+  input: FixtureRecord,
+): FixtureRecord {
+  return {
+    type: 'assistant',
+    timestamp,
+    message: {
+      role: 'assistant',
+      content: [{ type: 'tool_use', id, name, input }],
+    },
+  };
+}
+function toolResult(
+  timestamp: string,
+  toolUseId: string,
+  toolUseResult: FixtureRecord = {},
+): FixtureRecord {
+  return {
+    type: 'user',
+    timestamp,
+    toolUseResult,
+    message: {
+      role: 'user',
+      content: [
+        { type: 'tool_result', tool_use_id: toolUseId, content: '<output>' },
+      ],
+    },
+  };
+}
+function system(timestamp: string, subtype: string): FixtureRecord {
+  return {
+    type: 'system',
+    subtype,
+    timestamp,
+  };
+}
+function inputRecord(
+  timestamp: string,
+  origin: FixtureRecord | undefined,
+  text: string,
+  isMeta: boolean,
+): FixtureRecord {
+  return {
+    type: 'user',
+    timestamp,
+    isMeta,
+    origin,
+    message: { role: 'user', content: text },
+  };
+}
+function userInput(
+  timestamp: string,
+  origin: FixtureRecord | undefined,
+  text: string,
+): FixtureRecord {
+  return inputRecord(timestamp, origin, text, false);
+}
+function metaInput(
+  timestamp: string,
+  origin: FixtureRecord | undefined,
+  text: string,
+): FixtureRecord {
+  return inputRecord(timestamp, origin, text, true);
+}
+function notification(fields: Record<string, string>): string {
+  return [
+    '<task-notification>',
+    ...Object.entries(fields).map(
+      ([name, value]) => `<${name}>${value}</${name}>`,
+    ),
+    '</task-notification>',
+  ].join('\n');
+}
+
 function writeFixture() {
   const root = mkdtempSync(join(tmpdir(), 'wait-timeline-'));
   const project = join(root, '-Users-someone-Projects-repo');
@@ -283,10 +289,6 @@ function writeFixture() {
   );
   return { root, mainPath, sessions };
 }
-
-const KEEPALIVE_SESSION = '2ac79730-92d8-403c-9d44-3b6d8cfd6d3d';
-const KEEPALIVE_WAITER = 'a583b49c7e88192a7';
-const CHILD_AGENT = 'a30c6a7f1af04ae50';
 
 /** A subagent that reports to main, optionally spawns a background child, then sleeps on a keepalive. */
 function keepaliveRecords({
@@ -349,8 +351,6 @@ function writeKeepaliveFixture(records: FixtureRecord[]) {
   return { root, mainPath };
 }
 
-const MAIN_SESSION = '7d1f0c52-3a9e-4b7e-8c21-5e0a4f6b9d13';
-
 function writeMainFixture(records: FixtureRecord[]) {
   const root = mkdtempSync(join(tmpdir(), 'wait-timeline-main-'));
   const mainPath = join(root, `${MAIN_SESSION}.jsonl`);
@@ -394,6 +394,37 @@ function assertWait(
     Math.abs(actual.seconds - seconds) <= SECONDS_TOLERANCE,
     `${context}: seconds ${actual.seconds} not within ${SECONDS_TOLERANCE} of ${seconds}`,
   );
+}
+
+function otherWorkOfFirstPrompt(secondPrompt: string) {
+  const { root, mainPath } = writeMainFixture([
+    assistantText('2026-11-20T10:00:00.000Z'),
+    userInput(
+      '2026-11-20T10:01:00.000Z',
+      { kind: 'human' },
+      'refactor the parser to stream tokens',
+    ),
+    userInput('2026-11-20T10:05:00.000Z', { kind: 'human' }, secondPrompt),
+    assistantText('2026-11-20T10:05:02.000Z'),
+  ]);
+  const { json } = run([mainPath], root);
+  assert.equal(json.waits.length, 1);
+  return json.waits[0]?.otherWork;
+}
+
+function otherWorkAcrossReply(first: string, second: string) {
+  const { root, mainPath } = writeMainFixture([
+    assistantToolUse('2026-11-20T10:00:00.000Z', 'toolu_slow', 'Bash', {
+      command: 'sleep 100',
+    }),
+    userInput('2026-11-20T10:01:00.000Z', { kind: 'human' }, first),
+    toolResult('2026-11-20T10:03:00.000Z', 'toolu_slow'),
+    assistantText('2026-11-20T10:03:05.000Z'),
+    userInput('2026-11-20T10:05:00.000Z', { kind: 'human' }, second),
+    assistantText('2026-11-20T10:05:02.000Z'),
+  ]);
+  const { json } = run([mainPath], root);
+  return json.waits[0]?.otherWork;
 }
 
 describe('wait-timeline', () => {
@@ -548,22 +579,6 @@ describe('wait-timeline', () => {
     });
   });
 
-  function otherWorkOfFirstPrompt(secondPrompt: string) {
-    const { root, mainPath } = writeMainFixture([
-      assistantText('2026-11-20T10:00:00.000Z'),
-      userInput(
-        '2026-11-20T10:01:00.000Z',
-        { kind: 'human' },
-        'refactor the parser to stream tokens',
-      ),
-      userInput('2026-11-20T10:05:00.000Z', { kind: 'human' }, secondPrompt),
-      assistantText('2026-11-20T10:05:02.000Z'),
-    ]);
-    const { json } = run([mainPath], root);
-    assert.equal(json.waits.length, 1);
-    return json.waits[0]?.otherWork;
-  }
-
   it('counts no actionable input for a human prompt re-sent unchanged', () => {
     assert.equal(
       otherWorkOfFirstPrompt('refactor the parser to stream tokens'),
@@ -586,21 +601,6 @@ describe('wait-timeline', () => {
       'yes',
     );
   });
-
-  function otherWorkAcrossReply(first: string, second: string) {
-    const { root, mainPath } = writeMainFixture([
-      assistantToolUse('2026-11-20T10:00:00.000Z', 'toolu_slow', 'Bash', {
-        command: 'sleep 100',
-      }),
-      userInput('2026-11-20T10:01:00.000Z', { kind: 'human' }, first),
-      toolResult('2026-11-20T10:03:00.000Z', 'toolu_slow'),
-      assistantText('2026-11-20T10:03:05.000Z'),
-      userInput('2026-11-20T10:05:00.000Z', { kind: 'human' }, second),
-      assistantText('2026-11-20T10:05:02.000Z'),
-    ]);
-    const { json } = run([mainPath], root);
-    return json.waits[0]?.otherWork;
-  }
 
   it('counts two actionable inputs for the same prompt sent again after an assistant reply', () => {
     assert.equal(otherWorkAcrossReply('continue', 'continue'), 'yes');

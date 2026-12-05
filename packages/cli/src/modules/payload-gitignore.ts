@@ -28,20 +28,14 @@ export const PAYLOAD_GITIGNORE_REGION: RegionSpec = {
 
 const PAYLOAD_GITIGNORE_DEST = '.claude/.gitignore';
 
-// Whole files houserules writes from the payload. `seed` is user-owned once written, and
-// `region`/`merge-settings` sit inside files the user owns, so none of those are ignorable.
-function isListedKind(
-  action: Action,
-): action is CopyAction | WriteAction | BodyAction {
-  return (
-    action.kind === 'copy' || action.kind === 'write' || action.kind === 'body'
-  );
-}
-
 // Written by apply, never by an action, so no plan derives it.
 const KIT_MANIFEST = '.claude/houserules.manifest.json';
 
 const SCRIPTS_DIR = '.claude/scripts';
+
+const gitignoreGlobMetacharacters = /[\\*?[]/g;
+// git strips an unescaped trailing space from a pattern line.
+const TRAILING_SPACE = / $/;
 
 /**
  * The directories this plan already self-gitignores with a `*` line, read from its own
@@ -49,30 +43,15 @@ const SCRIPTS_DIR = '.claude/scripts';
  * it lands. Listing a dest under one of them again would only repeat what git already does.
  */
 export function selfIgnoredDirs(actions: readonly Action[]): string[] {
-  return actions
-    .filter(
-      (action): action is WriteAction =>
-        action.kind === 'write' &&
-        action.dest.endsWith('/.gitignore') &&
-        action.content.split('\n').some((line) => line.trim() === '*'),
-    )
-    .map((action) => dirname(action.dest));
-}
-
-function isUnder(dest: string, dir: string): boolean {
-  return dest.startsWith(`${dir}/`);
-}
-
-const GITIGNORE_GLOB_METACHARACTERS = /[\\*?[]/g;
-// git strips an unescaped trailing space from a pattern line.
-const TRAILING_SPACE = / $/;
-
-// A gitignore line is a glob. Escaping the metacharacters keeps each line matching exactly
-// the one path it names, whatever characters a plugin's file happens to carry.
-function gitignoreLiteral(path: string): string {
-  return path
-    .replace(GITIGNORE_GLOB_METACHARACTERS, '\\$&')
-    .replace(TRAILING_SPACE, '\\ ');
+  const dirs: string[] = [];
+  for (const action of actions) {
+    if (action.kind !== 'write') continue;
+    if (!action.dest.endsWith('/.gitignore')) continue;
+    if (!action.content.split('\n').some((line) => line.trim() === '*'))
+      continue;
+    dirs.push(dirname(action.dest));
+  }
+  return dirs;
 }
 
 /**
@@ -99,34 +78,6 @@ export function ejectableDests(ctx: Ctx, actions: Action[]): Set<string> {
     dests.add(dest);
   }
   return dests;
-}
-
-function scriptWrittenLines(): string[] {
-  return [VERSION_CHECK_CACHE_PATH, HOOK_RUNS_LOG_PATH, HOOK_RUNS_ROTATED_PATH]
-    .map((path) => `/${gitignoreLiteral(path.slice('.claude/'.length))}`)
-    .sort();
-}
-
-/**
- * The `.claude/` paths the block lists, relative to `.claude/` with a leading `/` so each
- * line is anchored to one file, sorted and deduplicated. An ejected dest is left out, so git
- * sees it as untracked and the team can commit it.
- */
-function ignoredPaths(ctx: Ctx, actions: Action[]): string[] {
-  const ejected = new Set(ctx.claude.houseConfig?.ejected ?? []);
-  // The cache and the hook run log are written by scripts, never by an action, so neither is ejectable.
-  const dests = [
-    ...[KIT_MANIFEST, ...ejectableDests(ctx, actions)].filter(
-      (dest) => !ejected.has(dest),
-    ),
-    VERSION_CHECK_CACHE_PATH,
-    HOOK_RUNS_LOG_PATH,
-    HOOK_RUNS_ROTATED_PATH,
-  ];
-
-  return dests
-    .map((dest) => `/${gitignoreLiteral(dest.slice('.claude/'.length))}`)
-    .sort();
 }
 
 /**
@@ -160,4 +111,54 @@ export function payloadGitignoreActions(ctx: Ctx, actions: Action[]): Action[] {
         'keeps the installed payload out of git, by path, so your own files beside it stay tracked (content outside the markers is never touched)',
     },
   ];
+}
+
+// Whole files houserules writes from the payload. `seed` is user-owned once written, and
+// `region`/`merge-settings` sit inside files the user owns, so none of those are ignorable.
+function isListedKind(
+  action: Action,
+): action is CopyAction | WriteAction | BodyAction {
+  return (
+    action.kind === 'copy' || action.kind === 'write' || action.kind === 'body'
+  );
+}
+
+function isUnder(dest: string, dir: string): boolean {
+  return dest.startsWith(`${dir}/`);
+}
+
+// A gitignore line is a glob. Escaping the metacharacters keeps each line matching exactly
+// the one path it names, whatever characters a plugin's file happens to carry.
+function gitignoreLiteral(path: string): string {
+  return path
+    .replace(gitignoreGlobMetacharacters, '\\$&')
+    .replace(TRAILING_SPACE, '\\ ');
+}
+
+function scriptWrittenLines(): string[] {
+  return [VERSION_CHECK_CACHE_PATH, HOOK_RUNS_LOG_PATH, HOOK_RUNS_ROTATED_PATH]
+    .map((path) => `/${gitignoreLiteral(path.slice('.claude/'.length))}`)
+    .sort();
+}
+
+/**
+ * The `.claude/` paths the block lists, relative to `.claude/` with a leading `/` so each
+ * line is anchored to one file, sorted and deduplicated. An ejected dest is left out, so git
+ * sees it as untracked and the team can commit it.
+ */
+function ignoredPaths(ctx: Ctx, actions: Action[]): string[] {
+  const ejected = new Set(ctx.claude.houseConfig?.ejected ?? []);
+  // The cache and the hook run log are written by scripts, never by an action, so neither is ejectable.
+  const dests = [
+    ...[KIT_MANIFEST, ...ejectableDests(ctx, actions)].filter(
+      (dest) => !ejected.has(dest),
+    ),
+    VERSION_CHECK_CACHE_PATH,
+    HOOK_RUNS_LOG_PATH,
+    HOOK_RUNS_ROTATED_PATH,
+  ];
+
+  return dests
+    .map((dest) => `/${gitignoreLiteral(dest.slice('.claude/'.length))}`)
+    .sort();
 }

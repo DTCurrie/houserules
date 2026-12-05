@@ -13,6 +13,9 @@ import { runScript } from '#test/run';
 
 const SCRIPT = '.claude/scripts/plan-scaffold.mjs';
 
+const DIR = '.claude/plans/demo';
+const CALL = ['demo', '--phases', 'alpha,beta-two', '--date', '2026-01-02'];
+
 function installedRepo(): string {
   return useInstalledRepo('pnpm-monorepo', { modules: 'plans,orchestrate' });
 }
@@ -32,9 +35,6 @@ function snapshot(dir: string): Record<string, string> {
   }
   return out;
 }
-
-const DIR = '.claude/plans/demo';
-const CALL = ['demo', '--phases', 'alpha,beta-two', '--date', '2026-01-02'];
 
 describe('plan-scaffold arguments', () => {
   it('exits 2 on an unknown flag and writes nothing', () => {

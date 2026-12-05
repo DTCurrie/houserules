@@ -31,7 +31,7 @@ const REPO = resolve(
   '..',
   '..',
 );
-const BUILD = ensureNewestBuild('HEAD', { repoDir: REPO });
+const build = ensureNewestBuild('HEAD', { repoDir: REPO });
 
 const SCOPE_CASE_NAMES = [
   'stop-lint-format-fix-scope-off',
@@ -44,6 +44,9 @@ const FIX_BUDGET_OVERRUN_RE =
 const SETTINGS_SCRIPT_RE = /\.claude\/scripts\/([\w.-]+)\.mjs/;
 const CLEAN_AND_EDITED_STOP_CASES = 2;
 const NANOSECONDS_PER_MILLISECOND = 1e6;
+
+const DISPATCH_COMMAND =
+  'exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/hook-dispatch.mjs"';
 
 interface BenchCase {
   name: string;
@@ -126,18 +129,14 @@ function isSettingsFile(value: unknown): value is SettingsFile {
 }
 
 function isWiringFile(value: unknown): value is WiringFile {
-  return (
-    isObject(value) &&
-    isObject(value.events) &&
-    Object.values(value.events).every(
-      (entries) =>
-        Array.isArray(entries) &&
-        entries.every(
-          (entry: unknown) =>
-            isObject(entry) && typeof entry.script === 'string',
-        ),
-    )
-  );
+  if (!isObject(value) || !isObject(value.events)) return false;
+  for (const entries of Object.values(value.events)) {
+    if (!Array.isArray(entries)) return false;
+    for (const entry of entries as unknown[]) {
+      if (!isObject(entry) || typeof entry.script !== 'string') return false;
+    }
+  }
+  return true;
 }
 
 function isScopeConfig(value: unknown): value is ScopeConfig {
@@ -165,7 +164,7 @@ function kebabCase(event: string): string {
 }
 
 function readBuildJson(...segments: string[]): unknown {
-  const path = join(BUILD.root, '.claude', ...segments);
+  const path = join(build.root, '.claude', ...segments);
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
 }
 
@@ -178,192 +177,72 @@ function readSettings(): SettingsFile {
 function wiredScripts(): WiredScript[] {
   const settings = readSettings();
   const wiring = readBuildJson('scripts', 'hook-wiring.json');
-  return Object.entries(settings.hooks).flatMap(([event, groups]) =>
-    groups
-      .flatMap((group) => group.hooks)
-      .flatMap((hook): WiredScript[] => {
+  const wired: WiredScript[] = [];
+  for (const [event, groups] of Object.entries(settings.hooks)) {
+    for (const group of groups) {
+      for (const hook of group.hooks) {
         const script = SETTINGS_SCRIPT_RE.exec(hook.command)?.[1];
         assert.ok(script !== undefined, `${hook.command} names a script`);
-        if (script !== 'hook-dispatch') return [{ event, script }];
+        if (script !== 'hook-dispatch') {
+          wired.push({ event, script });
+          continue;
+        }
         assert.ok(isWiringFile(wiring), 'the build has a hook-wiring.json');
         const entries = wiring.events[event];
         assert.ok(entries, `the wiring lists ${event}`);
-        return entries.map((entry) => ({
-          event,
-          script: entry.script.replace(/\.mjs$/, ''),
-        }));
-      }),
-  );
+        for (const entry of entries) {
+          wired.push({ event, script: entry.script.replace(/\.mjs$/, '') });
+        }
+      }
+    }
+  }
+  return wired;
 }
 
-describe('hookCaseEnv', () => {
-  it('turns pnpm dependency verification off and points at the project', () => {
-    const env = hookCaseEnv('/tmp/home', '/tmp/project');
-    assert.equal(env.pnpm_config_verify_deps_before_run, 'false');
-    assert.equal(env.CLAUDE_PROJECT_DIR, '/tmp/project');
-  });
-});
-
-describe('hooks suite', () => {
-  let workDir = '';
-  let suite: BenchCase[] = [];
-  let scopeSuite: BenchCase[] = [];
-
-  before(async () => {
-    workDir = mkdtempSync(join(tmpdir(), 'bench-hooks-test-'));
-    const all = toBenchCases(
-      await cases({ root: BUILD.root, repoDir: REPO, workDir }),
-    );
-    suite = all.filter(
-      (benchCase) => !SCOPE_CASE_NAMES.includes(benchCase.name),
-    );
-    scopeSuite = all.filter((benchCase) =>
-      SCOPE_CASE_NAMES.includes(benchCase.name),
-    );
-  });
-
-  after(() => {
-    if (workDir) rmSync(workDir, { recursive: true, force: true });
-  });
-
-  it('appends the three scope cases after the hook cases of a build tree', () => {
-    assert.deepEqual(
-      scopeSuite.map((benchCase) => benchCase.name),
-      SCOPE_CASE_NAMES,
-    );
-  });
-
-  it('returns one case per wired script, and two per Stop script, plus one dispatcher case per dispatched event', () => {
-    const wired = wiredScripts();
-    const dispatcherCases = suite.filter((benchCase) =>
-      scriptArg(benchCase).includes('/hook-dispatch'),
-    );
-    const dispatchedEvents = [
-      ...new Set(
-        Object.entries(readSettings().hooks)
-          .filter(([, groups]) =>
-            groups.some((group) =>
-              group.hooks.some((hook) =>
-                hook.command.includes('hook-dispatch'),
-              ),
-            ),
-          )
-          .map(([event]) => event),
-      ),
-    ];
-    function eventsOf(script: string): number {
-      return wired.filter((entry) => entry.script === script).length;
+function hasDispatchHook(groups: HookGroup[]): boolean {
+  for (const group of groups) {
+    for (const hook of group.hooks) {
+      if (hook.command.includes('hook-dispatch')) return true;
     }
-    function casesFor({ event, script }: WiredScript): BenchCase[] {
-      return suite.filter(
-        (benchCase) =>
-          scriptArg(benchCase).includes(`/${script}`) &&
-          !dispatcherCases.includes(benchCase) &&
-          (eventsOf(script) === 1 ||
-            benchCase.name.startsWith(`${kebabCase(event)}-`)),
-      );
-    }
+  }
+  return false;
+}
 
-    const observed = wired.map(
-      (entry) => `${entry.event} ${entry.script} x${casesFor(entry).length}`,
-    );
+function configOf(benchCase: BenchCase): ScopeConfig {
+  const config: unknown = JSON.parse(
+    readFileSync(join(benchCase.cwd, '.claude/houserules.config.json'), 'utf8'),
+  );
+  assert.ok(isScopeConfig(config), `${benchCase.name} has a fix config`);
+  return config;
+}
+function scriptsOf(benchCase: BenchCase): Record<string, unknown> {
+  const manifest: unknown = JSON.parse(
+    readFileSync(join(benchCase.cwd, 'package.json'), 'utf8'),
+  );
+  assert.ok(
+    isObject(manifest) && isObject(manifest.scripts),
+    `${benchCase.name} has package scripts`,
+  );
+  return manifest.scripts;
+}
 
-    assert.deepEqual(
-      observed,
-      wired.map(
-        ({ event, script }) =>
-          `${event} ${script} x${event === 'Stop' ? CLEAN_AND_EDITED_STOP_CASES : 1}`,
-      ),
-    );
-    assert.equal(
-      suite.length,
-      observed.length +
-        wired.filter(({ event }) => event === 'Stop').length +
-        dispatcherCases.length,
-    );
-    assert.deepEqual(
-      dispatcherCases.map((benchCase) => benchCase.name),
-      dispatchedEvents.map((event) => `${kebabCase(event)}-hook-dispatch`),
-    );
-  });
-
-  it('splits each Stop script into a clean-tree and a dirty-tree case', () => {
-    const stopScripts = wiredScripts().filter(({ event }) => event === 'Stop');
-
-    const states = stopScripts.map(({ script }) =>
-      suite
-        .filter((benchCase) => scriptArg(benchCase).includes(`/${script}`))
-        .map((benchCase) => benchCase.name.split('-').pop()),
-    );
-
-    assert.notEqual(
-      stopScripts.length,
-      0,
-      'the wiring lists no Stop script, so this test checks nothing',
-    );
-    assert.deepEqual(
-      states,
-      stopScripts.map(() => ['clean', 'dirty']),
-    );
-  });
-
-  it('names every case uniquely in kebab-case and runs it under workDir', () => {
-    const names = suite.map((benchCase) => benchCase.name);
-
-    const misplaced = suite
-      .filter(
-        (benchCase) =>
-          !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(benchCase.name) ||
-          !benchCase.cwd.startsWith(workDir),
-      )
-      .map((benchCase) => `${benchCase.name} in ${benchCase.cwd}`);
-
-    assert.equal(new Set(names).size, names.length, names.join(', '));
-    assert.deepEqual(misplaced, []);
-  });
-
-  it('runs every case once to an expected exit status', (t) => {
-    const failures: string[] = [];
-    const outputs = new Map<string, SpawnSyncReturns<string>>();
-    for (const benchCase of suite) {
-      benchCase.beforeEach?.();
-      const startedAt = process.hrtime.bigint();
-      const result = spawnSync(benchCase.command, benchCase.args, {
-        cwd: benchCase.cwd,
-        env: { ...process.env, ...benchCase.env },
-        input: benchCase.stdin,
-        encoding: 'utf8',
-        timeout: benchCase.timeoutMs ?? 60_000,
-      });
-      const wallMs =
-        Number(process.hrtime.bigint() - startedAt) /
-        NANOSECONDS_PER_MILLISECOND;
-      const expectExit = benchCase.expectExit ?? [0];
-      t.diagnostic(
-        `${benchCase.name} exit=${result.status} expect=[${expectExit}] ${wallMs.toFixed(0)}ms`,
-      );
-      if (
-        result.signal !== null ||
-        result.status === null ||
-        !expectExit.includes(result.status)
-      )
-        failures.push(
-          `${benchCase.name} exited ${result.status} (${result.signal}), expected [${expectExit}]: ${result.stderr}`,
-        );
-      outputs.set(benchCase.name, result);
-    }
-
-    assert.deepEqual(failures, []);
-    assert.match(
-      outputs.get('ledger-inject')?.stdout ?? '',
-      /\[houserules backlog\] BENCH-a1b2c3/,
-    );
-    assert.match(
-      outputs.get('session-context')?.stdout ?? '',
-      /\[houserules\] branch: main/,
-    );
-  });
-});
+function runArmCase(
+  t: TestContext,
+  benchCase: BenchCase,
+): { result: SpawnSyncReturns<string>; source: string } {
+  const startedAt = process.hrtime.bigint();
+  const result = runCase(benchCase);
+  const wallMs =
+    Number(process.hrtime.bigint() - startedAt) / NANOSECONDS_PER_MILLISECOND;
+  t.diagnostic(
+    `${benchCase.name} fix hook ran ${wallMs.toFixed(0)}ms, exit=${result.status}`,
+  );
+  const edited = itemAt(changedPaths(benchCase.cwd), 0);
+  return {
+    result,
+    source: readFileSync(join(benchCase.cwd, edited), 'utf8'),
+  };
+}
 
 function runGit(cwd: string, args: string[]): string {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
@@ -450,9 +329,6 @@ function changedPaths(cwd: string): string[] {
     .map((line) => line.slice(3));
 }
 
-const DISPATCH_COMMAND =
-  'exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/hook-dispatch.mjs"';
-
 function writeWiring(tree: string, scripts: string[]): void {
   writeFileEnsuringDirectory(
     join(tree, '.claude/settings.json'),
@@ -472,6 +348,170 @@ function writeWiring(tree: string, scripts: string[]): void {
     }),
   );
 }
+
+describe('hookCaseEnv', () => {
+  it('turns pnpm dependency verification off and points at the project', () => {
+    const env = hookCaseEnv('/tmp/home', '/tmp/project');
+    assert.equal(env.pnpm_config_verify_deps_before_run, 'false');
+    assert.equal(env.CLAUDE_PROJECT_DIR, '/tmp/project');
+  });
+});
+
+describe('hooks suite', () => {
+  let workDir = '';
+  let suite: BenchCase[] = [];
+  let scopeSuite: BenchCase[] = [];
+
+  before(async () => {
+    workDir = mkdtempSync(join(tmpdir(), 'bench-hooks-test-'));
+    const all = toBenchCases(
+      await cases({ root: build.root, repoDir: REPO, workDir }),
+    );
+    suite = all.filter(
+      (benchCase) => !SCOPE_CASE_NAMES.includes(benchCase.name),
+    );
+    scopeSuite = all.filter((benchCase) =>
+      SCOPE_CASE_NAMES.includes(benchCase.name),
+    );
+  });
+
+  after(() => {
+    if (workDir) rmSync(workDir, { recursive: true, force: true });
+  });
+
+  it('appends the three scope cases after the hook cases of a build tree', () => {
+    assert.deepEqual(
+      scopeSuite.map((benchCase) => benchCase.name),
+      SCOPE_CASE_NAMES,
+    );
+  });
+
+  it('returns one case per wired script, and two per Stop script, plus one dispatcher case per dispatched event', () => {
+    const wired = wiredScripts();
+    const dispatcherCases = suite.filter((benchCase) =>
+      scriptArg(benchCase).includes('/hook-dispatch'),
+    );
+    const dispatchedEvents: string[] = [];
+    for (const [event, groups] of Object.entries(readSettings().hooks)) {
+      if (hasDispatchHook(groups)) dispatchedEvents.push(event);
+    }
+    function eventsOf(script: string): number {
+      return wired.filter((entry) => entry.script === script).length;
+    }
+    function casesFor({ event, script }: WiredScript): BenchCase[] {
+      return suite.filter(
+        (benchCase) =>
+          scriptArg(benchCase).includes(`/${script}`) &&
+          !dispatcherCases.includes(benchCase) &&
+          (eventsOf(script) === 1 ||
+            benchCase.name.startsWith(`${kebabCase(event)}-`)),
+      );
+    }
+
+    const observed = wired.map(
+      (entry) => `${entry.event} ${entry.script} x${casesFor(entry).length}`,
+    );
+
+    assert.deepEqual(
+      observed,
+      wired.map(
+        ({ event, script }) =>
+          `${event} ${script} x${event === 'Stop' ? CLEAN_AND_EDITED_STOP_CASES : 1}`,
+      ),
+    );
+    assert.equal(
+      suite.length,
+      observed.length +
+        wired.filter(({ event }) => event === 'Stop').length +
+        dispatcherCases.length,
+    );
+    assert.deepEqual(
+      dispatcherCases.map((benchCase) => benchCase.name),
+      dispatchedEvents.map((event) => `${kebabCase(event)}-hook-dispatch`),
+    );
+  });
+
+  it('splits each Stop script into a clean-tree and a dirty-tree case', () => {
+    const stopScripts = wiredScripts().filter(({ event }) => event === 'Stop');
+
+    const states: (string | undefined)[][] = [];
+    for (const { script } of stopScripts) {
+      const suffixes: (string | undefined)[] = [];
+      for (const benchCase of suite) {
+        if (scriptArg(benchCase).includes(`/${script}`))
+          suffixes.push(benchCase.name.split('-').pop());
+      }
+      states.push(suffixes);
+    }
+
+    assert.notEqual(
+      stopScripts.length,
+      0,
+      'the wiring lists no Stop script, so this test checks nothing',
+    );
+    assert.deepEqual(
+      states,
+      stopScripts.map(() => ['clean', 'dirty']),
+    );
+  });
+
+  it('names every case uniquely in kebab-case and runs it under workDir', () => {
+    const names = suite.map((benchCase) => benchCase.name);
+
+    const misplaced = suite
+      .filter(
+        (benchCase) =>
+          !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(benchCase.name) ||
+          !benchCase.cwd.startsWith(workDir),
+      )
+      .map((benchCase) => `${benchCase.name} in ${benchCase.cwd}`);
+
+    assert.equal(new Set(names).size, names.length, names.join(', '));
+    assert.deepEqual(misplaced, []);
+  });
+
+  it('runs every case once to an expected exit status', (t) => {
+    const failures: string[] = [];
+    const outputs = new Map<string, SpawnSyncReturns<string>>();
+    for (const benchCase of suite) {
+      benchCase.beforeEach?.();
+      const startedAt = process.hrtime.bigint();
+      const result = spawnSync(benchCase.command, benchCase.args, {
+        cwd: benchCase.cwd,
+        env: { ...process.env, ...benchCase.env },
+        input: benchCase.stdin,
+        encoding: 'utf8',
+        timeout: benchCase.timeoutMs ?? 60_000,
+      });
+      const wallMs =
+        Number(process.hrtime.bigint() - startedAt) /
+        NANOSECONDS_PER_MILLISECOND;
+      const expectExit = benchCase.expectExit ?? [0];
+      t.diagnostic(
+        `${benchCase.name} exit=${result.status} expect=[${expectExit}] ${wallMs.toFixed(0)}ms`,
+      );
+      if (
+        result.signal !== null ||
+        result.status === null ||
+        !expectExit.includes(result.status)
+      )
+        failures.push(
+          `${benchCase.name} exited ${result.status} (${result.signal}), expected [${expectExit}]: ${result.stderr}`,
+        );
+      outputs.set(benchCase.name, result);
+    }
+
+    assert.deepEqual(failures, []);
+    assert.match(
+      outputs.get('ledger-inject')?.stdout ?? '',
+      /\[houserules backlog\] BENCH-a1b2c3/,
+    );
+    assert.match(
+      outputs.get('session-context')?.stdout ?? '',
+      /\[houserules\] branch: main/,
+    );
+  });
+});
 
 describe('hook wiring source', () => {
   let dir = '';
@@ -573,26 +613,6 @@ describe('scope cases', () => {
     const found = suite.find((benchCase) => benchCase.name === name);
     assert.ok(found, `no case ${name}`);
     return found;
-  }
-  function configOf(benchCase: BenchCase): ScopeConfig {
-    const config: unknown = JSON.parse(
-      readFileSync(
-        join(benchCase.cwd, '.claude/houserules.config.json'),
-        'utf8',
-      ),
-    );
-    assert.ok(isScopeConfig(config), `${benchCase.name} has a fix config`);
-    return config;
-  }
-  function scriptsOf(benchCase: BenchCase): Record<string, unknown> {
-    const manifest: unknown = JSON.parse(
-      readFileSync(join(benchCase.cwd, 'package.json'), 'utf8'),
-    );
-    assert.ok(
-      isObject(manifest) && isObject(manifest.scripts),
-      `${benchCase.name} has package scripts`,
-    );
-    return manifest.scripts;
   }
 
   it('refuses to run against the live repository as its own build', () => {
@@ -706,7 +726,7 @@ describe('scope cases', () => {
       armWorkDir = mkdtempSync(join(tmpdir(), 'bench-scope-arm-test-'));
       armSuite = toBenchCases(
         await cases({
-          root: BUILD.root,
+          root: build.root,
           repoDir: REPO,
           workDir: armWorkDir,
         }),
@@ -731,24 +751,6 @@ describe('scope cases', () => {
       'a Stop with fix.passPaths off runs no fix step, so the dirty edit survives',
     );
   });
-
-  function runArmCase(
-    t: TestContext,
-    benchCase: BenchCase,
-  ): { result: SpawnSyncReturns<string>; source: string } {
-    const startedAt = process.hrtime.bigint();
-    const result = runCase(benchCase);
-    const wallMs =
-      Number(process.hrtime.bigint() - startedAt) / NANOSECONDS_PER_MILLISECOND;
-    t.diagnostic(
-      `${benchCase.name} fix hook ran ${wallMs.toFixed(0)}ms, exit=${result.status}`,
-    );
-    const edited = itemAt(changedPaths(benchCase.cwd), 0);
-    return {
-      result,
-      source: readFileSync(join(benchCase.cwd, edited), 'utf8'),
-    };
-  }
 
   it('stop-lint-format-fix-scope-on reformats the edit', async (t) => {
     const benchCase = await armCase('stop-lint-format-fix-scope-on');

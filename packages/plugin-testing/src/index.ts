@@ -9,6 +9,11 @@ import type {
 
 import { playwrightMcpModule } from './playwright-mcp.js';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  testingModule(api),
+  playwrightMcpModule(api),
+]);
+
 /**
  * The base rule holds everything that applies to any test runner with a `describe`/`it`
  * shape: whether a test is worth writing, placement, what to test, structure, naming, and
@@ -46,12 +51,6 @@ function testingModule(api: PluginApi): ModuleDef {
       { id: 'svelte', package: '@houserules/plugin-svelte' },
       { id: 'three', package: '@houserules/plugin-three' },
     ],
-    hint(): string {
-      return 'path-scoped rule: a test must fail when the behavior breaks, no coverage-chasing, colocate tests in one test directory (default `__tests__`), pin a decision at the lowest layer that can observe it, behavioral test names, no comments explaining assertions';
-    },
-    defaultEnabled(): boolean {
-      return false;
-    },
     options: {
       prompt: 'Which guides should install alongside the base testing rule?',
       choices: [
@@ -65,7 +64,13 @@ function testingModule(api: PluginApi): ModuleDef {
       ],
       defaults: ['typescript'],
     },
-    plan(_ctx: Ctx, answers: Answers): Action[] {
+    hint: (): string => {
+      return 'path-scoped rule: a test must fail when the behavior breaks, no coverage-chasing, colocate tests in one test directory (default `__tests__`), pin a decision at the lowest layer that can observe it, behavioral test names, no comments explaining assertions';
+    },
+    defaultEnabled: (): boolean => {
+      return false;
+    },
+    plan: (_ctx: Ctx, answers: Answers): Action[] => {
       const chosen = answers.moduleOptions[`${api.alias}/${id}`] ?? [];
       const testDir =
         chosen
@@ -120,8 +125,3 @@ function testingModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  testingModule(api),
-  playwrightMcpModule(api),
-]);

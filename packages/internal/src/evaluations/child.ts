@@ -38,6 +38,11 @@ const NETWORK_SANDBOX = {
 /** One parsed line of a child's `stream.jsonl`. */
 export type StreamEvent = Record<string, unknown>;
 
+export interface SessionResult extends SessionOutcome {
+  sessionId: string | null;
+  resultEvent: StreamEvent | null;
+}
+
 interface ChildArgvOptions {
   prompt: string;
   model: string;
@@ -61,15 +66,6 @@ interface SessionOptions {
 interface SessionOutcome {
   exitCode: number | null;
   timedOut: boolean;
-}
-
-export interface SessionResult extends SessionOutcome {
-  sessionId: string | null;
-  resultEvent: StreamEvent | null;
-}
-
-function isRecord(value: unknown): value is StreamEvent {
-  return value !== null && typeof value === 'object';
 }
 
 /**
@@ -137,38 +133,6 @@ export function claudeVersion(env: NodeJS.ProcessEnv): string {
   return result.stdout.trim();
 }
 
-/** Parses a `stream.jsonl` file: every JSON line, skipping lines that do not parse. */
-function readStream(streamPath: string): StreamEvent[] {
-  const events: StreamEvent[] = [];
-  for (const line of readFileSync(streamPath, 'utf8').split('\n')) {
-    if (line.trim() === '') continue;
-    try {
-      const parsed: unknown = JSON.parse(line);
-      if (isRecord(parsed)) events.push(parsed);
-    } catch {
-      // A truncated line from a killed child is expected.
-    }
-  }
-  return events;
-}
-
-function copyTranscripts(
-  projectsDir: string,
-  sessionId: string,
-  outDir: string,
-): void {
-  if (!existsSync(projectsDir)) return;
-  const target = join(outDir, TRANSCRIPTS);
-  for (const slug of readdirSync(projectsDir)) {
-    for (const name of [`${sessionId}.jsonl`, sessionId]) {
-      const source = join(projectsDir, slug, name);
-      if (!existsSync(source)) continue;
-      mkdirSync(target, { recursive: true });
-      cpSync(source, join(target, name), { recursive: true });
-    }
-  }
-}
-
 /**
  * Writes a Claude Code config directory whose only content is the trust dialog accepted for
  * `root`. A child given it as `CLAUDE_CONFIG_DIR` loads the project's skills-directory plugins
@@ -189,38 +153,6 @@ export function writeTrustedConfig(configDir: string, root: string): string {
     `${JSON.stringify({ projects }, null, 2)}\n`,
   );
   return configDir;
-}
-
-/** Spawns `claude` detached and kills its whole process group after `timeoutMinutes`. */
-function spawnWithTimeout(options: {
-  argv: string[];
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-  stdio: number[];
-  timeoutMinutes: number;
-}): Promise<SessionOutcome> {
-  const { argv, cwd, env, stdio, timeoutMinutes } = options;
-  return new Promise((resolve, reject) => {
-    let timedOut = false;
-    const child = spawn('claude', argv, { cwd, env, stdio, detached: true });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      if (child.pid === undefined) return;
-      try {
-        process.kill(-child.pid, 'SIGKILL');
-      } catch {
-        // The group is already gone.
-      }
-    }, timeoutMinutes * MS_PER_MINUTE);
-    child.on('error', (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({ exitCode: code, timedOut });
-    });
-  });
 }
 
 /**
@@ -279,4 +211,72 @@ export async function runSession(
     events.findLast((event) => event.type === 'result') ?? null;
   if (sessionId !== null) copyTranscripts(projectsDir, sessionId, outDir);
   return { exitCode, timedOut, sessionId, resultEvent };
+}
+
+function isRecord(value: unknown): value is StreamEvent {
+  return value !== null && typeof value === 'object';
+}
+
+/** Parses a `stream.jsonl` file: every JSON line, skipping lines that do not parse. */
+function readStream(streamPath: string): StreamEvent[] {
+  const events: StreamEvent[] = [];
+  for (const line of readFileSync(streamPath, 'utf8').split('\n')) {
+    if (line.trim() === '') continue;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (isRecord(parsed)) events.push(parsed);
+    } catch {
+      // A truncated line from a killed child is expected.
+    }
+  }
+  return events;
+}
+
+function copyTranscripts(
+  projectsDir: string,
+  sessionId: string,
+  outDir: string,
+): void {
+  if (!existsSync(projectsDir)) return;
+  const target = join(outDir, TRANSCRIPTS);
+  for (const slug of readdirSync(projectsDir)) {
+    for (const name of [`${sessionId}.jsonl`, sessionId]) {
+      const source = join(projectsDir, slug, name);
+      if (!existsSync(source)) continue;
+      mkdirSync(target, { recursive: true });
+      cpSync(source, join(target, name), { recursive: true });
+    }
+  }
+}
+
+/** Spawns `claude` detached and kills its whole process group after `timeoutMinutes`. */
+function spawnWithTimeout(options: {
+  argv: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  stdio: number[];
+  timeoutMinutes: number;
+}): Promise<SessionOutcome> {
+  const { argv, cwd, env, stdio, timeoutMinutes } = options;
+  return new Promise((resolve, reject) => {
+    let timedOut = false;
+    const child = spawn('claude', argv, { cwd, env, stdio, detached: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (child.pid === undefined) return;
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // The group is already gone.
+      }
+    }, timeoutMinutes * MS_PER_MINUTE);
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ exitCode: code, timedOut });
+    });
+  });
 }

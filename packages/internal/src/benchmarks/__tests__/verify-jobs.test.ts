@@ -58,6 +58,30 @@ setTimeout(() => {
   }
 }, Number(process.env.STUB_SLEEP_MS));
 `;
+const sampleRows = [
+  passingRow('cold', 1, 'serial', 30),
+  failingRow('cold', 1, 'concurrent', 12, 'Error: heap out of memory'),
+  passingRow('cold', 2, 'concurrent', 14),
+  passingRow('cold', 2, 'serial', 34),
+  passingRow('cold', 3, 'serial', 32),
+  passingRow('cold', 3, 'concurrent', 10),
+  failingRow('warm', 1, 'serial', 3, 'FAIL x'),
+  failingRow('warm', 1, 'concurrent', 2, 'FAIL x'),
+  passingRow('warm', 2, 'serial', 1),
+  { ...passingRow('warm', 0, 'serial', 99), isTimed: false },
+];
+const sampleSummary = summarizeRows(sampleRows);
+
+interface LogEntry {
+  packageName: string;
+  command: string;
+  start: number;
+  end: number;
+  hadState: boolean;
+}
+
+type Arm = 'serial' | 'concurrent';
+type Temperature = 'cold' | 'warm';
 
 function makeWorkspace(base: string, name: string): string {
   const root = join(base, name);
@@ -100,14 +124,6 @@ function runProbe(
   );
 }
 
-interface LogEntry {
-  packageName: string;
-  command: string;
-  start: number;
-  end: number;
-  hadState: boolean;
-}
-
 function isLogEntry(value: unknown): value is LogEntry {
   return (
     typeof value === 'object' &&
@@ -132,9 +148,6 @@ function readLog(root: string): LogEntry[] {
     });
 }
 
-type Arm = 'serial' | 'concurrent';
-type Temperature = 'cold' | 'warm';
-
 function rowsOf(
   record: unknown,
 ): { temperature: string; isWarmValid: unknown }[] {
@@ -147,6 +160,55 @@ function rowsOf(
     throw new Error('record has no rows');
   }
   return record.rows;
+}
+
+function job(exit: number, line: string | null) {
+  return {
+    package: '@scope/a',
+    exit,
+    signal: null,
+    ms: 0,
+    failedStep: exit === 0 ? null : 'test',
+    errorLine: line,
+  };
+}
+function passingRow(
+  temperature: Temperature,
+  round: number,
+  arm: Arm,
+  seconds: number,
+) {
+  return {
+    temperature,
+    load: 0,
+    round,
+    arm,
+    isTimed: true,
+    wallMs: seconds * MILLISECONDS_PER_SECOND,
+    hasPassed: true,
+    jobs: [job(0, null)],
+  };
+}
+function failingRow(
+  temperature: Temperature,
+  round: number,
+  arm: Arm,
+  seconds: number,
+  line: string,
+) {
+  return {
+    ...passingRow(temperature, round, arm, seconds),
+    hasPassed: false,
+    jobs: [job(1, line)],
+  };
+}
+function findArm(temperature: Temperature, arm: Arm) {
+  return sampleSummary.arms.find(
+    (entry) => entry.temperature === temperature && entry.arm === arm,
+  );
+}
+function findGap(temperature: Temperature) {
+  return sampleSummary.gaps.find((gap) => gap.temperature === temperature);
 }
 
 describe('parseOptions', () => {
@@ -208,68 +270,6 @@ describe('errorLine', () => {
 });
 
 describe('summarizeRows', () => {
-  function job(exit: number, line: string | null) {
-    return {
-      package: '@scope/a',
-      exit,
-      signal: null,
-      ms: 0,
-      failedStep: exit === 0 ? null : 'test',
-      errorLine: line,
-    };
-  }
-  function passingRow(
-    temperature: Temperature,
-    round: number,
-    arm: Arm,
-    seconds: number,
-  ) {
-    return {
-      temperature,
-      load: 0,
-      round,
-      arm,
-      isTimed: true,
-      wallMs: seconds * MILLISECONDS_PER_SECOND,
-      hasPassed: true,
-      jobs: [job(0, null)],
-    };
-  }
-  function failingRow(
-    temperature: Temperature,
-    round: number,
-    arm: Arm,
-    seconds: number,
-    line: string,
-  ) {
-    return {
-      ...passingRow(temperature, round, arm, seconds),
-      hasPassed: false,
-      jobs: [job(1, line)],
-    };
-  }
-  const rows = [
-    passingRow('cold', 1, 'serial', 30),
-    failingRow('cold', 1, 'concurrent', 12, 'Error: heap out of memory'),
-    passingRow('cold', 2, 'concurrent', 14),
-    passingRow('cold', 2, 'serial', 34),
-    passingRow('cold', 3, 'serial', 32),
-    passingRow('cold', 3, 'concurrent', 10),
-    failingRow('warm', 1, 'serial', 3, 'FAIL x'),
-    failingRow('warm', 1, 'concurrent', 2, 'FAIL x'),
-    passingRow('warm', 2, 'serial', 1),
-    { ...passingRow('warm', 0, 'serial', 99), isTimed: false },
-  ];
-  const summary = summarizeRows(rows);
-  function findArm(temperature: Temperature, arm: Arm) {
-    return summary.arms.find(
-      (entry) => entry.temperature === temperature && entry.arm === arm,
-    );
-  }
-  function findGap(temperature: Temperature) {
-    return summary.gaps.find((gap) => gap.temperature === temperature);
-  }
-
   it('gives median, min, max, and spread per temperature and arm', () => {
     assert.deepEqual(
       { ...findArm('cold', 'serial') },
@@ -306,7 +306,7 @@ describe('summarizeRows', () => {
   });
 
   it('counts a flip only where concurrent failed and the same round of serial passed', () => {
-    assert.deepEqual(summary.flips, [
+    assert.deepEqual(sampleSummary.flips, [
       {
         temperature: 'cold',
         round: 1,
@@ -322,7 +322,7 @@ describe('summarizeRows', () => {
   });
 
   it('prints the table in seconds and quotes each flipped error', () => {
-    const text = formatSummary(summary);
+    const text = formatSummary(sampleSummary);
 
     assert.match(text, /^flipped rounds: 1$/m);
     assert.match(text, /^- cold r1 a test: Error: heap out of memory$/m);

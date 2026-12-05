@@ -105,6 +105,21 @@ function writeGatePayload(
   });
 }
 
+function useShell(shell: string | undefined): void {
+  vi.stubEnv('SHELL', shell);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+}
+
+function useModLocations(): { home: string; modDir: string } {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'guard-bash-mods-')));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const modDir = join(home, '.claude', 'dev-mods', 'mine');
+  mkdirSync(modDir, { recursive: true });
+  return { home, modDir };
+}
+
 describe('gitDenyRules', () => {
   it('emits no rules when every default flag is off and there are no custom rules', () => {
     const rules = gitDenyRules({
@@ -373,13 +388,6 @@ describe('guardRefusalFor', () => {
 });
 
 describe('guardRefusalFor, given an unquoted --flag=GLOB under zsh', () => {
-  function useShell(shell: string | undefined): void {
-    vi.stubEnv('SHELL', shell);
-    onTestFinished(() => {
-      vi.unstubAllEnvs();
-    });
-  }
-
   it('refuses the word and names its quoted form when zshGlob is block', () => {
     useZshRepo({ zshGlob: 'block' });
 
@@ -672,14 +680,6 @@ describe('writeGateRefusalFor', () => {
 });
 
 describe('modWriteRefusalFor', () => {
-  function useModLocations(): { home: string; modDir: string } {
-    const home = realpathSync(mkdtempSync(join(tmpdir(), 'guard-bash-mods-')));
-    onTestFinished(() => rmSync(home, { recursive: true, force: true }));
-    const modDir = join(home, '.claude', 'dev-mods', 'mine');
-    mkdirSync(modDir, { recursive: true });
-    return { home, modDir };
-  }
-
   const refuses = /houserules mod guard/;
 
   it.each([
@@ -752,17 +752,20 @@ describe('modWriteRefusalFor', () => {
     ['directly in the directory', ''],
     ['two levels down', '/x/y'],
   ];
-  const writeCases = writeForms.flatMap(({ form, isDirectory, build }) =>
-    quotings.flatMap(([quoting, quote]) =>
-      depths.map(([depth, suffix]) => ({
-        name: `${form}, ${quoting} path ${depth}`,
-        build: (root: string) =>
-          build(
-            quote(isDirectory ? `${root}${suffix}` : `${root}${suffix}/a.js`),
-          ),
-      })),
-    ),
-  );
+  const writeCases: { name: string; build: (root: string) => string }[] = [];
+  for (const { form, isDirectory, build } of writeForms) {
+    for (const [quoting, quote] of quotings) {
+      for (const [depth, suffix] of depths) {
+        writeCases.push({
+          name: `${form}, ${quoting} path ${depth}`,
+          build: (root: string) =>
+            build(
+              quote(isDirectory ? `${root}${suffix}` : `${root}${suffix}/a.js`),
+            ),
+        });
+      }
+    }
+  }
 
   it.each(writeCases)('refuses $name inside a mod directory', ({ build }) => {
     const { home, modDir } = useModLocations();

@@ -11,13 +11,7 @@ export const MIN_NODE_MAJOR = 22;
 
 const SERVER_LEVEL_TOOL = /^mcp__[^_]+(__\*)?$/;
 
-interface ClaudeGate {
-  version: string;
-  reason: string;
-  applies: (ctx: Ctx) => boolean;
-}
-
-const GATES: readonly ClaudeGate[] = [
+const claudeGates: readonly ClaudeGate[] = [
   {
     version: '2.1.288',
     reason:
@@ -64,6 +58,42 @@ const GATES: readonly ClaudeGate[] = [
 
 const FABLE_PIN = /^model:\s*['"]?fable['"]?\s*$/m;
 
+interface ClaudeGate {
+  version: string;
+  reason: string;
+  applies: (ctx: Ctx) => boolean;
+}
+
+/**
+ * The host preconditions houserules cannot run without.
+ *
+ * @param options.claudeVersion Injects the running Claude Code version, where
+ *   `null` means no binary. Omit the key to probe `claude --version`.
+ */
+export function checkEnvironment(
+  ctx: Ctx,
+  options?: { claudeVersion?: string | null },
+): CheckResult {
+  const findings: Finding[] = [];
+  const major = process.versions.node.split('.').map(Number)[0];
+  if (major === undefined || major < MIN_NODE_MAJOR)
+    findings.push({
+      level: 'ERROR',
+      msg: `node ${process.versions.node} < ${MIN_NODE_MAJOR}`,
+    });
+  if (!ctx.git.isRepo)
+    findings.push({ level: 'ERROR', msg: 'not a git work tree' });
+  const running =
+    options && 'claudeVersion' in options
+      ? (options.claudeVersion ?? null)
+      : claudeVersion();
+  const claude = checkClaudeVersion(ctx, running);
+  return {
+    findings: [...findings, ...claude.findings],
+    readouts: claude.readouts,
+  };
+}
+
 /** True when any `.claude/agents/*.md` frontmatter sets `model: fable`. */
 function anyAgentPinsFable(root: string): boolean {
   const agentsDir = join(root, '.claude', 'agents');
@@ -92,7 +122,7 @@ function checkClaudeVersion(
   ctx: Ctx,
   running: string | null,
 ): { findings: Finding[]; readouts: string[] } {
-  const parsedGates = GATES.map((gate) => {
+  const parsedGates = claudeGates.map((gate) => {
     const parsed = parseSemver(gate.version);
     if (!parsed)
       throw new Error(
@@ -132,35 +162,5 @@ function checkClaudeVersion(
   return {
     findings: [],
     readouts: [`claude ${running} (floor ${highest.version})`],
-  };
-}
-
-/**
- * The host preconditions houserules cannot run without.
- *
- * @param options.claudeVersion Injects the running Claude Code version, where
- *   `null` means no binary. Omit the key to probe `claude --version`.
- */
-export function checkEnvironment(
-  ctx: Ctx,
-  options?: { claudeVersion?: string | null },
-): CheckResult {
-  const findings: Finding[] = [];
-  const major = process.versions.node.split('.').map(Number)[0];
-  if (major === undefined || major < MIN_NODE_MAJOR)
-    findings.push({
-      level: 'ERROR',
-      msg: `node ${process.versions.node} < ${MIN_NODE_MAJOR}`,
-    });
-  if (!ctx.git.isRepo)
-    findings.push({ level: 'ERROR', msg: 'not a git work tree' });
-  const running =
-    options && 'claudeVersion' in options
-      ? (options.claudeVersion ?? null)
-      : claudeVersion();
-  const claude = checkClaudeVersion(ctx, running);
-  return {
-    findings: [...findings, ...claude.findings],
-    readouts: claude.readouts,
   };
 }

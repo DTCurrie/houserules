@@ -26,11 +26,91 @@ const MEMORY_MD_BYTE_LIMIT = 25 * 1024; // or the first 25 KB, whichever comes f
 // Claude Code follows an @-import chain to a maximum depth of four hops.
 const MAX_IMPORT_DEPTH = 4;
 
-function estimateTokens(chars: number) {
-  return Math.ceil(chars / 4); // dumb-simple, no tokenizer dep.
+// In Claude Code's load order. `.claude/CLAUDE.md` and `CLAUDE.local.md` are as resident
+// as the root one, so measuring only the root under-reports the budget.
+const RESIDENT_MEMORY_FILES = [
+  'CLAUDE.md',
+  '.claude/CLAUDE.md',
+  'CLAUDE.local.md',
+];
+
+// Claude Code falls back to AGENTS.md only when none of the CLAUDE.md files exists, so the
+// fallback set is resident exactly then.
+const RESIDENT_AGENTS_FILES = ['AGENTS.md', '.claude/AGENTS.md'];
+
+/**
+ * Claude Code truncates each skill's combined `description` and `when_to_use` text at this
+ * many characters in the skill listing, per the skills reference.
+ */
+const SKILL_LISTING_CHAR_CAP = 1536;
+
+export interface ResidentMeasurement {
+  chars: number;
+  lines: number;
+  imports: number;
+  tokens: number;
+  sources: string[];
+  globless: string[];
+  /** Every file read, imports included, with its own line count. */
+  files: { rel: string; lines: number }[];
 }
-function countLines(t: string) {
-  return t === '' ? 0 : t.split('\n').length - (t.endsWith('\n') ? 1 : 0);
+
+export interface PathScopedRulesMeasurement {
+  chars: number;
+  tokens: number;
+  rules: number;
+}
+
+export interface OnInvokeBodiesMeasurement {
+  chars: number;
+  tokens: number;
+  skills: number;
+  agents: number;
+}
+
+export interface SkillAgentMeasurement {
+  chars: number;
+  tokens: number;
+  skills: number;
+  agents: number;
+  /** Estimated tokens of agent descriptions alone, the figure the 15,000-token warning counts. */
+  agentTokens: number;
+  /** Uncapped description plus `when_to_use` length of each listed skill. */
+  skillEntries: { rel: string; chars: number }[];
+}
+
+export interface OutputStyleMeasurement {
+  chars: number;
+  tokens: number;
+  name: string;
+}
+
+export interface ResidentSurfaceOptions {
+  /** Directory holding `projects/<slug>`. Defaults to `CLAUDE_CONFIG_DIR`, else `~/.claude`. */
+  claudeConfigDir?: string;
+  /** The git top of `root`, when the caller already ran `detect`. Detected here otherwise. */
+  repoTop?: string;
+}
+
+interface MemoryIndexMeasurement {
+  path: string;
+  lines: number;
+  bytes: number;
+}
+
+interface OutputStyleSettings {
+  outputStyle?: string;
+}
+
+interface MeasuredResident {
+  session: string;
+  systemPromptBytes: number;
+  instructionBytes: number;
+  skillListingBytes: number;
+  agentListingBytes: number;
+  outputStyleBytes: number;
+  residentBytes: number;
+  estimatedTokens: number;
 }
 
 /**
@@ -44,39 +124,6 @@ export function parseImports(text: string): string[] {
     if (spec !== undefined) specs.push(spec);
   }
   return specs;
-}
-
-// In Claude Code's load order. `.claude/CLAUDE.md` and `CLAUDE.local.md` are as resident
-// as the root one, so measuring only the root under-reports the budget.
-const RESIDENT_MEMORY_FILES = [
-  'CLAUDE.md',
-  '.claude/CLAUDE.md',
-  'CLAUDE.local.md',
-];
-
-// Claude Code falls back to AGENTS.md only when none of the CLAUDE.md files exists, so the
-// fallback set is resident exactly then.
-const RESIDENT_AGENTS_FILES = ['AGENTS.md', '.claude/AGENTS.md'];
-
-function residentMemoryFiles(root: string): string[] {
-  const claude = RESIDENT_MEMORY_FILES.filter((rel) =>
-    existsSync(join(root, rel)),
-  );
-  if (claude.length) return claude;
-  return RESIDENT_AGENTS_FILES.filter((rel) => existsSync(join(root, rel)));
-}
-
-/**
- * Strips YAML quoting and any trailing inline comment from one sequence entry.
- *
- * A quoted entry is taken up to its closing quote, so a `#` inside a glob survives. An
- * unquoted one loses whitespace-then-`#` to the end, which is where YAML ends a scalar.
- */
-function cleanGlob(raw: string): string {
-  const trimmed = raw.trim();
-  const quoted = /^(['"])(.*?)\1/.exec(trimmed);
-  const value = quoted ? (quoted[2] ?? '') : trimmed.replace(/\s+#.*$/, '');
-  return value.replace(/\/\*\*$/, '');
 }
 
 /**
@@ -110,39 +157,6 @@ export function ruleGlobs(text: string): string[] {
     }
   }
   return raw.map(cleanGlob).filter((g) => g && g !== '**');
-}
-
-// Globless (= always-loaded) rule files under .claude/rules/, repo-relative.
-function globlessRuleFiles(root: string): string[] {
-  let names: string[];
-  try {
-    names = readdirSync(join(root, '.claude', 'rules')).filter((f) =>
-      f.endsWith('.md'),
-    );
-  } catch {
-    return []; // no rules dir — nothing to measure
-  }
-  const out: string[] = [];
-  for (const name of names.sort()) {
-    try {
-      const text = readFileSync(join(root, '.claude', 'rules', name), 'utf8');
-      if (!ruleGlobs(text).length) out.push(`.claude/rules/${name}`);
-    } catch {
-      /* unreadable rule file. Not the doctor's problem. */
-    }
-  }
-  return out;
-}
-
-export interface ResidentMeasurement {
-  chars: number;
-  lines: number;
-  imports: number;
-  tokens: number;
-  sources: string[];
-  globless: string[];
-  /** Every file read, imports included, with its own line count. */
-  files: { rel: string; lines: number }[];
 }
 
 /**
@@ -206,12 +220,6 @@ export function frontmatterDescription(text: string): string | null {
   return captured.trim().replace(/^['"]|['"]$/g, '');
 }
 
-export interface PathScopedRulesMeasurement {
-  chars: number;
-  tokens: number;
-  rules: number;
-}
-
 /**
  * The on-demand complement of `globlessRuleFiles`: every rule under `.claude/rules/` whose
  * `paths:` frontmatter is non-empty, measured whole-file since it loads only when a matching
@@ -243,13 +251,6 @@ export function measurePathScopedRules(
   }
   if (!rules) return null;
   return { chars, tokens: estimateTokens(chars), rules };
-}
-
-export interface OnInvokeBodiesMeasurement {
-  chars: number;
-  tokens: number;
-  skills: number;
-  agents: number;
 }
 
 /**
@@ -297,80 +298,6 @@ export function measureOnInvokeBodies(
   }
   if (!skills && !agents) return null;
   return { chars, tokens: estimateTokens(chars), skills, agents };
-}
-
-export interface SkillAgentMeasurement {
-  chars: number;
-  tokens: number;
-  skills: number;
-  agents: number;
-  /** Estimated tokens of agent descriptions alone, the figure the 15,000-token warning counts. */
-  agentTokens: number;
-  /** Uncapped description plus `when_to_use` length of each listed skill. */
-  skillEntries: { rel: string; chars: number }[];
-}
-
-/**
- * Every `SKILL.md` under `dir`, at any depth. Claude Code accepts a category-organized
- * layout (`skills/<category>/<name>/SKILL.md`), not only the flat `skills/<name>/SKILL.md`
- * one level down, so a directory holding a `SKILL.md` is not assumed to be a leaf.
- */
-function isFileFollowingSymlinks(entry: Dirent, abs: string): boolean {
-  if (entry.isFile()) return true;
-  if (!entry.isSymbolicLink()) return false;
-  try {
-    return statSync(abs).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function isDirectoryFollowingSymlinks(entry: Dirent, abs: string): boolean {
-  if (entry.isDirectory()) return true;
-  if (!entry.isSymbolicLink()) return false;
-  try {
-    return statSync(abs).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Claude Code truncates each skill's combined `description` and `when_to_use` text at this
- * many characters in the skill listing, per the skills reference.
- */
-const SKILL_LISTING_CHAR_CAP = 1536;
-
-function frontmatterField(text: string, field: string): string | null {
-  const fm = frontmatterBlock(text);
-  if (fm === null) return null;
-  const match = new RegExp(`^${field}:[ \\t]*(.*)$`, 'm').exec(fm);
-  const captured = match?.[1];
-  if (captured === undefined) return null;
-  return captured.trim().replace(/^['"]|['"]$/g, '');
-}
-
-function findSkillFiles(dir: string): string[] {
-  let entries: Dirent[];
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const found: string[] = [];
-  if (
-    entries.some(
-      (e) =>
-        e.name === 'SKILL.md' && isFileFollowingSymlinks(e, join(dir, e.name)),
-    )
-  )
-    found.push(join(dir, 'SKILL.md'));
-  for (const entry of entries) {
-    const abs = join(dir, entry.name);
-    if (isDirectoryFollowingSymlinks(entry, abs))
-      found.push(...findSkillFiles(abs));
-  }
-  return found;
 }
 
 /**
@@ -435,12 +362,6 @@ export function measureSkillAgentDescriptions(
   };
 }
 
-interface MemoryIndexMeasurement {
-  path: string;
-  lines: number;
-  bytes: number;
-}
-
 /**
  * The machine-local auto-memory index for this repo, which Claude Code loads on every
  * session up to its own line and byte limit. Null when the file is absent.
@@ -473,58 +394,6 @@ export function measureMemoryIndex(
   }
 }
 
-interface OutputStyleSettings {
-  outputStyle?: string;
-}
-
-function readOutputStyleSettings(path: string): OutputStyleSettings | null {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'));
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The active style is settings.local.json's `outputStyle`, falling back to the project's
- * settings.json and then the user-level settings.json, which lives under `CLAUDE_CONFIG_DIR`
- * when that is set and `~/.claude` otherwise. A project file always wins over the user one.
- */
-function activeOutputStyleName(root: string): string | null {
-  const local = readOutputStyleSettings(
-    join(root, '.claude', 'settings.local.json'),
-  );
-  if (typeof local?.outputStyle === 'string') return local.outputStyle;
-  const main = readOutputStyleSettings(join(root, '.claude', 'settings.json'));
-  if (typeof main?.outputStyle === 'string') return main.outputStyle;
-  const user = readOutputStyleSettings(
-    join(
-      process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'),
-      'settings.json',
-    ),
-  );
-  return typeof user?.outputStyle === 'string' ? user.outputStyle : null;
-}
-
-/**
- * The `name:` frontmatter of an installed output style. Claude Code matches `outputStyle`
- * against this, not the filename, so the lookup below has to key on it too.
- */
-function frontmatterName(text: string): string | null {
-  const fm = frontmatterBlock(text);
-  if (fm === null) return null;
-  const m = /^name:[ \t]*(.*)$/m.exec(fm);
-  const captured = m?.[1];
-  if (captured === undefined) return null;
-  return captured.trim().replace(/^['"]|['"]$/g, '');
-}
-
-export interface OutputStyleMeasurement {
-  chars: number;
-  tokens: number;
-  name: string;
-}
-
 /**
  * An active output style is injected into the system prompt on every turn, the same
  * resident tier as CLAUDE.md. Only the body is counted, since the frontmatter itself
@@ -555,58 +424,6 @@ export function measureActiveOutputStyle(
     return { chars, tokens: estimateTokens(chars), name: activeName };
   }
   return null;
-}
-
-interface MeasuredResident {
-  session: string;
-  systemPromptBytes: number;
-  instructionBytes: number;
-  skillListingBytes: number;
-  agentListingBytes: number;
-  outputStyleBytes: number;
-  residentBytes: number;
-  estimatedTokens: number;
-}
-
-export interface ResidentSurfaceOptions {
-  /** Directory holding `projects/<slug>`. Defaults to `CLAUDE_CONFIG_DIR`, else `~/.claude`. */
-  claudeConfigDir?: string;
-  /** The git top of `root`, when the caller already ran `detect`. Detected here otherwise. */
-  repoTop?: string;
-}
-
-function repoTopOf(root: string, options: ResidentSurfaceOptions): string {
-  return options.repoTop ?? detect(root).git.top ?? root;
-}
-
-/**
- * The newest local session whose transcript carries a `prompt_snapshot`, resolved the way
- * `houserules report` finds transcripts. Null when none exists.
- */
-function measureLatestResident(
-  root: string,
-  options: ResidentSurfaceOptions = {},
-): MeasuredResident | null {
-  const top = repoTopOf(root, options);
-  const base =
-    options.claudeConfigDir ??
-    process.env.CLAUDE_CONFIG_DIR ??
-    join(homedir(), '.claude');
-  const projectsDir = join(base, 'projects');
-  const corpus = readCorpus(projectsDir, [claudeProjectDir(top, projectsDir)]);
-  const { rows } = computeResidentContext(corpus, top);
-  let newest: MeasuredResident | null = null;
-  let newestCapturedAt = -Infinity;
-  for (const row of rows) {
-    if (!row.recorded) continue;
-    // A capture with no timestamp sorts oldest, but still wins over nothing.
-    const capturedAt = corpus.residentCaptures.get(row.session)?.ts ?? -1;
-    if (capturedAt >= newestCapturedAt) {
-      newest = row;
-      newestCapturedAt = capturedAt;
-    }
-  }
-  return newest;
 }
 
 /**
@@ -739,4 +556,187 @@ export function checkResidentSurface(
   }
 
   return { findings, readouts };
+}
+
+function estimateTokens(chars: number) {
+  return Math.ceil(chars / 4); // dumb-simple, no tokenizer dep.
+}
+function countLines(t: string) {
+  return t === '' ? 0 : t.split('\n').length - (t.endsWith('\n') ? 1 : 0);
+}
+
+function residentMemoryFiles(root: string): string[] {
+  const claude = RESIDENT_MEMORY_FILES.filter((rel) =>
+    existsSync(join(root, rel)),
+  );
+  if (claude.length) return claude;
+  return RESIDENT_AGENTS_FILES.filter((rel) => existsSync(join(root, rel)));
+}
+
+/**
+ * Strips YAML quoting and any trailing inline comment from one sequence entry.
+ *
+ * A quoted entry is taken up to its closing quote, so a `#` inside a glob survives. An
+ * unquoted one loses whitespace-then-`#` to the end, which is where YAML ends a scalar.
+ */
+function cleanGlob(raw: string): string {
+  const trimmed = raw.trim();
+  const quoted = /^(['"])(.*?)\1/.exec(trimmed);
+  const value = quoted ? (quoted[2] ?? '') : trimmed.replace(/\s+#.*$/, '');
+  return value.replace(/\/\*\*$/, '');
+}
+
+// Globless (= always-loaded) rule files under .claude/rules/, repo-relative.
+function globlessRuleFiles(root: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(join(root, '.claude', 'rules')).filter((f) =>
+      f.endsWith('.md'),
+    );
+  } catch {
+    return []; // no rules dir — nothing to measure
+  }
+  const out: string[] = [];
+  for (const name of names.sort()) {
+    try {
+      const text = readFileSync(join(root, '.claude', 'rules', name), 'utf8');
+      if (!ruleGlobs(text).length) out.push(`.claude/rules/${name}`);
+    } catch {
+      /* unreadable rule file. Not the doctor's problem. */
+    }
+  }
+  return out;
+}
+
+/**
+ * Every `SKILL.md` under `dir`, at any depth. Claude Code accepts a category-organized
+ * layout (`skills/<category>/<name>/SKILL.md`), not only the flat `skills/<name>/SKILL.md`
+ * one level down, so a directory holding a `SKILL.md` is not assumed to be a leaf.
+ */
+function isFileFollowingSymlinks(entry: Dirent, abs: string): boolean {
+  if (entry.isFile()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    return statSync(abs).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isDirectoryFollowingSymlinks(entry: Dirent, abs: string): boolean {
+  if (entry.isDirectory()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    return statSync(abs).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function frontmatterField(text: string, field: string): string | null {
+  const fm = frontmatterBlock(text);
+  if (fm === null) return null;
+  const match = new RegExp(`^${field}:[ \\t]*(.*)$`, 'm').exec(fm);
+  const captured = match?.[1];
+  if (captured === undefined) return null;
+  return captured.trim().replace(/^['"]|['"]$/g, '');
+}
+
+function findSkillFiles(dir: string): string[] {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const found: string[] = [];
+  if (
+    entries.some(
+      (e) =>
+        e.name === 'SKILL.md' && isFileFollowingSymlinks(e, join(dir, e.name)),
+    )
+  )
+    found.push(join(dir, 'SKILL.md'));
+  for (const entry of entries) {
+    const abs = join(dir, entry.name);
+    if (isDirectoryFollowingSymlinks(entry, abs))
+      found.push(...findSkillFiles(abs));
+  }
+  return found;
+}
+
+function readOutputStyleSettings(path: string): OutputStyleSettings | null {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The active style is settings.local.json's `outputStyle`, falling back to the project's
+ * settings.json and then the user-level settings.json, which lives under `CLAUDE_CONFIG_DIR`
+ * when that is set and `~/.claude` otherwise. A project file always wins over the user one.
+ */
+function activeOutputStyleName(root: string): string | null {
+  const local = readOutputStyleSettings(
+    join(root, '.claude', 'settings.local.json'),
+  );
+  if (typeof local?.outputStyle === 'string') return local.outputStyle;
+  const main = readOutputStyleSettings(join(root, '.claude', 'settings.json'));
+  if (typeof main?.outputStyle === 'string') return main.outputStyle;
+  const user = readOutputStyleSettings(
+    join(
+      process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'),
+      'settings.json',
+    ),
+  );
+  return typeof user?.outputStyle === 'string' ? user.outputStyle : null;
+}
+
+/**
+ * The `name:` frontmatter of an installed output style. Claude Code matches `outputStyle`
+ * against this, not the filename, so the lookup below has to key on it too.
+ */
+function frontmatterName(text: string): string | null {
+  const fm = frontmatterBlock(text);
+  if (fm === null) return null;
+  const m = /^name:[ \t]*(.*)$/m.exec(fm);
+  const captured = m?.[1];
+  if (captured === undefined) return null;
+  return captured.trim().replace(/^['"]|['"]$/g, '');
+}
+
+function repoTopOf(root: string, options: ResidentSurfaceOptions): string {
+  return options.repoTop ?? detect(root).git.top ?? root;
+}
+
+/**
+ * The newest local session whose transcript carries a `prompt_snapshot`, resolved the way
+ * `houserules report` finds transcripts. Null when none exists.
+ */
+function measureLatestResident(
+  root: string,
+  options: ResidentSurfaceOptions = {},
+): MeasuredResident | null {
+  const top = repoTopOf(root, options);
+  const base =
+    options.claudeConfigDir ??
+    process.env.CLAUDE_CONFIG_DIR ??
+    join(homedir(), '.claude');
+  const projectsDir = join(base, 'projects');
+  const corpus = readCorpus(projectsDir, [claudeProjectDir(top, projectsDir)]);
+  const { rows } = computeResidentContext(corpus, top);
+  let newest: MeasuredResident | null = null;
+  let newestCapturedAt = -Infinity;
+  for (const row of rows) {
+    if (!row.recorded) continue;
+    // A capture with no timestamp sorts oldest, but still wins over nothing.
+    const capturedAt = corpus.residentCaptures.get(row.session)?.ts ?? -1;
+    if (capturedAt >= newestCapturedAt) {
+      newest = row;
+      newestCapturedAt = capturedAt;
+    }
+  }
+  return newest;
 }

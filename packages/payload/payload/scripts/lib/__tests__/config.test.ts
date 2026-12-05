@@ -6,6 +6,58 @@ import { realpathSync } from 'node:fs';
 
 import { loadExtensionsSafe, repoRoot, repoRootSafe } from '../config.mjs';
 
+const roots: string[] = [];
+
+const scratchDirectories: string[] = [];
+
+const answeredByGit = [
+  ['a subdirectory cwd', subdirectoryOfRepository],
+  ['the root of a linked worktree', linkedWorktreeRoot],
+  ['a cwd inside a nested repository', nestedRepository],
+  ['GIT_DIR set', gitDirSet],
+  ['GIT_WORK_TREE set', gitWorkTreeSet],
+  ['GIT_DISCOVERY_ACROSS_FILESYSTEM set', discoveryAcrossFilesystemSet],
+  ['a stray .git directory missing HEAD', strayDotGitDirectoryWithoutHead],
+  ['core.worktree set', coreWorktreeSet],
+  ['core.worktree set in config.worktree', coreWorktreeInConfigWorktree],
+  ['an [include] section in the repository config', includeSectionInConfig],
+  ['GIT_COMMON_DIR set', gitCommonDirSet],
+] as const;
+
+const refusedByGit = [
+  ['GIT_CEILING_DIRECTORIES naming the root', ceilingAtRoot],
+  ['a cwd inside .git', insideDotGit],
+  ['a stray .git file with no gitdir line', strayDotGitFileWithoutGitdir],
+  ['a .git file naming a missing directory', dotGitFileNamingMissingDirectory],
+  ['core.bare set', coreBareSet],
+  ['a bare repository inside a work tree', bareRepositoryInsideWorkTree],
+  ['a cwd outside any work tree', outsideEveryWorkTree],
+] as const;
+
+const deferredToGit = [
+  ['GIT_DIR set', gitDirSet],
+  ['GIT_WORK_TREE set', gitWorkTreeSet],
+  ['GIT_CEILING_DIRECTORIES set', ceilingAtRoot],
+  ['GIT_DISCOVERY_ACROSS_FILESYSTEM set', discoveryAcrossFilesystemSet],
+  ['a cwd inside .git', insideDotGit],
+  ['a stray .git directory missing HEAD', strayDotGitDirectoryWithoutHead],
+  ['a stray .git file with no gitdir line', strayDotGitFileWithoutGitdir],
+  ['a .git file naming a missing directory', dotGitFileNamingMissingDirectory],
+  ['core.worktree set', coreWorktreeSet],
+  ['core.worktree set in config.worktree', coreWorktreeInConfigWorktree],
+  ['an [include] section in the repository config', includeSectionInConfig],
+  ['GIT_COMMON_DIR set', gitCommonDirSet],
+  ['core.bare set', coreBareSet],
+  ['a bare repository inside a work tree', bareRepositoryInsideWorkTree],
+  ['no .git entry up to the filesystem root', outsideEveryWorkTree],
+] as const;
+
+interface RootCase {
+  cwd: string;
+  root: string | null;
+  env?: Record<string, string>;
+}
+
 function inDirectory<TResult>(directory: string, run: () => TResult): TResult {
   const previous = process.cwd();
   process.chdir(directory);
@@ -25,40 +77,15 @@ function outsideAnyWorkTree(): string {
   return directory;
 }
 
-describe('repoRootSafe', () => {
-  it('returns the work tree root when there is one', () => {
-    expect(repoRootSafe()).toBe(repoRoot());
-  });
-
-  it('returns null outside a work tree, where repoRoot falls back to the cwd', () => {
-    const directory = outsideAnyWorkTree();
-
-    try {
-      inDirectory(directory, () => {
-        expect(repoRoot()).toBe(process.cwd());
-        expect(repoRootSafe()).toBeNull();
-      });
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-});
-
-interface RootCase {
-  cwd: string;
-  env?: Record<string, string>;
-  root: string | null;
-}
-
-const scratchDirectories: string[] = [];
-
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-  for (const directory of scratchDirectories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
+function fixture(files: Record<string, string>): string {
+  const root = mkdtempSync(`${realpathSync(tmpdir())}/kit-extensions-`);
+  roots.push(root);
+  mkdirSync(`${root}/.claude/extensions`, { recursive: true });
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(`${root}/.claude/extensions/${name}`, content);
   }
-});
+  return root;
+}
 
 function scratch(prefix = 'kit-root-'): string {
   const directory = mkdtempSync(`${realpathSync(tmpdir())}/${prefix}`);
@@ -276,63 +303,48 @@ function expectFailure({ cwd, env }: RootCase): void {
   });
 }
 
-const ANSWERED_BY_GIT = [
-  ['a subdirectory cwd', subdirectoryOfRepository],
-  ['the root of a linked worktree', linkedWorktreeRoot],
-  ['a cwd inside a nested repository', nestedRepository],
-  ['GIT_DIR set', gitDirSet],
-  ['GIT_WORK_TREE set', gitWorkTreeSet],
-  ['GIT_DISCOVERY_ACROSS_FILESYSTEM set', discoveryAcrossFilesystemSet],
-  ['a stray .git directory missing HEAD', strayDotGitDirectoryWithoutHead],
-  ['core.worktree set', coreWorktreeSet],
-  ['core.worktree set in config.worktree', coreWorktreeInConfigWorktree],
-  ['an [include] section in the repository config', includeSectionInConfig],
-  ['GIT_COMMON_DIR set', gitCommonDirSet],
-] as const;
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  for (const directory of scratchDirectories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
-const REFUSED_BY_GIT = [
-  ['GIT_CEILING_DIRECTORIES naming the root', ceilingAtRoot],
-  ['a cwd inside .git', insideDotGit],
-  ['a stray .git file with no gitdir line', strayDotGitFileWithoutGitdir],
-  ['a .git file naming a missing directory', dotGitFileNamingMissingDirectory],
-  ['core.bare set', coreBareSet],
-  ['a bare repository inside a work tree', bareRepositoryInsideWorkTree],
-  ['a cwd outside any work tree', outsideEveryWorkTree],
-] as const;
+describe('repoRootSafe', () => {
+  it('returns the work tree root when there is one', () => {
+    expect(repoRootSafe()).toBe(repoRoot());
+  });
 
-const DEFERRED_TO_GIT = [
-  ['GIT_DIR set', gitDirSet],
-  ['GIT_WORK_TREE set', gitWorkTreeSet],
-  ['GIT_CEILING_DIRECTORIES set', ceilingAtRoot],
-  ['GIT_DISCOVERY_ACROSS_FILESYSTEM set', discoveryAcrossFilesystemSet],
-  ['a cwd inside .git', insideDotGit],
-  ['a stray .git directory missing HEAD', strayDotGitDirectoryWithoutHead],
-  ['a stray .git file with no gitdir line', strayDotGitFileWithoutGitdir],
-  ['a .git file naming a missing directory', dotGitFileNamingMissingDirectory],
-  ['core.worktree set', coreWorktreeSet],
-  ['core.worktree set in config.worktree', coreWorktreeInConfigWorktree],
-  ['an [include] section in the repository config', includeSectionInConfig],
-  ['GIT_COMMON_DIR set', gitCommonDirSet],
-  ['core.bare set', coreBareSet],
-  ['a bare repository inside a work tree', bareRepositoryInsideWorkTree],
-  ['no .git entry up to the filesystem root', outsideEveryWorkTree],
-] as const;
+  it('returns null outside a work tree, where repoRoot falls back to the cwd', () => {
+    const directory = outsideAnyWorkTree();
+
+    try {
+      inDirectory(directory, () => {
+        expect(repoRoot()).toBe(process.cwd());
+        expect(repoRootSafe()).toBeNull();
+      });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('repoRoot', () => {
-  it.each(ANSWERED_BY_GIT)('answers what git answers for %s', (_, build) => {
+  it.each(answeredByGit)('answers what git answers for %s', (_, build) => {
     const rootCase = build();
 
     expect(resolveIn(rootCase)).toBe(rootCase.root);
   });
 
-  it.each(REFUSED_BY_GIT)(
+  it.each(refusedByGit)(
     'falls back to the cwd where git refuses: %s',
     (_, build) => {
       expectFailure(build());
     },
   );
 
-  it.each(DEFERRED_TO_GIT)(
+  it.each(deferredToGit)(
     'falls back to the cwd without git on PATH for %s',
     (_, build) => {
       const rootCase = build();
@@ -359,18 +371,6 @@ describe('repoRoot', () => {
 });
 
 describe('loadExtensionsSafe', () => {
-  const roots: string[] = [];
-
-  function fixture(files: Record<string, string>): string {
-    const root = mkdtempSync(`${realpathSync(tmpdir())}/kit-extensions-`);
-    roots.push(root);
-    mkdirSync(`${root}/.claude/extensions`, { recursive: true });
-    for (const [name, content] of Object.entries(files)) {
-      writeFileSync(`${root}/.claude/extensions/${name}`, content);
-    }
-    return root;
-  }
-
   afterEach(() => {
     for (const root of roots.splice(0)) {
       rmSync(root, { recursive: true, force: true });

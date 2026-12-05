@@ -25,10 +25,6 @@ import { lib, script, selfGitignoreAction, template } from './copy-actions.js';
 import { hookFragment } from '@houserules/api';
 import { HOOK_DISPATCH_SCRIPT } from '@houserules/api/internal';
 
-// Staged by their owning opt-in module rather than by core's blanket walk, so a repo
-// that never enables that module does not carry its pattern.
-const MODULE_OWNED_TEMPLATES = new Set(['agents/debugger.agent.md.template']);
-
 export const id = 'core';
 export const title = 'Core (config, Bash guard, permissions, CLAUDE.md seed)';
 export const group: ModuleGroup = 'recommended';
@@ -42,12 +38,32 @@ export const uses: ModuleRequirement[] = [
 ];
 export const locked = true;
 
+// Staged by their owning opt-in module rather than by core's blanket walk, so a repo
+// that never enables that module does not carry its pattern.
+const MODULE_OWNED_TEMPLATES: ReadonlySet<string> = new Set([
+  'agents/debugger.agent.md.template',
+]);
+
 export function hint(): string {
   return 'always installed';
 }
 
 export function defaultEnabled(): boolean {
   return true;
+}
+
+/**
+ * The always-installed baseline: shared libs, the Bash guard, houserules.config.json,
+ * permissions, the CLAUDE.md seed or managed region, and template staging.
+ */
+export function plan(ctx: Ctx, answers: Answers): Action[] {
+  return [
+    ...libActions(),
+    ...templateActions(),
+    ...selfGitignoredDirActions(ctx),
+    ...instructionsFileActions(ctx, answers),
+    ...settingsActions(),
+  ];
 }
 
 function* walk(dir: string): Generator<string> {
@@ -347,19 +363,5 @@ function settingsActions(): Action[] {
         { fallback: 'bootstrap' },
       ),
     },
-  ];
-}
-
-/**
- * The always-installed baseline: shared libs, the Bash guard, houserules.config.json,
- * permissions, the CLAUDE.md seed or managed region, and template staging.
- */
-export function plan(ctx: Ctx, answers: Answers): Action[] {
-  return [
-    ...libActions(),
-    ...templateActions(),
-    ...selfGitignoredDirActions(ctx),
-    ...instructionsFileActions(ctx, answers),
-    ...settingsActions(),
   ];
 }

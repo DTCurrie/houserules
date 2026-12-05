@@ -1,6 +1,11 @@
 import { definePlugin, scriptPermission } from '@houserules/api';
 import type { Action, ModuleDef, PluginApi } from '@houserules/api';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  svelteModule(api),
+  svelteMcpModule(api),
+]);
+
 /**
  * Ships the path-scoped Svelte 5 rule, plus an opt-in SvelteKit guide.
  *
@@ -27,18 +32,18 @@ function svelteModule(api: PluginApi): ModuleDef {
       { id: 'orchestrate' },
       { id: 'three', package: '@houserules/plugin-three' },
     ],
-    hint(): string {
-      return 'path-scoped rule for Svelte 5 runes and component conventions, with an opt-in SvelteKit guide';
-    },
-    defaultEnabled(): boolean {
-      return false;
-    },
     options: {
       prompt: 'Install the SvelteKit guide alongside the base rule?',
       choices: [{ value: 'sveltekit', label: 'SvelteKit' }],
       defaults: [],
     },
-    plan(_ctx, answers): Action[] {
+    hint: (): string => {
+      return 'path-scoped rule for Svelte 5 runes and component conventions, with an opt-in SvelteKit guide';
+    },
+    defaultEnabled: (): boolean => {
+      return false;
+    },
+    plan: (_ctx, answers): Action[] => {
       const chosen = answers.moduleOptions[`${api.alias}/${id}`] ?? [];
       const guideActions: Action[] = chosen.includes('sveltekit')
         ? [
@@ -104,13 +109,13 @@ function svelteMcpModule(api: PluginApi): ModuleDef {
     id,
     title: 'Svelte MCP server config (.claude/mcp/)',
     group: 'optional',
-    hint(): string {
+    hint: (): string => {
       return 'HTTP, stdio, and VS Code configs for the Svelte MCP server (svelte-autofixer, live docs)';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.mcp(
           id,
@@ -139,8 +144,3 @@ function svelteMcpModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  svelteModule(api),
-  svelteMcpModule(api),
-]);

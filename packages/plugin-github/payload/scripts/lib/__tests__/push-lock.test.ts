@@ -209,13 +209,13 @@ describe('push lock', () => {
         ),
       );
 
-      const failures = rounds
-        .map((results, round) => ({ round, results }))
-        .filter(
-          ({ results }) =>
-            results.filter((result) => result === 'won').length !== 1,
-        )
-        .map(({ round, results }) => `round ${round}: ${results.join(',')}`);
+      const failures: string[] = [];
+      for (const [round, results] of rounds.entries()) {
+        const winners = results.filter((result) => result === 'won');
+        if (winners.length !== 1) {
+          failures.push(`round ${round}: ${results.join(',')}`);
+        }
+      }
       expect(failures, 'rounds without exactly one winner').toEqual([]);
       expect(lockFiles.every((roundLock) => existsSync(roundLock))).toBe(true);
     }, 60_000);

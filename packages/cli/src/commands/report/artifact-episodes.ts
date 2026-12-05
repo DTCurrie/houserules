@@ -7,6 +7,14 @@ import type {
   SessionEvents,
 } from './transcript-events.js';
 
+const SESSION_PREFIX_LENGTH = 8;
+const MS_PER_MINUTE = 60_000;
+const PERCENT = 100;
+
+export interface ArtifactReport {
+  episodes: ArtifactEpisode[];
+}
+
 /** One main-chain artifact episode, from the request that issued its first quickstart or publish through its last publish. */
 interface ArtifactEpisode {
   /** The first 8 characters of the session id, as the token section prints it. */
@@ -24,18 +32,66 @@ interface ArtifactEpisode {
   wallMs?: number | undefined;
 }
 
-export interface ArtifactReport {
-  episodes: ArtifactEpisode[];
-}
-
-const SESSION_PREFIX_LENGTH = 8;
-const MS_PER_MINUTE = 60_000;
-const PERCENT = 100;
-
 interface ArtifactCall {
-  ts?: number | undefined;
   isPublish: boolean;
   isQuickstart: boolean;
+  ts?: number | undefined;
+}
+
+/** Every artifact episode in the corpus, one per main chain that called `Artifact`. */
+export function computeArtifactEpisodes(corpus: Corpus): ArtifactReport {
+  const filesBySession = new Map(
+    corpus.files.map((file) => [file.file.replace(/\.jsonl$/, ''), file]),
+  );
+  const episodes: ArtifactEpisode[] = [];
+  for (const [sessionId, session] of corpus.sessions) {
+    const episode = episodeOf(
+      sessionId,
+      session,
+      filesBySession.get(sessionId),
+    );
+    if (episode) episodes.push(episode);
+  }
+  return { episodes };
+}
+
+/** The artifact section. A document exported before the section existed renders nothing. */
+export function renderArtifactEpisodes(
+  report: ArtifactReport | undefined,
+): string[] {
+  if (!report) return [];
+  const heading = '-- artifact episodes --';
+  if (report.episodes.length === 0)
+    return [heading, '  No Artifact calls were recorded.'];
+  return [
+    heading,
+    ...renderTable(
+      [
+        'session',
+        'calls',
+        'comments',
+        'publishes',
+        'requests',
+        'wall',
+        'output',
+        'weighted-in',
+        'share of session',
+        'model',
+      ],
+      report.episodes.map((episode) => [
+        episode.session,
+        episode.artifactCalls,
+        episode.commentCalls,
+        episode.publishes,
+        episode.requests,
+        formatWall(episode.wallMs),
+        formatCount(episode.output),
+        formatCount(episode.weightedInput),
+        formatShare(episode.weightedInput, episode.sessionWeightedInput),
+        episode.model ?? 'n/a',
+      ]),
+    ),
+  ];
 }
 
 /** A publish is `action: publish`, or an `Artifact` call that names no action. */
@@ -146,23 +202,6 @@ function episodeOf(
   };
 }
 
-/** Every artifact episode in the corpus, one per main chain that called `Artifact`. */
-export function computeArtifactEpisodes(corpus: Corpus): ArtifactReport {
-  const filesBySession = new Map(
-    corpus.files.map((file) => [file.file.replace(/\.jsonl$/, ''), file]),
-  );
-  const episodes: ArtifactEpisode[] = [];
-  for (const [sessionId, session] of corpus.sessions) {
-    const episode = episodeOf(
-      sessionId,
-      session,
-      filesBySession.get(sessionId),
-    );
-    if (episode) episodes.push(episode);
-  }
-  return { episodes };
-}
-
 function formatCount(value: number) {
   return value.toLocaleString('en-US');
 }
@@ -175,43 +214,4 @@ function formatWall(wallMs: number | undefined): string {
   return wallMs === undefined
     ? 'n/a'
     : `${(wallMs / MS_PER_MINUTE).toFixed(1)} min`;
-}
-
-/** The artifact section. A document exported before the section existed renders nothing. */
-export function renderArtifactEpisodes(
-  report: ArtifactReport | undefined,
-): string[] {
-  if (!report) return [];
-  const heading = '-- artifact episodes --';
-  if (report.episodes.length === 0)
-    return [heading, '  No Artifact calls were recorded.'];
-  return [
-    heading,
-    ...renderTable(
-      [
-        'session',
-        'calls',
-        'comments',
-        'publishes',
-        'requests',
-        'wall',
-        'output',
-        'weighted-in',
-        'share of session',
-        'model',
-      ],
-      report.episodes.map((episode) => [
-        episode.session,
-        episode.artifactCalls,
-        episode.commentCalls,
-        episode.publishes,
-        episode.requests,
-        formatWall(episode.wallMs),
-        formatCount(episode.output),
-        formatCount(episode.weightedInput),
-        formatShare(episode.weightedInput, episode.sessionWeightedInput),
-        episode.model ?? 'n/a',
-      ]),
-    ),
-  ];
 }

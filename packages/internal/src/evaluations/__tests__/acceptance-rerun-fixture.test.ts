@@ -59,6 +59,11 @@ const OVERLAY_SHA256_AT_5FA1E34: Record<string, string> = {
 };
 const temps: string[] = [];
 
+interface WorkerCall {
+  command: string;
+  result: string;
+}
+
 function envOutsideParentRun(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
@@ -98,11 +103,6 @@ function testNames(): string[] {
 
 function lastLines(output: string, count: number): string {
   return output.trimEnd().split('\n').slice(-count).join('\n');
-}
-
-interface WorkerCall {
-  command: string;
-  result: string;
 }
 
 function workerTranscript(calls: WorkerCall[]): string {

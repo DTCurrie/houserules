@@ -2,6 +2,19 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 
+const DISCOVERY_ENV = [
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_CEILING_DIRECTORIES',
+  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+  'GIT_COMMON_DIR',
+] as const;
+
+const GITDIR_PREFIX = 'gitdir: ';
+const FALSE_VALUES: ReadonlySet<string> = new Set(['false', 'no', 'off', '0']);
+
+const rootByCwd = new Map<string, string>();
+
 /**
  * Runs git and returns its stdout, or null on any failure (not a repo, git absent,
  * non-zero exit). Never throws.
@@ -22,18 +35,79 @@ export function git(root: string, args: string[]): string | null {
   }
 }
 
-const DISCOVERY_ENV = [
-  'GIT_DIR',
-  'GIT_WORK_TREE',
-  'GIT_CEILING_DIRECTORIES',
-  'GIT_DISCOVERY_ACROSS_FILESYSTEM',
-  'GIT_COMMON_DIR',
-] as const;
+/**
+ * The work tree root for `cwd`, or null outside one or when git cannot start. Never throws.
+ *
+ * Walks up from `cwd` to the first directory holding a valid `.git` entry and answers that
+ * directory with no process spawned. It runs `git rev-parse --show-toplevel` instead when a
+ * discovery variable (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES`,
+ * `GIT_DISCOVERY_ACROSS_FILESYSTEM`, `GIT_COMMON_DIR`) is set, the cwd is inside a `.git`,
+ * the entry is invalid or owned by another user, a parent is on another device, the
+ * repository's `config` or `config.worktree` sets `core.worktree` or `core.bare` or holds an
+ * `[include]` or `[includeIf]` section, or no entry exists up to the filesystem root.
+ *
+ * Non-null answers are memoized per `cwd` for the life of the process, so a change to the
+ * environment between two calls from one cwd returns the first answer.
+ */
+export function findRepoRoot(cwd: string = process.cwd()): string | null {
+  const cached = rootByCwd.get(cwd);
+  if (cached !== undefined) return cached;
+  const root =
+    walkToRoot(cwd) ?? git(cwd, ['rev-parse', '--show-toplevel'])?.trim();
+  if (!root) return null;
+  rootByCwd.set(cwd, root);
+  return root;
+}
 
-const GITDIR_PREFIX = 'gitdir: ';
-const FALSE_VALUES = new Set(['false', 'no', 'off', '0']);
+/**
+ * The repo root through `findRepoRoot()`, which answers from the filesystem when it can and
+ * spawns git only on the edges it lists. Memoized per cwd.
+ *
+ * Falls back to `process.cwd()` when git can't answer, so a hook outside a repo still runs.
+ */
+export function repoRoot(): string {
+  return findRepoRoot() ?? process.cwd();
+}
 
-const rootByCwd = new Map<string, string>();
+/**
+ * The hook payload Claude Code writes to stdin, or `{}` when there is none or it is
+ * malformed. A hook must run even when invoked by hand with no stdin.
+ */
+export function readStdinJson<T = Record<string, unknown>>(): T {
+  try {
+    return JSON.parse(readFileSync(0, 'utf8') || '{}') as T;
+  } catch {
+    return {} as T;
+  }
+}
+
+/** The last `n` lines of `text` — used to cap command output in reports. */
+export function tail(text: string, n: number): string {
+  const lines = text.split('\n');
+  return lines.length <= n ? text : lines.slice(-n).join('\n');
+}
+
+/**
+ * A path glob compiled to an anchored RegExp: `*` stays within one segment, `**` spans
+ * separators, and when a doublestar is followed by a slash it also matches zero
+ * directories — `?` is one non-separator character. Every other metacharacter is literal.
+ */
+export function globToRe(glob: string): RegExp {
+  let re = '';
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]!;
+    if (c === '*') {
+      if (glob[i + 1] === '*') {
+        re += '.*';
+        i++;
+        if (glob[i + 1] === '/') i++; // `**/` also matches zero dirs
+      } else re += '[^/]*';
+    } else if ('.+^${}()|[]\\'.includes(c)) re += `\\${c}`;
+    else if (c === '?') re += '[^/]';
+    else re += c;
+  }
+  return new RegExp(`^${re}$`);
+}
 
 function statOrNull(path: string): Stats | null {
   try {
@@ -165,78 +239,4 @@ function walkToRoot(cwd: string): string | null {
     if (isGitDirectory(directory)) return null;
     if (dirname(directory) === directory) return null;
   }
-}
-
-/**
- * The work tree root for `cwd`, or null outside one or when git cannot start. Never throws.
- *
- * Walks up from `cwd` to the first directory holding a valid `.git` entry and answers that
- * directory with no process spawned. It runs `git rev-parse --show-toplevel` instead when a
- * discovery variable (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CEILING_DIRECTORIES`,
- * `GIT_DISCOVERY_ACROSS_FILESYSTEM`, `GIT_COMMON_DIR`) is set, the cwd is inside a `.git`,
- * the entry is invalid or owned by another user, a parent is on another device, the
- * repository's `config` or `config.worktree` sets `core.worktree` or `core.bare` or holds an
- * `[include]` or `[includeIf]` section, or no entry exists up to the filesystem root.
- *
- * Non-null answers are memoized per `cwd` for the life of the process, so a change to the
- * environment between two calls from one cwd returns the first answer.
- */
-export function findRepoRoot(cwd: string = process.cwd()): string | null {
-  const cached = rootByCwd.get(cwd);
-  if (cached !== undefined) return cached;
-  const root =
-    walkToRoot(cwd) ?? git(cwd, ['rev-parse', '--show-toplevel'])?.trim();
-  if (!root) return null;
-  rootByCwd.set(cwd, root);
-  return root;
-}
-
-/**
- * The repo root through `findRepoRoot()`, which answers from the filesystem when it can and
- * spawns git only on the edges it lists. Memoized per cwd.
- *
- * Falls back to `process.cwd()` when git can't answer, so a hook outside a repo still runs.
- */
-export function repoRoot(): string {
-  return findRepoRoot() ?? process.cwd();
-}
-
-/**
- * The hook payload Claude Code writes to stdin, or `{}` when there is none or it is
- * malformed. A hook must run even when invoked by hand with no stdin.
- */
-export function readStdinJson<T = Record<string, unknown>>(): T {
-  try {
-    return JSON.parse(readFileSync(0, 'utf8') || '{}') as T;
-  } catch {
-    return {} as T;
-  }
-}
-
-/** The last `n` lines of `text` — used to cap command output in reports. */
-export function tail(text: string, n: number): string {
-  const lines = text.split('\n');
-  return lines.length <= n ? text : lines.slice(-n).join('\n');
-}
-
-/**
- * A path glob compiled to an anchored RegExp: `*` stays within one segment, `**` spans
- * separators, and when a doublestar is followed by a slash it also matches zero
- * directories — `?` is one non-separator character. Every other metacharacter is literal.
- */
-export function globToRe(glob: string): RegExp {
-  let re = '';
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i]!;
-    if (c === '*') {
-      if (glob[i + 1] === '*') {
-        re += '.*';
-        i++;
-        if (glob[i + 1] === '/') i++; // `**/` also matches zero dirs
-      } else re += '[^/]*';
-    } else if ('.+^${}()|[]\\'.includes(c)) re += `\\${c}`;
-    else if (c === '?') re += '[^/]';
-    else re += c;
-  }
-  return new RegExp(`^${re}$`);
 }

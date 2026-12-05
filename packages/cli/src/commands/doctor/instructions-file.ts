@@ -15,6 +15,51 @@ const CLAUDE_MD_FILES = ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'];
 const PLUGIN_IDS = ['cc-plugin-agents-md@builtin', 'agents-md@builtin'];
 const LOADS_BOTH = 'claude-md-and-agents-md';
 
+/**
+ * Warns when a CLAUDE.md silences the houserules block in AGENTS.md. Claude Code reads
+ * AGENTS.md only when no CLAUDE.md file exists, unless the user's settings load both or the
+ * CLAUDE.md imports it.
+ */
+export function checkInstructionsFile(
+  root: string,
+  ctx: Ctx,
+  userSettingsPath = join(homedir(), '.claude', 'settings.json'),
+): CheckResult {
+  const findings: Finding[] = [];
+  const readouts: string[] = [];
+
+  const agentsText = readText(join(root, 'AGENTS.md'));
+  if (agentsText === null || !agentsText.includes(claudeMdRegion.start))
+    return { findings, readouts };
+
+  readouts.push(
+    `instructions file (${ctx.claude.instructionsFile}): houserules block present in AGENTS.md`,
+  );
+
+  const existing = CLAUDE_MD_FILES.filter((rel) => existsSync(join(root, rel)));
+  const first = existing[0];
+  if (first === undefined) return { findings, readouts };
+
+  let importsAgents = false;
+  for (const rel of existing) {
+    const specs = parseImports(readText(join(root, rel)) ?? '');
+    if (specs.some((spec) => spec === 'AGENTS.md' || spec === './AGENTS.md')) {
+      importsAgents = true;
+      break;
+    }
+  }
+  if (importsAgents || userLoadsBoth(userSettingsPath))
+    return { findings, readouts };
+
+  findings.push({
+    level: 'WARN',
+    msg:
+      `${first} silences AGENTS.md: Claude Code reads only the CLAUDE.md files when one exists, so the houserules block in AGENTS.md never loads. ` +
+      `Either add an \`@AGENTS.md\` line to ${first}, or set \`pluginConfigs["cc-plugin-agents-md@builtin"].options.instructionFiles\` to "${LOADS_BOTH}" in ~/.claude/settings.json`,
+  });
+  return { findings, readouts };
+}
+
 function readText(path: string): string | null {
   try {
     return readFileSync(path, 'utf8');
@@ -44,46 +89,4 @@ function userLoadsBoth(userSettingsPath: string): boolean {
       { options?: { instructionFiles?: unknown } } | undefined;
     return entry?.options?.instructionFiles === LOADS_BOTH;
   });
-}
-
-/**
- * Warns when a CLAUDE.md silences the houserules block in AGENTS.md. Claude Code reads
- * AGENTS.md only when no CLAUDE.md file exists, unless the user's settings load both or the
- * CLAUDE.md imports it.
- */
-export function checkInstructionsFile(
-  root: string,
-  ctx: Ctx,
-  userSettingsPath = join(homedir(), '.claude', 'settings.json'),
-): CheckResult {
-  const findings: Finding[] = [];
-  const readouts: string[] = [];
-
-  const agentsText = readText(join(root, 'AGENTS.md'));
-  if (agentsText === null || !agentsText.includes(claudeMdRegion.start))
-    return { findings, readouts };
-
-  readouts.push(
-    `instructions file (${ctx.claude.instructionsFile}): houserules block present in AGENTS.md`,
-  );
-
-  const existing = CLAUDE_MD_FILES.filter((rel) => existsSync(join(root, rel)));
-  const first = existing[0];
-  if (first === undefined) return { findings, readouts };
-
-  const importsAgents = existing.some((rel) =>
-    parseImports(readText(join(root, rel)) ?? '').some(
-      (spec) => spec === 'AGENTS.md' || spec === './AGENTS.md',
-    ),
-  );
-  if (importsAgents || userLoadsBoth(userSettingsPath))
-    return { findings, readouts };
-
-  findings.push({
-    level: 'WARN',
-    msg:
-      `${first} silences AGENTS.md: Claude Code reads only the CLAUDE.md files when one exists, so the houserules block in AGENTS.md never loads. ` +
-      `Either add an \`@AGENTS.md\` line to ${first}, or set \`pluginConfigs["cc-plugin-agents-md@builtin"].options.instructionFiles\` to "${LOADS_BOTH}" in ~/.claude/settings.json`,
-  });
-  return { findings, readouts };
 }

@@ -27,6 +27,22 @@ const SCRIPT = fileURLToPath(
   new URL('../../../payload-dist/scripts/review-package.mjs', import.meta.url),
 );
 
+const PHASE_FILE = [
+  '# Phase 5',
+  '',
+  '## Slices',
+  '',
+  '| id  | owns              | depends | wave | status |',
+  '| --- | ----------------- | ------- | ---- | ------ |',
+  '| 5a  | `payload/a.mts`   | —       | 1    | TODO   |',
+  '| 5b  | `payload/b.mts`   | —       | 1    | TODO   |',
+  '',
+  '## Notes',
+  '',
+  'Not a slice table row.',
+  '',
+].join('\n');
+
 function run(cwd: string, args: string[]) {
   const env = { ...process.env };
   delete env.NODE_PATH;
@@ -56,6 +72,13 @@ function repoWithTwoFeatureCommits(): {
   runIn(root, 'git', ['commit', '-qm', 'add feature two']);
 
   return { root, baseTag: 'before-features', headBranch: 'topic/features' };
+}
+
+function repoWithPhaseFile(): { root: string; phaseFile: string } {
+  const root = useRepo('non-js');
+  const phaseFile = join(root, 'phase-5.md');
+  writeFileSync(phaseFile, PHASE_FILE);
+  return { root, phaseFile };
 }
 
 describe('parseRange', () => {
@@ -307,29 +330,6 @@ describe('review-package.mjs <base>..<head>', () => {
     expect(r.stderr).toContain('no commits between');
   });
 });
-
-const PHASE_FILE = [
-  '# Phase 5',
-  '',
-  '## Slices',
-  '',
-  '| id  | owns              | depends | wave | status |',
-  '| --- | ----------------- | ------- | ---- | ------ |',
-  '| 5a  | `payload/a.mts`   | —       | 1    | TODO   |',
-  '| 5b  | `payload/b.mts`   | —       | 1    | TODO   |',
-  '',
-  '## Notes',
-  '',
-  'Not a slice table row.',
-  '',
-].join('\n');
-
-function repoWithPhaseFile(): { root: string; phaseFile: string } {
-  const root = useRepo('non-js');
-  const phaseFile = join(root, 'phase-5.md');
-  writeFileSync(phaseFile, PHASE_FILE);
-  return { root, phaseFile };
-}
 
 describe('review-package.mjs --briefs <phase-file> [<slice-id>]', () => {
   it('prints the whole slice table with no slice id', () => {

@@ -1,15 +1,17 @@
 import type { Corpus } from './transcript-events.js';
 
+const UNKNOWN_LABEL = 'unknown';
+
 /** One session's kit version and where it came from. */
 export interface KitVersionRow {
   sessionId: string;
-  /** Absent for `unknown`, a session that carried no kit banner. */
-  version?: string;
   /**
    * `banner` is the SessionStart line. `unknown` is a session with no banner. `recorded` appears
    * only in exports written before `unknown` existed, when the export-time CLI version stood in.
    */
   source: 'banner' | 'recorded' | 'unknown';
+  /** Absent for `unknown`, a session that carried no kit banner. */
+  version?: string;
 }
 
 export interface KitVersionsReport {
@@ -31,8 +33,6 @@ export function computeKitVersions(corpus: Corpus): KitVersionsReport {
     }),
   };
 }
-
-const UNKNOWN_LABEL = 'unknown';
 
 /** The label a session's row groups under in a table. */
 export function kitVersionLabel(row: KitVersionRow): string {

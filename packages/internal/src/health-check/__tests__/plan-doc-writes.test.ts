@@ -16,6 +16,15 @@ const AFTER_SESSION = '22222222-bbbb-4bbb-8bbb-222222222222';
 const SCAFFOLD_SESSION = '33333333-cccc-4ccc-8ccc-333333333333';
 const REPO = '/Users/someone/Projects/repo';
 
+let nextId = 0;
+const LINT_COMMAND = 'node .claude/scripts/plan-lint.mjs 2>&1';
+const LINT_OUTPUT = [
+  '.claude/plans/alpha/ROADMAP.md:3  ERROR  [plan-path/missing-file]  path does not exist',
+  '.claude/plans/alpha/phase-1-x.md:9  WARN  [plan-path/stale]  stale',
+  '.claude/plans/alpha/phase-1-x.md:12  WARN  [plan-path/stale]  stale',
+  '3 findings',
+].join('\n');
+
 type Json = Record<string, unknown>;
 /** One tool call of a fixture transcript: timestamp, tool name, input, and an optional result text. */
 type Step = [timestamp: string, name: string, input: Json, result?: string];
@@ -55,8 +64,6 @@ function readOutput(path: string): Output {
     throw new Error('plan-doc-writes json has no before and after sides');
   return { docs: parsed.docs.filter(isDocRow), sides: { before, after } };
 }
-
-let nextId = 0;
 function toolUse(timestamp: string, name: string, input: Json) {
   nextId += 1;
   return {
@@ -136,13 +143,6 @@ function edit(relative: string): Json {
     new_string: 'b',
   };
 }
-const LINT_COMMAND = 'node .claude/scripts/plan-lint.mjs 2>&1';
-const LINT_OUTPUT = [
-  '.claude/plans/alpha/ROADMAP.md:3  ERROR  [plan-path/missing-file]  path does not exist',
-  '.claude/plans/alpha/phase-1-x.md:9  WARN  [plan-path/stale]  stale',
-  '.claude/plans/alpha/phase-1-x.md:12  WARN  [plan-path/stale]  stale',
-  '3 findings',
-].join('\n');
 
 describe('plan-doc-writes', () => {
   it('counts edits after the first write per doc and lint findings per run, split by landing date', () => {

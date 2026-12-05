@@ -8,6 +8,11 @@ import type {
   PluginApi,
 } from '@houserules/api';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  changesetsModule(api),
+  ledgerModule(api),
+]);
+
 function renderChangesetConfig(ctx: Ctx): string {
   return `${JSON.stringify(
     {
@@ -27,16 +32,19 @@ function renderChangesetConfig(ctx: Ctx): string {
   )}\n`;
 }
 
+function formatAddCommand(pm: string, isMonorepo: boolean): string {
+  if (pm === 'pnpm') {
+    return `pnpm add -D ${isMonorepo ? '-w ' : ''}@changesets/cli`;
+  }
+  if (pm === 'yarn') return 'yarn add -D @changesets/cli';
+  return `${pm} install -D @changesets/cli`;
+}
+
 function devDepAdvisory(ctx: Ctx): string | null {
   const cs = ctx.changesets;
   if (cs.invocation === 'devdep') return null;
   const pm = ctx.packageManager?.name ?? 'npm';
-  const add =
-    pm === 'pnpm'
-      ? `pnpm add -D ${ctx.isMonorepo ? '-w ' : ''}@changesets/cli`
-      : pm === 'yarn'
-        ? 'yarn add -D @changesets/cli'
-        : `${pm} install -D @changesets/cli`;
+  const add = formatAddCommand(pm, ctx.isMonorepo);
   const catalogNote = ctx.pnpmCatalogModeStrict
     ? ' NOTE: this repo uses pnpm catalogMode: strict — add a catalog entry for @changesets/cli first, or the add will fail.'
     : '';
@@ -63,17 +71,17 @@ function changesetsModule(api: PluginApi): ModuleDef {
     id,
     title: 'Changesets integration (canonical changelog)',
     group: 'recommended',
-    hint(ctx: Ctx): string {
+    hint: (ctx: Ctx): string => {
       const cs = ctx.changesets;
       if (cs.configExists)
         return `.changeset/ found (${cs.pendingCount} pending)`;
       if (ctx.isMonorepo) return 'workspace monorepo — recommended';
       return 'no .changeset/ yet — will seed config';
     },
-    defaultEnabled(ctx: Ctx): boolean {
+    defaultEnabled: (ctx: Ctx): boolean => {
       return ctx.changesets.configExists || ctx.isMonorepo;
     },
-    plan(ctx: Ctx, answers: Answers): Action[] {
+    plan: (ctx: Ctx, answers: Answers): Action[] => {
       const actions: Action[] = [
         api.payload.script(
           id,
@@ -152,7 +160,7 @@ function changesetsModule(api: PluginApi): ModuleDef {
 
       return actions;
     },
-    check(ctx: Ctx): CheckResult {
+    check: (ctx: Ctx): CheckResult => {
       if (!ctx.changesets.configExists)
         return {
           findings: [
@@ -192,13 +200,13 @@ function ledgerModule(api: PluginApi): ModuleDef {
     title: 'Per-commit changelog ledger (in addition to changesets)',
     group: 'optional',
     uses: [{ id: 'backlog', package: '@houserules/plugin-backlog' }],
-    hint(): string {
+    hint: (): string => {
       return 'commit-granular history in .claude/changelogs/ — most repos should rely on changesets alone';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.script(
           id,
@@ -228,8 +236,3 @@ function ledgerModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  changesetsModule(api),
-  ledgerModule(api),
-]);

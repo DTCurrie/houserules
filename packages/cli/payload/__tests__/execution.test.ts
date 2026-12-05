@@ -10,12 +10,20 @@ const SCRIPTS = fileURLToPath(
 );
 
 let dependencyFreeDir: string;
-beforeAll(() => {
-  dependencyFreeDir = mkdtempSync(join(tmpdir(), 'kit-bare-'));
-});
-afterAll(() => {
-  rmSync(dependencyFreeDir, { recursive: true, force: true });
-});
+
+const HOOKS_THAT_MUST_NEVER_CRASH = [
+  'guard-bash.mjs',
+  'guard-read.mjs',
+  'guard-mods.mjs',
+  'session-context.mjs',
+  'statusline.mjs',
+  'ledger-inject.mjs',
+  'notice-interim.mjs',
+  'manual-mode-notice.mjs',
+  'debug-session-check.mjs',
+  'lint-format-fix.mjs',
+  'regen-on-edit.mjs',
+];
 
 // Strips NODE_PATH, which vitest points at pnpm's virtual store and would let a script
 // resolve a package a real user's repo would not have.
@@ -34,19 +42,18 @@ function runHook(script: string, input = '{}') {
   });
 }
 
-const HOOKS_THAT_MUST_NEVER_CRASH = [
-  'guard-bash.mjs',
-  'guard-read.mjs',
-  'guard-mods.mjs',
-  'session-context.mjs',
-  'statusline.mjs',
-  'ledger-inject.mjs',
-  'notice-interim.mjs',
-  'manual-mode-notice.mjs',
-  'debug-session-check.mjs',
-  'lint-format-fix.mjs',
-  'regen-on-edit.mjs',
-];
+function runWithoutArguments() {
+  return spawnSync(process.execPath, [join(SCRIPTS, 'rename.mjs')], {
+    cwd: dependencyFreeDir,
+    encoding: 'utf8',
+  });
+}
+beforeAll(() => {
+  dependencyFreeDir = mkdtempSync(join(tmpdir(), 'kit-bare-'));
+});
+afterAll(() => {
+  rmSync(dependencyFreeDir, { recursive: true, force: true });
+});
 
 describe('the emitted payload scripts', () => {
   const files = readdirSync(SCRIPTS).filter((f) => f.endsWith('.mjs'));
@@ -97,13 +104,6 @@ describe('hooks run on bare node', () => {
 });
 
 describe('a CLI-style script invoked with no arguments, the earliest failure path there is', () => {
-  function runWithoutArguments() {
-    return spawnSync(process.execPath, [join(SCRIPTS, 'rename.mjs')], {
-      cwd: dependencyFreeDir,
-      encoding: 'utf8',
-    });
-  }
-
   it('exits non-zero, unlike a hook', () => {
     const r = runWithoutArguments();
     expect(r.status).not.toBe(0);

@@ -81,6 +81,62 @@ function buildCorpus() {
   return corpus;
 }
 
+function entrypointCorpus() {
+  const corpus = emptyCorpus(['slug']);
+  const sessions: [string, string, string][] = [
+    ['sess-cli00000', 'cli', 'x'.repeat(100)],
+    ['sess-sdk00000', 'sdk-cli', 'x'.repeat(300)],
+  ];
+  for (const [id, entrypoint, prompt] of sessions) {
+    ingestTranscript(
+      corpus,
+      `${id}.jsonl`,
+      JSON.stringify({
+        type: 'user',
+        sessionId: id,
+        entrypoint,
+        timestamp: '2026-10-01T10:00:00.000Z',
+        attachment: { type: 'prompt_snapshot', systemPrompt: [prompt] },
+      }),
+    );
+  }
+  return corpus;
+}
+
+function nestedCorpus() {
+  const corpus = emptyCorpus(['slug']);
+  const id = 'sess-nnnnnnnn';
+  ingestTranscript(
+    corpus,
+    `${id}.jsonl`,
+    [
+      attachmentLine(id, { type: 'prompt_snapshot', systemPrompt: ['x'] }),
+      attachmentLine(id, {
+        type: 'nested_memory',
+        path: '/repo/packages/cli/CLAUDE.md',
+        content: { content: 'a'.repeat(5) },
+      }),
+      attachmentLine(id, {
+        type: 'nested_memory',
+        path: '/repo/.claude/rules/testing.md',
+        content: { content: 'b'.repeat(20) },
+      }),
+    ].join('\n'),
+  );
+  // The subagent file folds into the parent row, as readCorpus does.
+  ingestTranscript(
+    corpus,
+    'agent-1.jsonl',
+    attachmentLine(id, {
+      type: 'nested_memory',
+      path: '/repo/.claude/rules/testing.md',
+      content: { content: 'c'.repeat(7) },
+    }),
+    corpus.files[0],
+  );
+  return corpus;
+}
+
 describe('computeResidentContext', () => {
   it('sums the five start-of-session fields and keeps nested loads separate', () => {
     const report = computeResidentContext(buildCorpus());
@@ -180,28 +236,6 @@ describe('renderResidentContext', () => {
 });
 
 describe('entrypoint medians', () => {
-  function entrypointCorpus() {
-    const corpus = emptyCorpus(['slug']);
-    const sessions: [string, string, string][] = [
-      ['sess-cli00000', 'cli', 'x'.repeat(100)],
-      ['sess-sdk00000', 'sdk-cli', 'x'.repeat(300)],
-    ];
-    for (const [id, entrypoint, prompt] of sessions) {
-      ingestTranscript(
-        corpus,
-        `${id}.jsonl`,
-        JSON.stringify({
-          type: 'user',
-          sessionId: id,
-          entrypoint,
-          timestamp: '2026-10-01T10:00:00.000Z',
-          attachment: { type: 'prompt_snapshot', systemPrompt: [prompt] },
-        }),
-      );
-    }
-    return corpus;
-  }
-
   it('reports one median per entrypoint and prints the column', () => {
     const report = computeResidentContext(entrypointCorpus());
 
@@ -241,40 +275,6 @@ describe('entrypoint medians', () => {
 });
 
 describe('nested loads breakdown', () => {
-  function nestedCorpus() {
-    const corpus = emptyCorpus(['slug']);
-    const id = 'sess-nnnnnnnn';
-    ingestTranscript(
-      corpus,
-      `${id}.jsonl`,
-      [
-        attachmentLine(id, { type: 'prompt_snapshot', systemPrompt: ['x'] }),
-        attachmentLine(id, {
-          type: 'nested_memory',
-          path: '/repo/packages/cli/CLAUDE.md',
-          content: { content: 'a'.repeat(5) },
-        }),
-        attachmentLine(id, {
-          type: 'nested_memory',
-          path: '/repo/.claude/rules/testing.md',
-          content: { content: 'b'.repeat(20) },
-        }),
-      ].join('\n'),
-    );
-    // The subagent file folds into the parent row, as readCorpus does.
-    ingestTranscript(
-      corpus,
-      'agent-1.jsonl',
-      attachmentLine(id, {
-        type: 'nested_memory',
-        path: '/repo/.claude/rules/testing.md',
-        content: { content: 'c'.repeat(7) },
-      }),
-      corpus.files[0],
-    );
-    return corpus;
-  }
-
   it('splits loads by origin and lists files by bytes descending', () => {
     const report = computeResidentContext(nestedCorpus(), '/repo');
     const row = report.rows[0];

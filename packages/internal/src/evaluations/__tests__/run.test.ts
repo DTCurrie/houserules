@@ -69,6 +69,15 @@ if (prompt.startsWith('The repo CLAUDE.md')) {
 emit({ type: 'result', ...result });
 `);
 
+interface StubSession {
+  prompt: string;
+  argv: string[];
+  apiKey: string | null;
+  hasAuthToken: boolean;
+}
+
+type EvalSetup = ReturnType<typeof setup>;
+
 function scratch(prefix: string): string {
   return mkdtempSync(join(tmpdir(), `hr-eval-run-${prefix}-`));
 }
@@ -145,13 +154,6 @@ function ledgerLines(out: string): Array<Record<string, unknown>> {
     .map((line) => JSON.parse(line));
 }
 
-interface StubSession {
-  prompt: string;
-  argv: string[];
-  apiKey: string | null;
-  hasAuthToken: boolean;
-}
-
 function stubSessions(recordDir: string): StubSession[] {
   return readdirSync(recordDir)
     .filter((name) => name.startsWith('session-'))
@@ -177,8 +179,6 @@ function paidArgs(context: EvalSetup, extra: string[]): string[] {
     ...extra,
   ];
 }
-
-type EvalSetup = ReturnType<typeof setup>;
 
 describe('run refusals', () => {
   const cases = [

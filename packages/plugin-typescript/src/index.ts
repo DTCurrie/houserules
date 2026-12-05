@@ -1,6 +1,10 @@
 import { definePlugin } from '@houserules/api';
 import type { Action, ModuleDef, PluginApi } from '@houserules/api';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  typescriptModule(api),
+]);
+
 /**
  * Ships the TypeScript type-system rule: `interface` for object shapes since they extend,
  * `type` for unions and computed types, and `unknown` plus a type guard instead of `any` for
@@ -24,13 +28,13 @@ function typescriptModule(api: PluginApi): ModuleDef {
       { id: 'code-cleanliness' },
       { id: 'prose-voice', package: '@houserules/plugin-prose' },
     ],
-    hint(): string {
+    hint: (): string => {
       return 'path-scoped rule: interface vs type, unknown over any, assumes strict: true';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.rule(
           id,
@@ -46,7 +50,3 @@ function typescriptModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  typescriptModule(api),
-]);

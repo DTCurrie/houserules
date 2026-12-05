@@ -1,8 +1,3 @@
-/** Wraps a payload as the `{ input }` option `runScript` expects. */
-function hookInput(payload: unknown): { input: string } {
-  return { input: JSON.stringify(payload) };
-}
-
 /** A PreToolUse(Read) payload. `file_path` is repo-relative. Passing `limit` or `offset` makes
  * the read bounded, which the guard treats as targeted rather than unbounded. */
 export function readToolInput(toolInput: {
@@ -16,4 +11,9 @@ export function readToolInput(toolInput: {
 /** A UserPromptSubmit payload. */
 export function promptInput(prompt: string): { input: string } {
   return hookInput({ prompt });
+}
+
+/** Wraps a payload as the `{ input }` option `runScript` expects. */
+function hookInput(payload: unknown): { input: string } {
+  return { input: JSON.stringify(payload) };
 }

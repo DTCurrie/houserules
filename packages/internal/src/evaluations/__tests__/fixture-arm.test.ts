@@ -64,6 +64,17 @@ emit({
 });
 `);
 
+const ONE_SAMPLE = [
+  '--samples',
+  '1',
+  '--budget',
+  '10',
+  '--per-run',
+  '1',
+  '--margin',
+  '0',
+];
+
 type Json = Record<string, unknown>;
 
 interface Context {
@@ -290,17 +301,6 @@ function readRun(out: string, arm: string, sample: number): Json {
     readFileSync(join(out, arm, `sample-${sample}`, RUN_JSON), 'utf8'),
   );
 }
-
-const ONE_SAMPLE = [
-  '--samples',
-  '1',
-  '--budget',
-  '10',
-  '--per-run',
-  '1',
-  '--margin',
-  '0',
-];
 
 describe('run --fixture refusals', () => {
   const cases: RefusalCase[] = [

@@ -30,9 +30,6 @@ import { parseArgs } from 'node:util';
 
 import { summarize } from './stats.ts';
 
-type Arm = 'serial' | 'concurrent';
-type Temperature = 'cold' | 'warm';
-
 const REPO_DIR = resolve(
   dirname(fileURLToPath(import.meta.url)),
   '..',
@@ -63,7 +60,7 @@ const MILLISECONDS_PER_SECOND = 1000;
 const EXIT_USAGE = 2;
 const ERROR_PATTERN = /error|fail|fatal|heap|killed|ERR_/i;
 // eslint-disable-next-line no-control-regex
-const ANSI_PATTERN = /\u001b\[[0-9;]*[A-Za-z]/g;
+const ansiPattern = /\u001b\[[0-9;]*[A-Za-z]/g;
 const SCOPE_PREFIX = /^@[^/]+\//;
 
 const OPTION_SPEC = {
@@ -79,6 +76,9 @@ const OPTION_SPEC = {
   json: { type: 'string' },
   'dry-run': { type: 'boolean' },
 } as const;
+
+type Arm = 'serial' | 'concurrent';
+type Temperature = 'cold' | 'warm';
 
 /** The parsed command line. */
 interface Options {
@@ -180,34 +180,7 @@ interface RowsSummary {
   flips: Flip[];
 }
 
-function isTemperature(name: string): name is Temperature {
-  return TEMPERATURES.some((temperature) => temperature === name);
-}
-
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export class UsageError extends Error {}
-
-function splitCommaList(value: string): string[] {
-  return value
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function positiveInteger(value: string, flag: string): number {
-  const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed < 1) {
-    throw new UsageError(`${flag} takes a positive integer, got ${value}`);
-  }
-  return parsed;
-}
-
-function parseValues(argv: string[]) {
-  return parseArgs({ args: argv, options: OPTION_SPEC, strict: true }).values;
-}
 
 export function parseOptions(argv: string[]): Options {
   let values: ReturnType<typeof parseValues>;
@@ -249,6 +222,126 @@ export function parseOptions(argv: string[]): Options {
     jsonPath: values.json ? resolve(values.json) : null,
     isDryRun: values['dry-run'] ?? false,
   };
+}
+
+/**
+ * The rounds in run order. Each temperature runs `rounds` rounds of both arms, and the lead arm
+ * alternates so neither always runs second. Warm opens with one untimed serial priming round.
+ */
+export function schedule(
+  rounds: number,
+  temperatures: readonly Temperature[],
+): PlanEntry[] {
+  const plan: PlanEntry[] = [];
+  for (const temperature of temperatures) {
+    if (temperature === 'warm') {
+      plan.push({ temperature, round: 0, arm: 'serial', isTimed: false });
+    }
+    for (let round = 1; round <= rounds; round++) {
+      const order = round % 2 === 1 ? ARMS : [...ARMS].reverse();
+      for (const arm of order) {
+        plan.push({ temperature, round, arm, isTimed: true });
+      }
+    }
+  }
+  return plan;
+}
+
+export function errorLine(output: string): string {
+  const lines = output
+    .replace(ansiPattern, '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const line =
+    lines.findLast((candidate) => ERROR_PATTERN.test(candidate)) ??
+    lines.at(-1) ??
+    '';
+  return line.slice(0, ERROR_LINE_CHARS);
+}
+
+/**
+ * Per temperature and arm: the wall-time spread. Per temperature: the serial median minus the
+ * concurrent median, and whether that gap exceeds the wider arm's min-to-max spread. A flip is a
+ * round where the concurrent arm failed and the serial arm of the same round passed.
+ */
+export function summarizeRows(rows: readonly Row[]): RowsSummary {
+  const timed = rows.filter((row) => row.isTimed);
+  const arms: ArmSummary[] = [];
+  const gaps: Gap[] = [];
+  const flips: Flip[] = [];
+  for (const temperature of TEMPERATURES) {
+    const byArm: Partial<Record<Arm, ArmSummary>> = {};
+    for (const arm of ARMS) {
+      const set = timed.filter(
+        (row) => row.temperature === temperature && row.arm === arm,
+      );
+      if (set.length === 0) continue;
+      const armSummary = summarizeArm(temperature, arm, set);
+      byArm[arm] = armSummary;
+      arms.push(armSummary);
+    }
+    if (byArm.serial && byArm.concurrent) {
+      gaps.push(medianGap(byArm.serial, byArm.concurrent));
+    }
+    flips.push(...findFlips(timed, temperature));
+  }
+  return { arms, gaps, flips };
+}
+
+export function formatSummary(summary: RowsSummary): string {
+  const lines = [
+    '| temperature | arm | n | passed | median s | min s | max s | spread s |',
+    '| ----------- | --- | - | ------ | -------- | ----- | ----- | -------- |',
+  ];
+  for (const arm of summary.arms) {
+    lines.push(
+      `| ${arm.temperature} | ${arm.arm} | ${arm.sampleCount} | ${arm.passedCount} | ${seconds(arm.medianMs)} | ${seconds(arm.minMs)} | ${seconds(arm.maxMs)} | ${seconds(arm.spreadMs)} |`,
+    );
+  }
+  lines.push('');
+  for (const gap of summary.gaps) {
+    const verdict = gap.exceedsSpread ? 'exceeds' : 'does not exceed';
+    lines.push(
+      `${gap.temperature}: serial median minus concurrent median is ${seconds(gap.gapMs)}s, which ${verdict} the wider spread of ${seconds(gap.spreadMs)}s`,
+    );
+  }
+  lines.push(`flipped rounds: ${summary.flips.length}`);
+  for (const flip of summary.flips) {
+    for (const error of flip.errors) {
+      lines.push(
+        `- ${flip.temperature} r${flip.round} ${shortName(error.package)} ${error.step}: ${error.line}`,
+      );
+    }
+  }
+  return lines.join('\n');
+}
+
+function isTemperature(name: string): name is Temperature {
+  return TEMPERATURES.some((temperature) => temperature === name);
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function splitCommaList(value: string): string[] {
+  return value
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function positiveInteger(value: string, flag: string): number {
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    throw new UsageError(`${flag} takes a positive integer, got ${value}`);
+  }
+  return parsed;
+}
+
+function parseValues(argv: string[]) {
+  return parseArgs({ args: argv, options: OPTION_SPEC, strict: true }).values;
 }
 
 /** Maps each workspace package name under `<root>/packages` to its directory. */
@@ -299,42 +392,6 @@ function jobSteps(
     file: runner,
     args: [filterFlag, packageName, 'run', command],
   }));
-}
-
-/**
- * The rounds in run order. Each temperature runs `rounds` rounds of both arms, and the lead arm
- * alternates so neither always runs second. Warm opens with one untimed serial priming round.
- */
-export function schedule(
-  rounds: number,
-  temperatures: readonly Temperature[],
-): PlanEntry[] {
-  const plan: PlanEntry[] = [];
-  for (const temperature of temperatures) {
-    if (temperature === 'warm') {
-      plan.push({ temperature, round: 0, arm: 'serial', isTimed: false });
-    }
-    for (let round = 1; round <= rounds; round++) {
-      const order = round % 2 === 1 ? ARMS : [...ARMS].reverse();
-      for (const arm of order) {
-        plan.push({ temperature, round, arm, isTimed: true });
-      }
-    }
-  }
-  return plan;
-}
-
-export function errorLine(output: string): string {
-  const lines = output
-    .replace(ANSI_PATTERN, '')
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean);
-  const line =
-    lines.findLast((candidate) => ERROR_PATTERN.test(candidate)) ??
-    lines.at(-1) ??
-    '';
-  return line.slice(0, ERROR_LINE_CHARS);
 }
 
 function runStep(
@@ -526,63 +583,6 @@ function findFlips(timed: readonly Row[], temperature: Temperature): Flip[] {
   return flips;
 }
 
-/**
- * Per temperature and arm: the wall-time spread. Per temperature: the serial median minus the
- * concurrent median, and whether that gap exceeds the wider arm's min-to-max spread. A flip is a
- * round where the concurrent arm failed and the serial arm of the same round passed.
- */
-export function summarizeRows(rows: readonly Row[]): RowsSummary {
-  const timed = rows.filter((row) => row.isTimed);
-  const arms: ArmSummary[] = [];
-  const gaps: Gap[] = [];
-  const flips: Flip[] = [];
-  for (const temperature of TEMPERATURES) {
-    const byArm: Partial<Record<Arm, ArmSummary>> = {};
-    for (const arm of ARMS) {
-      const set = timed.filter(
-        (row) => row.temperature === temperature && row.arm === arm,
-      );
-      if (set.length === 0) continue;
-      const armSummary = summarizeArm(temperature, arm, set);
-      byArm[arm] = armSummary;
-      arms.push(armSummary);
-    }
-    if (byArm.serial && byArm.concurrent) {
-      gaps.push(medianGap(byArm.serial, byArm.concurrent));
-    }
-    flips.push(...findFlips(timed, temperature));
-  }
-  return { arms, gaps, flips };
-}
-
-export function formatSummary(summary: RowsSummary): string {
-  const lines = [
-    '| temperature | arm | n | passed | median s | min s | max s | spread s |',
-    '| ----------- | --- | - | ------ | -------- | ----- | ----- | -------- |',
-  ];
-  for (const arm of summary.arms) {
-    lines.push(
-      `| ${arm.temperature} | ${arm.arm} | ${arm.sampleCount} | ${arm.passedCount} | ${seconds(arm.medianMs)} | ${seconds(arm.minMs)} | ${seconds(arm.maxMs)} | ${seconds(arm.spreadMs)} |`,
-    );
-  }
-  lines.push('');
-  for (const gap of summary.gaps) {
-    const verdict = gap.exceedsSpread ? 'exceeds' : 'does not exceed';
-    lines.push(
-      `${gap.temperature}: serial median minus concurrent median is ${seconds(gap.gapMs)}s, which ${verdict} the wider spread of ${seconds(gap.spreadMs)}s`,
-    );
-  }
-  lines.push(`flipped rounds: ${summary.flips.length}`);
-  for (const flip of summary.flips) {
-    for (const error of flip.errors) {
-      lines.push(
-        `- ${flip.temperature} r${flip.round} ${shortName(error.package)} ${error.step}: ${error.line}`,
-      );
-    }
-  }
-  return lines.join('\n');
-}
-
 function printPlan(
   out: (line: string) => void,
   {
@@ -597,9 +597,13 @@ function printPlan(
     clearDirectories: readonly string[];
   },
 ): void {
-  const jobLines = jobs.map((job) =>
-    job.steps.map((step) => [step.file, ...step.args].join(' ')).join(' && '),
-  );
+  const jobLines: string[] = [];
+  for (const job of jobs) {
+    const stepLines: string[] = [];
+    for (const step of job.steps)
+      stepLines.push([step.file, ...step.args].join(' '));
+    jobLines.push(stepLines.join(' && '));
+  }
   const untimed = plan.filter((entry) => !entry.isTimed).length;
   out(`root ${options.root}`);
   out(`jobs ${jobLines.join(' | ')}`);

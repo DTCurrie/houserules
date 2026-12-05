@@ -3,6 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import { checkDesign, extractCheckableSource } from '../design-checks.mts';
 import { parseColor } from '../dtcg-normalize.mts';
 
+const lowContrastPair = `
+.cta {
+  color: var(--color-brand-500);
+  background-color: #000000;
+}
+`;
+
 function colorTokenSet(): Record<string, unknown> {
   return {
     color: {
@@ -41,6 +48,12 @@ function radiusTokenSet(): Record<string, unknown> {
       md: { $value: { value: 0.5, unit: 'rem' } },
     },
   };
+}
+
+function contrastMessages(root: Record<string, unknown>): string[] {
+  return checkDesign(lowContrastPair, root)
+    .findings.map((finding) => finding.message)
+    .filter((message) => message.includes('for this declared pair'));
 }
 
 describe('checkDesign, untokenized colors', () => {
@@ -642,19 +655,6 @@ describe('checkDesign, var()-only stylesheets', () => {
 
 describe('checkDesign, a var() reference against either token-name shape', () => {
   const black = { colorSpace: 'srgb', components: [0, 0, 0] };
-
-  const lowContrastPair = `
-.cta {
-  color: var(--color-brand-500);
-  background-color: #000000;
-}
-`;
-
-  function contrastMessages(root: Record<string, unknown>): string[] {
-    return checkDesign(lowContrastPair, root)
-      .findings.map((finding) => finding.message)
-      .filter((message) => message.includes('for this declared pair'));
-  }
 
   it('resolves a flat hyphenated key, which is how a Tailwind theme names a token', () => {
     expect(

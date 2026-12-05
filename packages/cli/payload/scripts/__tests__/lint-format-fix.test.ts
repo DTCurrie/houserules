@@ -47,6 +47,11 @@ import { recordedCalls, stubRunner } from '#test/runner-stub';
 
 const SCRIPT = '.claude/scripts/lint-format-fix.mjs';
 
+const fixSettings = resolveFixSettings(baseConfig());
+const PID_POLL_ATTEMPTS = 20;
+const PID_POLL_INTERVAL_MS = 50;
+const PUBLISH_POLL_INTERVAL_MS = 10;
+
 function baseConfig(overrides: Partial<HouseConfig> = {}): HouseConfig {
   return {
     targets: [
@@ -79,6 +84,111 @@ function setRunner(
       ...fixOverrides,
     };
   });
+}
+
+function sleepingRunner(dir: string, seconds: number): FixSettings {
+  const path = join(dir, 'sleep-runner.sh');
+  writeFileSync(
+    path,
+    `#!/bin/sh\necho "$@" >> runner-calls.txt\nexec sleep ${seconds}\n`,
+  );
+  chmodSync(path, 0o755);
+  return { ...fixSettings, runner: path };
+}
+
+function clockReading(first: number, ...rest: number[]): () => number {
+  const readings = [first, ...rest];
+  let call = 0;
+  return () => readings[Math.min(call++, readings.length - 1)] ?? first;
+}
+
+/** Whether `pid` stops answering signal 0 within a second, allowing its reaper a moment. */
+async function pidGone(pid: number): Promise<boolean> {
+  for (let attempt = 0; attempt < PID_POLL_ATTEMPTS; attempt++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, PID_POLL_INTERVAL_MS));
+  }
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // already gone
+  }
+  return false;
+}
+
+/** The grandchild's pid, read once the forking runner has renamed its finished pid file into place. */
+async function publishedGrandchildPid(dir: string): Promise<number> {
+  const file = join(dir, 'grandchild.pid');
+  while (!existsSync(file)) await delay(PUBLISH_POLL_INTERVAL_MS);
+  return Number(readFileSync(file, 'utf-8').trim());
+}
+
+function on(fix: Record<string, unknown> = {}): FixSettings {
+  return resolveFixSettings(baseConfig({ fix: { passPaths: true, ...fix } }));
+}
+
+function fileModifiedAt(dir: string, name: string, iso: string): void {
+  writeFileSync(join(dir, name), 'export {};\n');
+  utimesSync(join(dir, name), new Date(iso), new Date(iso));
+}
+
+function transcriptWith(...tools: string[]): string {
+  return transcriptPromptedAt(undefined, ...tools);
+}
+
+function transcriptPromptedAt(
+  timestamp: string | undefined,
+  ...tools: string[]
+): string {
+  const dir = mkdtempSync(join(tmpdir(), 'lint-fix-transcript-'));
+  const path = join(dir, 'transcript.jsonl');
+  const records = [
+    {
+      type: 'user',
+      timestamp,
+      message: { role: 'user', content: 'do the thing' },
+    },
+    {
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        content: tools.map((name) => ({ type: 'tool_use', name, input: {} })),
+      },
+    },
+  ];
+  writeFileSync(path, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  return path;
+}
+
+function runWithGitSpy(
+  root: string,
+  payload: Record<string, unknown>,
+): { status: number | null; stderr: string; gitCalls: string[] } {
+  const binDir = mkdtempSync(join(tmpdir(), 'lint-fix-git-spy-'));
+  const log = join(binDir, 'git-calls.txt');
+  mkdirSync(binDir, { recursive: true });
+  const gitPath = join(binDir, 'git');
+  writeFileSync(gitPath, `#!/bin/sh\necho "$@" >> ${log}\nexit 0\n`);
+  chmodSync(gitPath, 0o755);
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    PATH: binDir + delimiter + process.env.PATH,
+  };
+  delete env.NODE_PATH;
+  const r = spawnSync(process.execPath, [join(root, SCRIPT)], {
+    cwd: root,
+    input: JSON.stringify(payload),
+    encoding: 'utf8',
+    env,
+  });
+  const gitCalls = existsSync(log)
+    ? readFileSync(log, 'utf8').trim().split('\n')
+    : [];
+  return { status: r.status, stderr: r.stderr, gitCalls };
 }
 
 describe('resolveFixSettings', () => {
@@ -327,11 +437,6 @@ describe('pathsFromPorcelain', () => {
   });
 });
 
-function fileModifiedAt(dir: string, name: string, iso: string): void {
-  writeFileSync(join(dir, name), 'export {};\n');
-  utimesSync(join(dir, name), new Date(iso), new Date(iso));
-}
-
 describe('modifiedSince', () => {
   let dir: string;
 
@@ -461,61 +566,6 @@ describe('lint-format-fix.mjs seeded houserules.config.json', () => {
     expect(config.verify).toBe(undefined);
   });
 });
-
-function transcriptWith(...tools: string[]): string {
-  return transcriptPromptedAt(undefined, ...tools);
-}
-
-function transcriptPromptedAt(
-  timestamp: string | undefined,
-  ...tools: string[]
-): string {
-  const dir = mkdtempSync(join(tmpdir(), 'lint-fix-transcript-'));
-  const path = join(dir, 'transcript.jsonl');
-  const records = [
-    {
-      type: 'user',
-      timestamp,
-      message: { role: 'user', content: 'do the thing' },
-    },
-    {
-      type: 'assistant',
-      message: {
-        role: 'assistant',
-        content: tools.map((name) => ({ type: 'tool_use', name, input: {} })),
-      },
-    },
-  ];
-  writeFileSync(path, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
-  return path;
-}
-
-function runWithGitSpy(
-  root: string,
-  payload: Record<string, unknown>,
-): { status: number | null; stderr: string; gitCalls: string[] } {
-  const binDir = mkdtempSync(join(tmpdir(), 'lint-fix-git-spy-'));
-  const log = join(binDir, 'git-calls.txt');
-  mkdirSync(binDir, { recursive: true });
-  const gitPath = join(binDir, 'git');
-  writeFileSync(gitPath, `#!/bin/sh\necho "$@" >> ${log}\nexit 0\n`);
-  chmodSync(gitPath, 0o755);
-  const env: Record<string, string | undefined> = {
-    ...process.env,
-    PATH: binDir + delimiter + process.env.PATH,
-  };
-  delete env.NODE_PATH;
-  const r = spawnSync(process.execPath, [join(root, SCRIPT)], {
-    cwd: root,
-    input: JSON.stringify(payload),
-    encoding: 'utf8',
-    env,
-  });
-  const gitCalls = existsSync(log)
-    ? readFileSync(log, 'utf8').trim().split('\n')
-    : [];
-  return { status: r.status, stderr: r.stderr, gitCalls };
-}
 
 describe('lint-format-fix.mjs gating on the ended turn', () => {
   let root: string;
@@ -756,57 +806,10 @@ describe('killGroup', () => {
 
 describe('runFixSteps against the fix budget', () => {
   let root: string;
-  const settings = resolveFixSettings(baseConfig());
   const steps: [string, string][] = [
     ['@fix/cityville', 'lint:fix'],
     ['@fix/cityville', 'format:fix'],
   ];
-
-  function sleepingRunner(dir: string, seconds: number): FixSettings {
-    const path = join(dir, 'sleep-runner.sh');
-    writeFileSync(
-      path,
-      `#!/bin/sh\necho "$@" >> runner-calls.txt\nexec sleep ${seconds}\n`,
-    );
-    chmodSync(path, 0o755);
-    return { ...settings, runner: path };
-  }
-
-  function clockReading(first: number, ...rest: number[]): () => number {
-    const readings = [first, ...rest];
-    let call = 0;
-    return () => readings[Math.min(call++, readings.length - 1)] ?? first;
-  }
-
-  const PID_POLL_ATTEMPTS = 20;
-  const PID_POLL_INTERVAL_MS = 50;
-
-  /** Whether `pid` stops answering signal 0 within a second, allowing its reaper a moment. */
-  async function pidGone(pid: number): Promise<boolean> {
-    for (let attempt = 0; attempt < PID_POLL_ATTEMPTS; attempt++) {
-      try {
-        process.kill(pid, 0);
-      } catch {
-        return true;
-      }
-      await new Promise((resolve) => setTimeout(resolve, PID_POLL_INTERVAL_MS));
-    }
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // already gone
-    }
-    return false;
-  }
-
-  const PUBLISH_POLL_INTERVAL_MS = 10;
-
-  /** The grandchild's pid, read once the forking runner has renamed its finished pid file into place. */
-  async function publishedGrandchildPid(dir: string): Promise<number> {
-    const file = join(dir, 'grandchild.pid');
-    while (!existsSync(file)) await delay(PUBLISH_POLL_INTERVAL_MS);
-    return Number(readFileSync(file, 'utf-8').trim());
-  }
 
   beforeEach(() => {
     root = useInstalledRepo('pnpm-monorepo');
@@ -832,7 +835,7 @@ describe('runFixSteps against the fix budget', () => {
     const run = await runFixSteps(
       steps,
       root,
-      { ...settings, runner: join(root, 'stub-runner.sh') },
+      { ...fixSettings, runner: join(root, 'stub-runner.sh') },
       1000,
       () => (tick++ === 0 ? 0 : 5000),
     );
@@ -848,7 +851,7 @@ describe('runFixSteps against the fix budget', () => {
     const run = await runFixSteps(
       steps,
       root,
-      { ...settings, runner: join(root, 'stub-runner.sh') },
+      { ...fixSettings, runner: join(root, 'stub-runner.sh') },
       1000,
       clockReading(0, 1000),
     );
@@ -865,7 +868,7 @@ describe('runFixSteps against the fix budget', () => {
     const run = await runFixSteps(
       steps,
       root,
-      { ...settings, runner: join(root, 'stub-runner.sh') },
+      { ...fixSettings, runner: join(root, 'stub-runner.sh') },
       FIX_BUDGET_MS,
       clockReading(0, 0, FIX_BUDGET_MS),
     );
@@ -882,7 +885,7 @@ describe('runFixSteps against the fix budget', () => {
     const run = await runFixSteps(
       steps,
       root,
-      { ...settings, runner: join(root, 'stub-runner.sh') },
+      { ...fixSettings, runner: join(root, 'stub-runner.sh') },
       FIX_BUDGET_MS,
     );
 
@@ -902,7 +905,7 @@ describe('runFixSteps against the fix budget', () => {
     const pending = runFixSteps(
       steps,
       root,
-      { ...settings, runner: path },
+      { ...fixSettings, runner: path },
       1000,
     );
     const grandchild = await publishedGrandchildPid(root);
@@ -937,10 +940,6 @@ describe('runFixSteps against the fix budget', () => {
 });
 
 describe('fix.passPaths planning', () => {
-  function on(fix: Record<string, unknown> = {}): FixSettings {
-    return resolveFixSettings(baseConfig({ fix: { passPaths: true, ...fix } }));
-  }
-
   it('hands each package step its own paths, package-relative', () => {
     expect(
       planFixSteps(

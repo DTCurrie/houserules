@@ -8,24 +8,16 @@ import { readFileSync } from 'node:fs';
 
 import type { TokenCandidate, TokenGroup } from './dtcg-normalize.mjs';
 
-/** One distinct literal value found in a single scan pass, with its occurrence count. */
-interface RawLiteralCount {
-  group: TokenGroup;
-  raw: string;
-  count: number;
-}
-
 const MAX_CANDIDATES_PER_GROUP = 16;
 const MIN_OCCURRENCES_TO_EMIT = 2;
 
-const COMMENT_PATTERN = /\/\*[\s\S]*?\*\//g;
-const DECLARATION_PATTERN = /([a-zA-Z-]+)\s*:\s*([^;{}"']+)/g;
-const HEX_COLOR_PATTERN =
-  /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g;
-const FUNCTIONAL_COLOR_PATTERN = /(?:rgba?|oklch)\([^)]*\)/gi;
-const DIMENSION_PATTERN = /-?[0-9]*\.?[0-9]+(?:px|rem)\b/g;
+const commentPattern = /\/\*[\s\S]*?\*\//g;
+const declarationPattern = /([a-zA-Z-]+)\s*:\s*([^;{}"']+)/g;
+const hexColorPattern = /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g;
+const functionalColorPattern = /(?:rgba?|oklch)\([^)]*\)/gi;
+const dimensionPattern = /-?[0-9]*\.?[0-9]+(?:px|rem)\b/g;
 
-const SPACING_PROPERTIES = new Set([
+const SPACING_PROPERTIES: ReadonlySet<string> = new Set([
   'gap',
   'row-gap',
   'column-gap',
@@ -35,6 +27,52 @@ const SPACING_PROPERTIES = new Set([
   'bottom',
   'left',
 ]);
+
+/** One distinct literal value found in a single scan pass, with its occurrence count. */
+interface RawLiteralCount {
+  group: TokenGroup;
+  raw: string;
+  count: number;
+}
+
+/**
+ * Reads each file in `filePaths`, scans it for style literals, merges occurrence counts across
+ * files, and returns the result as `TokenCandidate[]` ranked by frequency within each group.
+ * A file that cannot be read is skipped rather than failing the whole scan, and named in
+ * `unreadableFiles` so a caller can tell "skipped" from "read, nothing found".
+ *
+ * @returns The ranked candidates, how many distinct values were dropped by the occurrence floor
+ * or the per-group cap, and which input files could not be read.
+ */
+export function collectStyleTokenCandidates(filePaths: string[]): {
+  candidates: TokenCandidate[];
+  droppedCount: number;
+  unreadableFiles: string[];
+} {
+  const counts = new Map<TokenGroup, Map<string, RawLiteralCount>>();
+  const unreadableFiles: string[] = [];
+
+  for (const filePath of filePaths) {
+    let text: string;
+    try {
+      text = readFileSync(filePath, 'utf8');
+    } catch {
+      unreadableFiles.push(filePath);
+      continue;
+    }
+    mergeLiteralCounts(counts, countStyleLiteralsInText(text));
+  }
+
+  const candidates: TokenCandidate[] = [];
+  let droppedCount = 0;
+  for (const [group, byValue] of counts) {
+    const ranked = rankAndCapGroup(group, [...byValue.values()]);
+    candidates.push(...ranked.candidates);
+    droppedCount += ranked.droppedCount;
+  }
+
+  return { candidates, droppedCount, unreadableFiles };
+}
 
 /** Normalizes a value for counting. Hex colors fold case so `#FFF` and `#fff` count as one. */
 function normalizeLiteralKey(raw: string): string {
@@ -82,10 +120,10 @@ function recordColors(
   counts: Map<TokenGroup, Map<string, RawLiteralCount>>,
   value: string,
 ): void {
-  for (const match of value.matchAll(HEX_COLOR_PATTERN)) {
+  for (const match of value.matchAll(hexColorPattern)) {
     recordOccurrence(counts, 'color', match[0]);
   }
-  for (const match of value.matchAll(FUNCTIONAL_COLOR_PATTERN)) {
+  for (const match of value.matchAll(functionalColorPattern)) {
     recordOccurrence(counts, 'color', match[0]);
   }
 }
@@ -97,7 +135,7 @@ function recordDimensions(
 ): void {
   const group = mapPropertyToDimensionGroup(property);
   if (!group) return;
-  for (const match of value.matchAll(DIMENSION_PATTERN)) {
+  for (const match of value.matchAll(dimensionPattern)) {
     recordOccurrence(counts, group, match[0]);
   }
 }
@@ -107,10 +145,10 @@ function recordDimensions(
  * literals, counting how often each distinct value occurs within this text.
  */
 function countStyleLiteralsInText(text: string): RawLiteralCount[] {
-  const withoutComments = text.replace(COMMENT_PATTERN, '');
+  const withoutComments = text.replace(commentPattern, '');
   const counts = new Map<TokenGroup, Map<string, RawLiteralCount>>();
 
-  for (const match of withoutComments.matchAll(DECLARATION_PATTERN)) {
+  for (const match of withoutComments.matchAll(declarationPattern)) {
     const [, property, value] = match;
     if (property === undefined || value === undefined) continue;
     recordColors(counts, value);
@@ -169,43 +207,4 @@ function rankAndCapGroup(
     source: 'literal scan',
   }));
   return { candidates, droppedCount: ranked.length - kept.length };
-}
-
-/**
- * Reads each file in `filePaths`, scans it for style literals, merges occurrence counts across
- * files, and returns the result as `TokenCandidate[]` ranked by frequency within each group.
- * A file that cannot be read is skipped rather than failing the whole scan, and named in
- * `unreadableFiles` so a caller can tell "skipped" from "read, nothing found".
- *
- * @returns The ranked candidates, how many distinct values were dropped by the occurrence floor
- * or the per-group cap, and which input files could not be read.
- */
-export function collectStyleTokenCandidates(filePaths: string[]): {
-  candidates: TokenCandidate[];
-  droppedCount: number;
-  unreadableFiles: string[];
-} {
-  const counts = new Map<TokenGroup, Map<string, RawLiteralCount>>();
-  const unreadableFiles: string[] = [];
-
-  for (const filePath of filePaths) {
-    let text: string;
-    try {
-      text = readFileSync(filePath, 'utf8');
-    } catch {
-      unreadableFiles.push(filePath);
-      continue;
-    }
-    mergeLiteralCounts(counts, countStyleLiteralsInText(text));
-  }
-
-  const candidates: TokenCandidate[] = [];
-  let droppedCount = 0;
-  for (const [group, byValue] of counts) {
-    const ranked = rankAndCapGroup(group, [...byValue.values()]);
-    candidates.push(...ranked.candidates);
-    droppedCount += ranked.droppedCount;
-  }
-
-  return { candidates, droppedCount, unreadableFiles };
 }

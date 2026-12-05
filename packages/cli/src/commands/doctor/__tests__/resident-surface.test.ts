@@ -30,6 +30,76 @@ function lines(count: number): string {
   return `${'x'.repeat(10)}\n`.repeat(count);
 }
 
+function stageUserSettings(outputStyle: string): void {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-config-'));
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ outputStyle }));
+  process.env.CLAUDE_CONFIG_DIR = dir;
+}
+
+function writeMemory(root: string, text: string): string {
+  const claudeConfigDir = mkdtempSync(join(tmpdir(), 'hr-memory-'));
+  const top = detect(root).git.top ?? root;
+  const projectsDir = join(claudeConfigDir, 'projects');
+  write(
+    join(projectsDir, claudeProjectDir(top, projectsDir)),
+    'memory/MEMORY.md',
+    text,
+  );
+  return claudeConfigDir;
+}
+
+function attachmentLine(
+  sessionId: string,
+  timestamp: string,
+  attachment: unknown,
+): string {
+  return JSON.stringify({ type: 'user', sessionId, timestamp, attachment });
+}
+
+function writeSnapshotTranscript(
+  configDir: string,
+  root: string,
+  session: string,
+  timestamp: string,
+  sizes: { system: number; skills: number },
+): void {
+  write(
+    configDir,
+    join(
+      'projects',
+      claudeProjectDir(detect(root).git.top ?? root),
+      `${session}.jsonl`,
+    ),
+    [
+      attachmentLine(session, timestamp, {
+        type: 'prompt_snapshot',
+        systemPrompt: ['s'.repeat(sizes.system)],
+      }),
+      attachmentLine(session, timestamp, {
+        type: 'instructions',
+        files: [
+          { path: '/x/CLAUDE.md', type: 'Project', content: 'i'.repeat(40) },
+        ],
+      }),
+      attachmentLine(session, timestamp, {
+        type: 'skill_listing',
+        content: 'k'.repeat(sizes.skills),
+        skillCount: 2,
+      }),
+      attachmentLine(session, timestamp, {
+        type: 'agent_listing_delta',
+        isInitial: true,
+        addedLines: ['a'.repeat(20)],
+        addedTypes: ['reviewer'],
+      }),
+      attachmentLine(session, timestamp, {
+        type: 'output_style_instructions',
+        style: { name: 'Terse', prompt: 'y'.repeat(10) },
+      }),
+    ].join('\n') + '\n',
+  );
+}
+
 describe('parseImports', () => {
   it('matches an @specifier at the start of the line', () => {
     expect(parseImports('@lib/thing.md')).toEqual(['lib/thing.md']);
@@ -375,12 +445,6 @@ describe('measureActiveOutputStyle user settings', () => {
     else process.env.CLAUDE_CONFIG_DIR = original;
   });
 
-  function stageUserSettings(outputStyle: string): void {
-    const dir = mkdtempSync(join(tmpdir(), 'claude-config-'));
-    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ outputStyle }));
-    process.env.CLAUDE_CONFIG_DIR = dir;
-  }
-
   it('honors a user-level outputStyle when no project file sets one', () => {
     const root = useRepo('pnpm-single');
     stageUserSettings('UserStyle');
@@ -680,18 +744,6 @@ describe('checkResidentSurface', () => {
   });
 
   describe('MEMORY.md', () => {
-    function writeMemory(root: string, text: string): string {
-      const claudeConfigDir = mkdtempSync(join(tmpdir(), 'hr-memory-'));
-      const top = detect(root).git.top ?? root;
-      const projectsDir = join(claudeConfigDir, 'projects');
-      write(
-        join(projectsDir, claudeProjectDir(top, projectsDir)),
-        'memory/MEMORY.md',
-        text,
-      );
-      return claudeConfigDir;
-    }
-
     it('reads MEMORY.md from under the config dir and ignores a cwd-relative copy', () => {
       const root = useRepo('pnpm-single');
       const claudeConfigDir = writeMemory(root, lines(50));
@@ -855,58 +907,6 @@ describe('checkResidentSurface', () => {
     expect(resident).not.toContain('scoped.md');
   });
 });
-
-function attachmentLine(
-  sessionId: string,
-  timestamp: string,
-  attachment: unknown,
-): string {
-  return JSON.stringify({ type: 'user', sessionId, timestamp, attachment });
-}
-
-function writeSnapshotTranscript(
-  configDir: string,
-  root: string,
-  session: string,
-  timestamp: string,
-  sizes: { system: number; skills: number },
-): void {
-  write(
-    configDir,
-    join(
-      'projects',
-      claudeProjectDir(detect(root).git.top ?? root),
-      `${session}.jsonl`,
-    ),
-    [
-      attachmentLine(session, timestamp, {
-        type: 'prompt_snapshot',
-        systemPrompt: ['s'.repeat(sizes.system)],
-      }),
-      attachmentLine(session, timestamp, {
-        type: 'instructions',
-        files: [
-          { path: '/x/CLAUDE.md', type: 'Project', content: 'i'.repeat(40) },
-        ],
-      }),
-      attachmentLine(session, timestamp, {
-        type: 'skill_listing',
-        content: 'k'.repeat(sizes.skills),
-        skillCount: 2,
-      }),
-      attachmentLine(session, timestamp, {
-        type: 'agent_listing_delta',
-        isInitial: true,
-        addedLines: ['a'.repeat(20)],
-        addedTypes: ['reviewer'],
-      }),
-      attachmentLine(session, timestamp, {
-        type: 'output_style_instructions',
-        style: { name: 'Terse', prompt: 'y'.repeat(10) },
-      }),
-    ].join('\n') + '\n',
-  );
-}
 
 describe('checkResidentSurface, given local transcripts', () => {
   const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;

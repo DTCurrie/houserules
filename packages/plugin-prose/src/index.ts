@@ -4,6 +4,23 @@ import { join } from 'node:path';
 import { definePlugin, scriptPermission } from '@houserules/api';
 import type { Action, Ctx, ModuleDef, PluginApi } from '@houserules/api';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  codeCommentsModule(api),
+  proseVoiceModule(api),
+  outputProseModule(api),
+  prDescriptionModule(api),
+]);
+
+// The frontmatter `name`, not the `output-prose` filename slug. Claude Code matches
+// outputStyle on the name, so the slug silently falls back to Default.
+const STYLE_NAME = 'Prose';
+const STYLE_SLUG = 'output-prose';
+
+interface OutputStyleSettings {
+  outputStyle?: string;
+  [key: string]: unknown;
+}
+
 /**
  * Ships the comment-discipline rule: default to no comment, TSDoc for exported API,
  * `//` for everything else, and never a file header or a landmark divider.
@@ -24,13 +41,13 @@ function codeCommentsModule(api: PluginApi): ModuleDef {
       { id: 'code-cleanliness' },
       { id: 'testing', package: '@houserules/plugin-testing' },
     ],
-    hint(): string {
+    hint: (): string => {
       return 'path-scoped rule: TSDoc for exported API, no file headers or landmarks, no narration, 200-char cap';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.rule(
           id,
@@ -67,13 +84,13 @@ function proseVoiceModule(api: PluginApi): ModuleDef {
     title: 'Writing voice rule (.claude/rules/prose-voice.md)',
     group: 'optional',
     uses: [{ id: 'code-comments' }],
-    hint(): string {
+    hint: (): string => {
       return 'path-scoped rule: plain sentences, no semicolons, em dashes rewritten away, filler cut, American English';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.rule(
           id,
@@ -100,16 +117,6 @@ function proseVoiceModule(api: PluginApi): ModuleDef {
       ];
     },
   };
-}
-
-// The frontmatter `name`, not the `output-prose` filename slug. Claude Code matches
-// outputStyle on the name, so the slug silently falls back to Default.
-const STYLE_NAME = 'Prose';
-const STYLE_SLUG = 'output-prose';
-
-interface OutputStyleSettings {
-  outputStyle?: string;
-  [key: string]: unknown;
 }
 
 function readSettings(path: string): OutputStyleSettings | null {
@@ -149,13 +156,13 @@ function outputProseModule(api: PluginApi): ModuleDef {
     id,
     title: 'Prose output style (short, dense replies)',
     group: 'optional',
-    hint(): string {
+    hint: (): string => {
       return 'markedly shorter replies at some readability cost: fragments, no preamble, exact content preserved. Activate via /config when wanted';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.file({
           module: id,
@@ -170,7 +177,7 @@ function outputProseModule(api: PluginApi): ModuleDef {
         },
       ];
     },
-    check(ctx: Ctx) {
+    check: (ctx: Ctx) => {
       const active = activeStyle(ctx);
 
       if (active === STYLE_NAME)
@@ -224,13 +231,13 @@ function prDescriptionModule(api: PluginApi): ModuleDef {
     title: 'PR description format (/pr-description)',
     group: 'optional',
     uses: [{ id: 'verify-changed' }, { id: 'prose-voice' }],
-    hint(): string {
+    hint: (): string => {
       return 'skill: reviewer-facing PR body, one section per layer touched, Testing last, pasteable markdown';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.skill(
           id,
@@ -260,10 +267,3 @@ function prDescriptionModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  codeCommentsModule(api),
-  proseVoiceModule(api),
-  outputProseModule(api),
-  prDescriptionModule(api),
-]);

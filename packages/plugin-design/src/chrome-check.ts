@@ -16,15 +16,6 @@ const CHROME_CANDIDATES = [
   '/usr/bin/chromium-browser',
 ];
 
-function isExecutable(path: string): boolean {
-  try {
-    accessSync(path, constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Reports whether the rendered design checks can run on this machine.
  *
@@ -55,4 +46,13 @@ export function checkChromeAvailable(): CheckResult {
     msg: 'design: no Chrome or Chromium found, so `design.mjs render` cannot run. Install one, or set CHROME_PATH. Every other design check works without it.',
   });
   return { findings, readouts };
+}
+
+function isExecutable(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }

@@ -1,6 +1,10 @@
 import { definePlugin, scriptPermission } from '@houserules/api';
 import type { Action, ModuleDef, PluginApi } from '@houserules/api';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  backlogModule(api),
+]);
+
 /** An append-only ledger for out-of-scope work, plus the skill and reviewer around it. */
 function backlogModule(api: PluginApi): ModuleDef {
   const id = 'backlog';
@@ -8,13 +12,13 @@ function backlogModule(api: PluginApi): ModuleDef {
     id,
     title: 'Backlog ledger (/backlog-add + reviewer agent)',
     group: 'optional',
-    hint(): string {
+    hint: (): string => {
       return 'log deferred work to disk instead of context';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.script(
           id,
@@ -42,7 +46,3 @@ function backlogModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  backlogModule(api),
-]);

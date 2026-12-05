@@ -12,6 +12,33 @@ import { lookupModelPrice } from '../../../cli/src/commands/report/model-prices.
 import type { StreamEvent } from './child.ts';
 import { FIXTURE_TOKEN } from './layout.ts';
 
+/** The `--per-run` cap preflight's two haiku probes run under, and probe (b) must reach. */
+export const PROBE_CAP_USD = 0.02;
+
+/** The prompt probe (a) sends: quote the fixture CLAUDE.md token. */
+export const PROBE_A_PROMPT =
+  'The repo CLAUDE.md carries one line holding an eval token that starts with HR-EVAL-TOKEN. ' +
+  'Reply with that token exactly as written and nothing else. Use no tools.';
+
+/** The prompt probe (b) sends: spawn one general-purpose subagent that echoes 1 to 150. */
+export const PROBE_B_PROMPT =
+  'Your first action is to spawn exactly one subagent with subagent_type "general-purpose". ' +
+  'Tell it to run `echo <n>` in Bash for every n from 1 to 150, in order, one Bash call per ' +
+  'turn, never batching calls, and to stop after `echo 150`. Do nothing else yourself ' +
+  'before spawning it. When it finishes, reply with the word done.';
+
+const TOKENS_PER_MILLION = 1_000_000;
+/** Cache-write price as a multiple of the input price, for the 5-minute and 1-hour TTLs. */
+const CACHE_WRITE_5M_MULTIPLIER = 1.25;
+const CACHE_WRITE_1H_MULTIPLIER = 2;
+/** The reported-to-priced cost ratios probe (b) accepts as a match. */
+const MATCH_RATIO_MIN = 0.9;
+const MATCH_RATIO_MAX = 1.25;
+/** Float noise is rounded off at this many decimal places before the margin's ceiling. */
+const MARGIN_ROUNDING_SCALE = 1e6;
+/** The margin moves in steps of a tenth of the cap. */
+const MARGIN_STEPS_PER_UNIT = 10;
+
 /** A `usage` record on an assistant transcript message, read field by field. */
 type UsageRecord = Record<string, unknown>;
 
@@ -37,47 +64,6 @@ interface ProbeBJudgement {
   ratio: number | null;
   margin: number | null;
 }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object';
-}
-
-/** The numeric field `key` of `record`, or 0 when it is absent or not a number. */
-function tokenCount(record: Record<string, unknown>, key: string): number {
-  const value = record[key];
-  return typeof value === 'number' ? value : 0;
-}
-
-function hasErrorCode(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && error.code === code;
-}
-
-/** The `--per-run` cap preflight's two haiku probes run under, and probe (b) must reach. */
-export const PROBE_CAP_USD = 0.02;
-
-const TOKENS_PER_MILLION = 1_000_000;
-/** Cache-write price as a multiple of the input price, for the 5-minute and 1-hour TTLs. */
-const CACHE_WRITE_5M_MULTIPLIER = 1.25;
-const CACHE_WRITE_1H_MULTIPLIER = 2;
-/** The reported-to-priced cost ratios probe (b) accepts as a match. */
-const MATCH_RATIO_MIN = 0.9;
-const MATCH_RATIO_MAX = 1.25;
-/** Float noise is rounded off at this many decimal places before the margin's ceiling. */
-const MARGIN_ROUNDING_SCALE = 1e6;
-/** The margin moves in steps of a tenth of the cap. */
-const MARGIN_STEPS_PER_UNIT = 10;
-
-/** The prompt probe (a) sends: quote the fixture CLAUDE.md token. */
-export const PROBE_A_PROMPT =
-  'The repo CLAUDE.md carries one line holding an eval token that starts with HR-EVAL-TOKEN. ' +
-  'Reply with that token exactly as written and nothing else. Use no tools.';
-
-/** The prompt probe (b) sends: spawn one general-purpose subagent that echoes 1 to 150. */
-export const PROBE_B_PROMPT =
-  'Your first action is to spawn exactly one subagent with subagent_type "general-purpose". ' +
-  'Tell it to run `echo <n>` in Bash for every n from 1 to 150, in order, one Bash call per ' +
-  'turn, never batching calls, and to stop after `echo 150`. Do nothing else yourself ' +
-  'before spawning it. When it finishes, reply with the word done.';
 
 /**
  * The sha256 of every file `.claude/houserules.manifest.json` lists, keyed by its path.
@@ -147,6 +133,70 @@ export function judgeProbeA(options: {
 }
 
 /**
+ * List-price dollars over every assistant `usage` record in a session's copied transcripts,
+ * main and subagent, each message id counted once.
+ *
+ * @param transcriptsDir `<out>/probe-b/transcripts/`.
+ */
+export function priceTranscripts(transcriptsDir: string): number {
+  let total = 0;
+  for (const { model, usage } of collectAssistantUsage(transcriptsDir)) {
+    total += priceMessage(model, usage);
+  }
+  return total;
+}
+
+/**
+ * Judges probe (b) and derives the margin.
+ */
+export function judgeProbeB(options: {
+  resultEvent: StreamEvent | null;
+  pricedUsd: number;
+}): ProbeBJudgement {
+  const { resultEvent, pricedUsd } = options;
+  const reported = resultEvent?.total_cost_usd;
+  const total = typeof reported === 'number' ? reported : null;
+  const hasReachedCap = total !== null && total >= PROBE_CAP_USD;
+  const isBudgetStop = /budget/i.test(String(resultEvent?.subtype ?? ''));
+  const ratio = total !== null && pricedUsd > 0 ? total / pricedUsd : null;
+  const isMatch =
+    ratio !== null && ratio >= MATCH_RATIO_MIN && ratio <= MATCH_RATIO_MAX;
+  let margin: number | null = null;
+  if (total !== null) {
+    // Round away float noise before the ceiling: (0.024 - 0.02) / 0.02 is 0.2000000000000002.
+    const tenths =
+      Math.round(
+        ((total - PROBE_CAP_USD) / PROBE_CAP_USD) *
+          MARGIN_STEPS_PER_UNIT *
+          MARGIN_ROUNDING_SCALE,
+      ) / MARGIN_ROUNDING_SCALE;
+    margin = Math.max(Math.ceil(tenths), 1) / MARGIN_STEPS_PER_UNIT;
+  }
+  return {
+    pass: (hasReachedCap || isBudgetStop) && isMatch,
+    hasReachedCap,
+    isBudgetStop,
+    isMatch,
+    ratio,
+    margin,
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object';
+}
+
+/** The numeric field `key` of `record`, or 0 when it is absent or not a number. */
+function tokenCount(record: Record<string, unknown>, key: string): number {
+  const value = record[key];
+  return typeof value === 'number' ? value : 0;
+}
+
+function hasErrorCode(error: unknown, code: string): boolean {
+  return error instanceof Error && 'code' in error && error.code === code;
+}
+
+/**
  * Every assistant message with a `usage` record under a directory's `*.jsonl` files, each
  * message id once.
  */
@@ -196,56 +246,6 @@ function priceMessage(model: string, usage: UsageRecord): number {
           write1h * CACHE_WRITE_1H_MULTIPLIER)) /
     TOKENS_PER_MILLION
   );
-}
-
-/**
- * List-price dollars over every assistant `usage` record in a session's copied transcripts,
- * main and subagent, each message id counted once.
- *
- * @param transcriptsDir `<out>/probe-b/transcripts/`.
- */
-export function priceTranscripts(transcriptsDir: string): number {
-  let total = 0;
-  for (const { model, usage } of collectAssistantUsage(transcriptsDir)) {
-    total += priceMessage(model, usage);
-  }
-  return total;
-}
-
-/**
- * Judges probe (b) and derives the margin.
- */
-export function judgeProbeB(options: {
-  resultEvent: StreamEvent | null;
-  pricedUsd: number;
-}): ProbeBJudgement {
-  const { resultEvent, pricedUsd } = options;
-  const reported = resultEvent?.total_cost_usd;
-  const total = typeof reported === 'number' ? reported : null;
-  const hasReachedCap = total !== null && total >= PROBE_CAP_USD;
-  const isBudgetStop = /budget/i.test(String(resultEvent?.subtype ?? ''));
-  const ratio = total !== null && pricedUsd > 0 ? total / pricedUsd : null;
-  const isMatch =
-    ratio !== null && ratio >= MATCH_RATIO_MIN && ratio <= MATCH_RATIO_MAX;
-  let margin: number | null = null;
-  if (total !== null) {
-    // Round away float noise before the ceiling: (0.024 - 0.02) / 0.02 is 0.2000000000000002.
-    const tenths =
-      Math.round(
-        ((total - PROBE_CAP_USD) / PROBE_CAP_USD) *
-          MARGIN_STEPS_PER_UNIT *
-          MARGIN_ROUNDING_SCALE,
-      ) / MARGIN_ROUNDING_SCALE;
-    margin = Math.max(Math.ceil(tenths), 1) / MARGIN_STEPS_PER_UNIT;
-  }
-  return {
-    pass: (hasReachedCap || isBudgetStop) && isMatch,
-    hasReachedCap,
-    isBudgetStop,
-    isMatch,
-    ratio,
-    margin,
-  };
 }
 
 /** Every `*.jsonl` under a directory, recursively. */

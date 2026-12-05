@@ -52,10 +52,20 @@ const TEAM_KEY = 'team: ours\n';
 const FORCE_LINE = 'update --force';
 const FORMATTER_CAUSE = 'A repo-wide formatter run is the likely cause.';
 
+const MISREAD = [FIXTURE_SKILL, EDITED_SKILL];
+
 interface MigrateConfig {
   modules?: string[];
   ejected?: string[];
   rules?: Record<string, { paths?: string[] }>;
+}
+
+interface Reformatted {
+  root: string;
+  edited: string[];
+  fixtureRuleBody: string;
+  fixtureRuleFrontmatter: string;
+  tidyBody: string;
 }
 
 function git(root: string, ...args: string[]): string {
@@ -181,6 +191,37 @@ function commitBackups(root: string): void {
   git(root, 'commit', '-qm', 'committed backups');
 }
 
+function reformattedInstall(): Reformatted {
+  const root = installedRepo();
+  const tidyBody = read(root, EDITED_SKILL);
+  const fixtureRuleBody = splitFrontmatter(read(root, FIXTURE_RULE)).body;
+  const reformatted = classifiedDests(root).filter((dest) => dest !== RULE);
+  for (const dest of reformatted) edit(root, dest, '\n');
+  const fixtureRuleFrontmatter = addFrontmatterKey(root, FIXTURE_RULE);
+  trimRulePaths(root);
+  rmSync(join(root, '.prettierignore'), { force: true });
+  commitInstall(root);
+  git(root, 'rm', '--cached', '-q', '--', ...UNTRACKED_EDITS);
+  git(root, 'commit', '-qm', 'untrack the edits outside the classified set');
+  const edited = reformatted.filter((dest) => !UNTRACKED_EDITS.includes(dest));
+  return { root, edited, fixtureRuleBody, fixtureRuleFrontmatter, tidyBody };
+}
+
+function backedUpInstall(): string {
+  const root = committedInstall(() => {});
+  commitBackups(root);
+  return root;
+}
+
+function olderKitInstall(): string {
+  return committedInstall((tree) => {
+    for (const dest of classifiedDests(tree)) {
+      if (dest.startsWith('.claude/rules/')) continue;
+      olderKitFile(tree, dest, MISREAD.includes(dest));
+    }
+  });
+}
+
 describe('update migrating a committed install, file by file', () => {
   it('ejects an edited skill and keeps it tracked with its edit', () => {
     let edited = '';
@@ -304,32 +345,6 @@ describe('update migrating a committed install, given a skill in conflict with a
 });
 
 describe('update migrating a committed install where every classified file was reformatted', () => {
-  interface Reformatted {
-    root: string;
-    edited: string[];
-    fixtureRuleBody: string;
-    fixtureRuleFrontmatter: string;
-    tidyBody: string;
-  }
-
-  function reformattedInstall(): Reformatted {
-    const root = installedRepo();
-    const tidyBody = read(root, EDITED_SKILL);
-    const fixtureRuleBody = splitFrontmatter(read(root, FIXTURE_RULE)).body;
-    const reformatted = classifiedDests(root).filter((dest) => dest !== RULE);
-    for (const dest of reformatted) edit(root, dest, '\n');
-    const fixtureRuleFrontmatter = addFrontmatterKey(root, FIXTURE_RULE);
-    trimRulePaths(root);
-    rmSync(join(root, '.prettierignore'), { force: true });
-    commitInstall(root);
-    git(root, 'rm', '--cached', '-q', '--', ...UNTRACKED_EDITS);
-    git(root, 'commit', '-qm', 'untrack the edits outside the classified set');
-    const edited = reformatted.filter(
-      (dest) => !UNTRACKED_EDITS.includes(dest),
-    );
-    return { root, edited, fixtureRuleBody, fixtureRuleFrontmatter, tidyBody };
-  }
-
   it('stages a fixture where more than half of the classified set reads as edited', () => {
     const { root, edited } = reformattedInstall();
 
@@ -408,17 +423,6 @@ describe('update migrating a committed install where every classified file was r
 });
 
 describe('update migrating an older-kit install where fewer than half of the classified set reads as edited', () => {
-  const MISREAD = [FIXTURE_SKILL, EDITED_SKILL];
-
-  function olderKitInstall(): string {
-    return committedInstall((tree) => {
-      for (const dest of classifiedDests(tree)) {
-        if (dest.startsWith('.claude/rules/')) continue;
-        olderKitFile(tree, dest, MISREAD.includes(dest));
-      }
-    });
-  }
-
   it('stages a fixture under the mass-misread threshold', () => {
     const root = olderKitInstall();
 
@@ -461,12 +465,6 @@ describe('update migrating an older-kit install where fewer than half of the cla
 });
 
 describe('update migrating a committed install with a committed backup directory', () => {
-  function backedUpInstall(): string {
-    const root = committedInstall(() => {});
-    commitBackups(root);
-    return root;
-  }
-
   it('removes every backup file from the index, its own `.gitignore` included', () => {
     const root = backedUpInstall();
 

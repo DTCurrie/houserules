@@ -1,12 +1,8 @@
 import { spawnSync } from 'node:child_process';
 
-/** A bench case that failed to run: unexpected exit, signal, or timeout. */
-export class CaseError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'CaseError';
-  }
-}
+const DEFAULT_TIMEOUT_MS = 60_000;
+const MAX_OUTPUT_BUFFER_BYTES = 256 * 1024 * 1024;
+const NANOSECONDS_PER_MILLISECOND = 1e6;
 
 /** One bench case. See packages/internal/benchmarks/README.md, "A case". */
 export interface BenchCase {
@@ -21,13 +17,12 @@ export interface BenchCase {
   beforeEach?: (() => void) | undefined;
 }
 
-function isBenchCase(value: object): value is BenchCase {
-  return (
-    'name' in value &&
-    typeof value.name === 'string' &&
-    'command' in value &&
-    typeof value.command === 'string'
-  );
+/** A bench case that failed to run: unexpected exit, signal, or timeout. */
+export class CaseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CaseError';
+  }
 }
 
 /** Narrow what a suite's `cases` returned. Throws on an entry with no `name` and `command`. */
@@ -40,9 +35,32 @@ export function toBenchCases(entries: readonly object[]): BenchCase[] {
   });
 }
 
-const DEFAULT_TIMEOUT_MS = 60_000;
-const MAX_OUTPUT_BUFFER_BYTES = 256 * 1024 * 1024;
-const NANOSECONDS_PER_MILLISECOND = 1e6;
+/**
+ * Time a case as a whole process. `beforeEach` runs untimed before every run, warmup included.
+ * @param benchCase see packages/internal/benchmarks/README.md, "A case"
+ * @throws {CaseError}
+ */
+export function measureCase(
+  benchCase: BenchCase,
+  { warmup, runs }: { warmup: number; runs: number },
+): { samplesMs: number[] } {
+  const samplesMs: number[] = [];
+  for (let i = 0; i < warmup + runs; i++) {
+    if (benchCase.beforeEach) benchCase.beforeEach();
+    const ms = runOnce(benchCase);
+    if (i >= warmup) samplesMs.push(ms);
+  }
+  return { samplesMs };
+}
+
+function isBenchCase(value: object): value is BenchCase {
+  return (
+    'name' in value &&
+    typeof value.name === 'string' &&
+    'command' in value &&
+    typeof value.command === 'string'
+  );
+}
 
 function tail(text: string | null | undefined, lines = 20): string {
   return String(text ?? '')
@@ -87,22 +105,4 @@ function runOnce(benchCase: BenchCase): number {
   return (
     Number(endNanoseconds - startNanoseconds) / NANOSECONDS_PER_MILLISECOND
   );
-}
-
-/**
- * Time a case as a whole process. `beforeEach` runs untimed before every run, warmup included.
- * @param benchCase see packages/internal/benchmarks/README.md, "A case"
- * @throws {CaseError}
- */
-export function measureCase(
-  benchCase: BenchCase,
-  { warmup, runs }: { warmup: number; runs: number },
-): { samplesMs: number[] } {
-  const samplesMs: number[] = [];
-  for (let i = 0; i < warmup + runs; i++) {
-    if (benchCase.beforeEach) benchCase.beforeEach();
-    const ms = runOnce(benchCase);
-    if (i >= warmup) samplesMs.push(ms);
-  }
-  return { samplesMs };
 }

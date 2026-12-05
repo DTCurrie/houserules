@@ -13,6 +13,16 @@ import type { Answers, ModuleDef, PayloadBuilders } from '@houserules/api';
 const PLUGIN_DESIGN = fileURLToPath(new URL('../..', import.meta.url));
 const PLUGINS = [{ name: PLUGIN_DESIGN, alias: 'design' }];
 
+const TOKEN_FILE_LINES = [
+  '- Building UI, an artifact, or a deck? Take colors, type, and spacing from',
+  '  `.claude/design/tokens.json`, never a palette of your own.',
+];
+
+const TAILWIND_LINES = [
+  '- Building UI, an artifact, or a deck? Take colors, type, and spacing from the Tailwind theme',
+  '  via `node .claude/scripts/design.mjs token <name>`, never a palette of your own.',
+];
+
 /** Mirrors the frontmatter/body cut the CLI's `body` action hashes separately. */
 function splitFrontmatter(text: string): { frontmatter: string; body: string } {
   const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
@@ -25,6 +35,18 @@ function installed(): string {
     modules: 'design/design',
     plugins: PLUGINS,
   });
+}
+
+function designModuleUnderAlias(alias: string): ModuleDef {
+  const modules = designPlugin({
+    payload: {} as PayloadBuilders,
+    packageName: '@houserules/plugin-design',
+    alias,
+    config: undefined,
+  });
+  const found = modules.find((moduleDef) => moduleDef.id === 'design');
+  if (!found) throw new Error('design module not registered');
+  return found;
 }
 
 describe('design', () => {
@@ -119,28 +141,6 @@ describe('design', () => {
     expect(existsSync(rulePath), `${rulePath} absent`).toBe(false);
   });
 });
-
-const TOKEN_FILE_LINES = [
-  '- Building UI, an artifact, or a deck? Take colors, type, and spacing from',
-  '  `.claude/design/tokens.json`, never a palette of your own.',
-];
-
-const TAILWIND_LINES = [
-  '- Building UI, an artifact, or a deck? Take colors, type, and spacing from the Tailwind theme',
-  '  via `node .claude/scripts/design.mjs token <name>`, never a palette of your own.',
-];
-
-function designModuleUnderAlias(alias: string): ModuleDef {
-  const modules = designPlugin({
-    payload: {} as PayloadBuilders,
-    packageName: '@houserules/plugin-design',
-    alias,
-    config: undefined,
-  });
-  const found = modules.find((moduleDef) => moduleDef.id === 'design');
-  if (!found) throw new Error('design module not registered');
-  return found;
-}
 
 describe('design skillTriggers', () => {
   it.each([

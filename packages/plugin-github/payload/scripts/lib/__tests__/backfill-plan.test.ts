@@ -43,6 +43,67 @@ function boardEntry(overrides: Partial<BoardEntry> = {}): BoardEntry {
   };
 }
 
+function draftItem(itemId: string, title: string, body: string): BoardItem {
+  return {
+    id: itemId,
+    content: { __typename: 'DraftIssue', title, body },
+    fieldValues: {
+      nodes: [
+        {
+          __typename: 'ProjectV2ItemFieldSingleSelectValue',
+          name: 'Accepted',
+          field: { name: 'Status' },
+        },
+        {
+          __typename: 'ProjectV2ItemFieldDateValue',
+          date: '2026-08-06',
+          field: { name: 'Decided' },
+        },
+      ],
+    },
+  };
+}
+
+function planFromItems(local: LocalEntry[], items: BoardItem[]) {
+  const projection = projectBoardItems('decisions', items);
+  return planBackfill('decisions', local, [
+    ...projection.entries,
+    ...projection.unmarked,
+  ]);
+}
+
+function applyOps(item: BoardItem, ops: readonly BackfillOp[]): BoardItem {
+  let next = item;
+  for (const op of ops) {
+    if (op.op === 'append-marker') {
+      next = {
+        ...next,
+        content: {
+          ...next.content!,
+          body: appendMarker(next.content!.body ?? '', op.entryId),
+        },
+      };
+      continue;
+    }
+    next = {
+      ...next,
+      fieldValues: {
+        nodes: [
+          ...next.fieldValues.nodes.filter(
+            (node) => node.field?.name !== op.field,
+          ),
+          {
+            __typename: 'ProjectV2ItemFieldTextValue',
+            text: op.value,
+            field: { name: op.field },
+          },
+        ],
+      },
+    };
+  }
+  return next;
+}
+
 describe('planBackfill', () => {
   it('matches a marked item by id and emits no ops when every field is already correct', () => {
     const local = [localEntry()];
@@ -314,35 +375,6 @@ describe('describeBackfillOp', () => {
 });
 
 describe('planBackfill over a projection of real board items', () => {
-  function draftItem(itemId: string, title: string, body: string): BoardItem {
-    return {
-      id: itemId,
-      content: { __typename: 'DraftIssue', title, body },
-      fieldValues: {
-        nodes: [
-          {
-            __typename: 'ProjectV2ItemFieldSingleSelectValue',
-            name: 'Accepted',
-            field: { name: 'Status' },
-          },
-          {
-            __typename: 'ProjectV2ItemFieldDateValue',
-            date: '2026-08-06',
-            field: { name: 'Decided' },
-          },
-        ],
-      },
-    };
-  }
-
-  function planFromItems(local: LocalEntry[], items: BoardItem[]) {
-    const projection = projectBoardItems('decisions', items);
-    return planBackfill('decisions', local, [
-      ...projection.entries,
-      ...projection.unmarked,
-    ]);
-  }
-
   it('reaches a draft that carries no marker, which is every decision on the live board', () => {
     const local = [
       localEntry({
@@ -398,38 +430,6 @@ describe('planBackfill over a projection of real board items', () => {
 });
 
 describe('a backfilled board rebuilds the entry it was filled from', () => {
-  function applyOps(item: BoardItem, ops: readonly BackfillOp[]): BoardItem {
-    let next = item;
-    for (const op of ops) {
-      if (op.op === 'append-marker') {
-        next = {
-          ...next,
-          content: {
-            ...next.content!,
-            body: appendMarker(next.content!.body ?? '', op.entryId),
-          },
-        };
-        continue;
-      }
-      next = {
-        ...next,
-        fieldValues: {
-          nodes: [
-            ...next.fieldValues.nodes.filter(
-              (node) => node.field?.name !== op.field,
-            ),
-            {
-              __typename: 'ProjectV2ItemFieldTextValue',
-              text: op.value,
-              field: { name: op.field },
-            },
-          ],
-        },
-      };
-    }
-    return next;
-  }
-
   it('recovers scope, surface, and date that lived only in the local ledger', () => {
     const entry = localEntry({
       id: 'DEC-7',

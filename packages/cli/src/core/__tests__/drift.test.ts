@@ -42,6 +42,24 @@ import type {
 import { computeEffects } from '../../plan.js';
 import type { Effect } from '../../plan.js';
 
+const KIT_LAST_WROTE = 'sha-of-the-version-the-kit-last-wrote';
+const KIT_WOULD_WRITE_NOW = 'sha-of-the-version-the-kit-ships-today';
+
+const REGION: RegionSpec = {
+  id: 'claude-md',
+  start: '<!-- start -->',
+  end: '<!-- end -->',
+  anchor: 'eof',
+};
+
+const SCRIPT = '.claude/scripts/guard.mjs';
+const recorded = sha256('copy the newer manifest recorded\n');
+
+const DEST = '.claude/rules/example.md';
+const BODY = '\n# Example\n\nCurrent body.\n';
+
+const EDITED_SKILL = '.claude/skills/ready/SKILL.md';
+
 function copyAction(overrides: Partial<CopyAction> = {}): CopyAction {
   return {
     kind: 'copy',
@@ -52,9 +70,6 @@ function copyAction(overrides: Partial<CopyAction> = {}): CopyAction {
     ...overrides,
   };
 }
-
-const KIT_LAST_WROTE = 'sha-of-the-version-the-kit-last-wrote';
-const KIT_WOULD_WRITE_NOW = 'sha-of-the-version-the-kit-ships-today';
 
 function effect(
   action: FileAction,
@@ -69,13 +84,6 @@ function effect(
     ...(hash !== undefined && { hash }),
   };
 }
-
-const REGION: RegionSpec = {
-  id: 'claude-md',
-  start: '<!-- start -->',
-  end: '<!-- end -->',
-  anchor: 'eof',
-};
 
 function regionAction(overrides: Partial<RegionAction> = {}): RegionAction {
   return {
@@ -102,6 +110,73 @@ function bodyAction(overrides: Partial<BodyAction> = {}): BodyAction {
 
 function neverCalled(): string | null {
   throw new Error('readHost should not have been called');
+}
+
+function single<T>(items: readonly T[]): T {
+  expect(items).toHaveLength(1);
+  return items[0] as T;
+}
+
+function generatedScriptEffect(): Effect {
+  const root = mkdtempSync(join(tmpdir(), 'kit-drift-generated-'));
+  mkdirSync(join(root, '.claude/scripts'), { recursive: true });
+  writeFileSync(join(root, SCRIPT), 'older generated copy\n');
+  const actions: WriteAction[] = [
+    {
+      kind: 'write',
+      module: 'core',
+      dest: '.claude/scripts/.gitignore',
+      content: '*\n',
+      reason: 'self-gitignore',
+    },
+    {
+      kind: 'write',
+      module: 'core',
+      dest: SCRIPT,
+      content: 'canonical today\n',
+      reason: 'core script',
+    },
+  ];
+  const { effects } = computeEffects(root, actions, {
+    manifest: {
+      kitVersion: '1.0.0',
+      installedAt: '2026-01-01T00:00:00.000Z',
+      modules: ['core'],
+      files: { [SCRIPT]: recorded },
+    },
+  });
+  rmSync(root, { recursive: true, force: true });
+  return effects.find((e) => e.action.dest === SCRIPT)!;
+}
+
+function manifestRecording(frontmatter: string) {
+  return {
+    kitVersion: '1.0.0',
+    installedAt: '2026-01-01T00:00:00.000Z',
+    modules: ['test'],
+    files: {
+      [DEST]: { body: sha256(BODY), frontmatter: sha256(frontmatter) },
+    },
+  };
+}
+
+function simulateKitContentMovedOn(root: string, relPath: string): void {
+  const filePath = join(root, relPath);
+  const tampered = `${readFileSync(filePath, 'utf8')}// houserules changed upstream\n`;
+  writeFileSync(filePath, tampered);
+  const manifest = manifestOf(root);
+  manifest.files[relPath] = sha256(tampered);
+  writeManifest(root, manifest);
+}
+
+function simulateEditOnTopOfAnOlderKitVersion(
+  root: string,
+  relPath: string,
+): void {
+  appendFileSync(join(root, relPath), '// my tweak\n');
+  const manifest = manifestOf(root);
+  manifest.files[relPath] = sha256('what an older houserules version wrote\n');
+  writeManifest(root, manifest);
 }
 
 describe('classifyEffect', () => {
@@ -348,46 +423,11 @@ describe('classifyEffect', () => {
 });
 
 describe('classifyEffect, given an older generated script under a newer manifest', () => {
-  const SCRIPT = '.claude/scripts/guard.mjs';
-  const RECORDED = sha256('copy the newer manifest recorded\n');
-
-  function generatedScriptEffect(): Effect {
-    const root = mkdtempSync(join(tmpdir(), 'kit-drift-generated-'));
-    mkdirSync(join(root, '.claude/scripts'), { recursive: true });
-    writeFileSync(join(root, SCRIPT), 'older generated copy\n');
-    const actions: WriteAction[] = [
-      {
-        kind: 'write',
-        module: 'core',
-        dest: '.claude/scripts/.gitignore',
-        content: '*\n',
-        reason: 'self-gitignore',
-      },
-      {
-        kind: 'write',
-        module: 'core',
-        dest: SCRIPT,
-        content: 'canonical today\n',
-        reason: 'core script',
-      },
-    ];
-    const { effects } = computeEffects(root, actions, {
-      manifest: {
-        kitVersion: '1.0.0',
-        installedAt: '2026-01-01T00:00:00.000Z',
-        modules: ['core'],
-        files: { [SCRIPT]: RECORDED },
-      },
-    });
-    rmSync(root, { recursive: true, force: true });
-    return effects.find((e) => e.action.dest === SCRIPT)!;
-  }
-
   it('reports it "stale" for `update` to refresh, not "yours"', () => {
     const result = classifyEffect(
       generatedScriptEffect(),
       () => 'older generated copy\n',
-      RECORDED,
+      recorded,
     );
 
     expect(result.status).toBe('stale');
@@ -442,8 +482,6 @@ describe('classifyEffect, the "defaultMoved" annotation on a body action', () =>
 });
 
 describe('computeDrift, given a rule whose paths the config sets', () => {
-  const DEST = '.claude/rules/example.md';
-  const BODY = '\n# Example\n\nCurrent body.\n';
   const SHIPPED = "---\nname: example\npaths:\n  - '**/*.ts'\n---\n";
   const RENDERED = "---\nname: example\npaths:\n  - 'src/**'\n---\n";
   const RULE_PATHS = { example: ['src/**'] };
@@ -458,17 +496,6 @@ describe('computeDrift, given a rule whose paths the config sets', () => {
     return () => rmSync(root, { recursive: true, force: true });
   });
 
-  function manifestRecording(frontmatter: string) {
-    return {
-      kitVersion: '1.0.0',
-      installedAt: '2026-01-01T00:00:00.000Z',
-      modules: ['test'],
-      files: {
-        [DEST]: { body: sha256(BODY), frontmatter: sha256(frontmatter) },
-      },
-    };
-  }
-
   function driftOf(
     manifest: ReturnType<typeof manifestRecording> | null,
     rulePaths: Record<string, string[]> = RULE_PATHS,
@@ -476,11 +503,6 @@ describe('computeDrift, given a rule whose paths the config sets', () => {
     const action = bodyAction({ src, dest: DEST });
     const { effects } = computeEffects(root, [action], { manifest, rulePaths });
     return single(computeDrift(root, effects, { manifest }).files);
-  }
-
-  function single<T>(items: readonly T[]): T {
-    expect(items).toHaveLength(1);
-    return items[0] as T;
   }
 
   it('reads the rendered rule as clean, with no default-moved notice', () => {
@@ -654,25 +676,6 @@ describe('FORCE_ONLY', () => {
   );
 });
 
-function simulateKitContentMovedOn(root: string, relPath: string): void {
-  const filePath = join(root, relPath);
-  const tampered = `${readFileSync(filePath, 'utf8')}// houserules changed upstream\n`;
-  writeFileSync(filePath, tampered);
-  const manifest = manifestOf(root);
-  manifest.files[relPath] = sha256(tampered);
-  writeManifest(root, manifest);
-}
-
-function simulateEditOnTopOfAnOlderKitVersion(
-  root: string,
-  relPath: string,
-): void {
-  appendFileSync(join(root, relPath), '// my tweak\n');
-  const manifest = manifestOf(root);
-  manifest.files[relPath] = sha256('what an older houserules version wrote\n');
-  writeManifest(root, manifest);
-}
-
 describe('doctor on a clean install', () => {
   it('reports no drift and exits 0', () => {
     const root = useInstalledRepo('npm-single');
@@ -681,8 +684,6 @@ describe('doctor on a clean install', () => {
     expect(report.ok, 'doctor report is ok').toBe(true);
   });
 });
-
-const EDITED_SKILL = '.claude/skills/ready/SKILL.md';
 
 describe('a file edited locally (`yours`)', () => {
   let root: string;

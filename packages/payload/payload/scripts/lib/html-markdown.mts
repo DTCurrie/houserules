@@ -1,6 +1,31 @@
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
+/** The lines a script prints after its own sentence when `loadConverter` returns null. */
+export const CONVERTER_INSTALL_LINES = [
+  'Install it:',
+  '  npm install -D turndown',
+  '  pnpm add -D turndown',
+  '  pnpm add -Dw turndown   (at a pnpm workspace root, where agents run the scripts)',
+];
+
+const NOISE_TAGS = [
+  'script',
+  'style',
+  'nav',
+  'header',
+  'footer',
+  'aside',
+  'noscript',
+  'svg',
+  'form',
+  'button',
+  'iframe',
+];
+
+/** Converts one HTML page to Markdown. */
+export type MarkdownConverter = (html: string) => string;
+
 interface HtmlConverter {
   turndown: (input: object) => string;
   remove: (filter: string[]) => HtmlConverter;
@@ -22,31 +47,6 @@ interface DomDocument extends DomElement {
 interface Domino {
   createDocument: (html: string) => DomDocument;
 }
-
-/** Converts one HTML page to Markdown. */
-export type MarkdownConverter = (html: string) => string;
-
-const NOISE_TAGS = [
-  'script',
-  'style',
-  'nav',
-  'header',
-  'footer',
-  'aside',
-  'noscript',
-  'svg',
-  'form',
-  'button',
-  'iframe',
-];
-
-/** The lines a script prints after its own sentence when `loadConverter` returns null. */
-export const CONVERTER_INSTALL_LINES = [
-  'Install it:',
-  '  npm install -D turndown',
-  '  pnpm add -D turndown',
-  '  pnpm add -Dw turndown   (at a pnpm workspace root, where agents run the scripts)',
-];
 
 /**
  * Builds the HTML to Markdown function from the host's own `turndown`. The page is parsed

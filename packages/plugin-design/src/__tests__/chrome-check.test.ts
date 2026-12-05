@@ -2,14 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const accessSyncMock = vi.fn<(path: string, mode?: number) => void>();
 
-vi.mock('node:fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs')>();
-  return {
-    ...actual,
-    accessSync: (path: string, mode?: number) => accessSyncMock(path, mode),
-  };
-});
-
 const { checkChromeAvailable } = await import('../chrome-check.js');
 const { accessSync: realAccessSync } =
   await vi.importActual<typeof import('node:fs')>('node:fs');
@@ -18,6 +10,14 @@ function withChromePath(value: string | undefined): void {
   if (value === undefined) delete process.env.CHROME_PATH;
   else process.env.CHROME_PATH = value;
 }
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    accessSync: (path: string, mode?: number) => accessSyncMock(path, mode),
+  };
+});
 
 describe('checkChromeAvailable', () => {
   const originalChromePath = process.env.CHROME_PATH;

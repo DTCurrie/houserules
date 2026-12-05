@@ -22,9 +22,14 @@ import { repoRoot } from '@houserules/payload/config';
 import {
   matchPatterns,
   criteriaFor,
-  MARKUP_PATTERNS,
+  markupPatterns,
   type PatternHit,
 } from './lib/wcag-patterns.mjs';
+
+const OVER_INCLUSION_NOTE =
+  'This router is deliberately loose: a named criterion may not apply, and it never judges whether the markup satisfies one.';
+
+const [command, ...rest] = process.argv.slice(2);
 
 interface Criterion {
   number: string;
@@ -33,9 +38,6 @@ interface Criterion {
   url: string;
   body: string;
 }
-
-const OVER_INCLUSION_NOTE =
-  'This router is deliberately loose: a named criterion may not apply, and it never judges whether the markup satisfies one.';
 
 function usage(): void {
   console.error(
@@ -173,15 +175,13 @@ function runApplies(files: string[]): number {
 }
 
 function runPatterns(): number {
-  for (const pattern of MARKUP_PATTERNS) {
+  for (const pattern of markupPatterns) {
     console.log(
       `${pattern.id}  ${pattern.label}  ->  ${pattern.criteria.join(', ')}`,
     );
   }
   return 0;
 }
-
-const [command, ...rest] = process.argv.slice(2);
 
 switch (command) {
   case 'lookup': {

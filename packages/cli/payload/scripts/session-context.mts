@@ -22,21 +22,6 @@ const MAX_INLINE_FILES = 25;
 // How many of the changed files to name inline before collapsing to "…".
 const MAX_LISTED_FILES = 10;
 
-/** Counts changed files per configured target, so the summary can name where work landed. */
-function countByTarget(
-  changed: string[],
-  targets: ConfigTarget[],
-): Map<string, number> {
-  const byTarget = new Map<string, number>();
-  for (const path of changed) {
-    const target = targets.find((candidate) =>
-      candidate.pathPrefix ? path.startsWith(candidate.pathPrefix) : true,
-    );
-    if (target) byTarget.set(target.name, (byTarget.get(target.name) ?? 0) + 1);
-  }
-  return byTarget;
-}
-
 /**
  * The uncommitted-work lines, or none when the tree is clean.
  *
@@ -87,6 +72,21 @@ export function formatBranchLine(
     if (bits.length) tracking = ` (${bits.join(', ')})`;
   }
   return `[houserules] branch: ${branch ?? '(no commits yet)'}${tracking}`;
+}
+
+/** Counts changed files per configured target, so the summary can name where work landed. */
+function countByTarget(
+  changed: string[],
+  targets: ConfigTarget[],
+): Map<string, number> {
+  const byTarget = new Map<string, number>();
+  for (const path of changed) {
+    const target = targets.find((candidate) =>
+      candidate.pathPrefix ? path.startsWith(candidate.pathPrefix) : true,
+    );
+    if (target) byTarget.set(target.name, (byTarget.get(target.name) ?? 0) + 1);
+  }
+  return byTarget;
 }
 
 function main(): void {

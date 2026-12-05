@@ -16,8 +16,8 @@ export type PackageManagerSource = 'packageManager' | 'lockfile' | 'default';
 
 export interface PackageManagerInfo {
   name: string;
-  version?: string;
   source: PackageManagerSource;
+  version?: string;
 }
 
 /**

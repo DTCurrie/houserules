@@ -2,8 +2,21 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 
+const PMSET_TIMEOUT_MS = 5000;
+
 /** Where the machine draws power. */
 type PowerSource = 'ac' | 'battery' | 'unknown';
+
+/** The facts {@link machineFacts} reports. */
+interface MachineFacts {
+  node: string;
+  cpu: string;
+  cpus: number | 'unknown';
+  os: string;
+  arch: string;
+  power: PowerSource;
+  commit: string;
+}
 
 /**
  * Parse `pmset -g batt` output.
@@ -15,7 +28,21 @@ export function parsePmset(text: string | null | undefined): PowerSource {
   return 'unknown';
 }
 
-const PMSET_TIMEOUT_MS = 5000;
+/**
+ * Facts about the machine and build under measurement. Never throws.
+ * @param commit full sha of the measured build
+ */
+export function machineFacts(commit: string): MachineFacts {
+  return {
+    node: safe(() => process.version),
+    cpu: safe(() => os.cpus()[0]!.model),
+    cpus: safe(() => os.cpus().length || undefined),
+    os: safe(() => `${os.platform()} ${os.release()}`),
+    arch: safe(() => os.arch()),
+    power: safe(readPower),
+    commit,
+  };
+}
 
 function readPowerDarwin(): PowerSource {
   const result = spawnSync('pmset', ['-g', 'batt'], {
@@ -66,31 +93,4 @@ function safe<TValue>(fn: () => TValue | undefined | null): TValue | 'unknown' {
   } catch {
     return 'unknown';
   }
-}
-
-/** The facts {@link machineFacts} reports. */
-interface MachineFacts {
-  node: string;
-  cpu: string;
-  cpus: number | 'unknown';
-  os: string;
-  arch: string;
-  power: PowerSource;
-  commit: string;
-}
-
-/**
- * Facts about the machine and build under measurement. Never throws.
- * @param commit full sha of the measured build
- */
-export function machineFacts(commit: string): MachineFacts {
-  return {
-    node: safe(() => process.version),
-    cpu: safe(() => os.cpus()[0]!.model),
-    cpus: safe(() => os.cpus().length || undefined),
-    os: safe(() => `${os.platform()} ${os.release()}`),
-    arch: safe(() => os.arch()),
-    power: safe(readPower),
-    commit,
-  };
 }

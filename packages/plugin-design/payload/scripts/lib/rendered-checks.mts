@@ -17,16 +17,6 @@ import {
 import type { TokenGroup } from './dtcg-normalize.mjs';
 import type { RenderSession } from './cdp-session.mjs';
 
-/** One finding from the rendered page, tied to the element it came from. */
-export interface RenderedFinding {
-  selector: string;
-  message: string;
-}
-
-export interface RenderedCheckResult {
-  findings: RenderedFinding[];
-}
-
 const MAX_TEXT_ELEMENTS = 500;
 const MAX_INTERACTIVE_ELEMENTS = 500;
 const MAX_STYLE_SAMPLE_ELEMENTS = 500;
@@ -42,6 +32,26 @@ const STYLE_SAMPLE_SELECTOR = '[style], [class]';
 // needs a wider tolerance than the token-to-token comparison in design-checks.mts uses.
 const COLOR_MATCH_EPSILON = 0.01;
 
+const STYLE_SAMPLE_PROPERTIES = [
+  'color',
+  'backgroundColor',
+  'fontSize',
+  'padding',
+  'margin',
+  'gap',
+  'borderRadius',
+] as const;
+
+/** One finding from the rendered page, tied to the element it came from. */
+export interface RenderedFinding {
+  selector: string;
+  message: string;
+}
+
+export interface RenderedCheckResult {
+  findings: RenderedFinding[];
+}
+
 interface ColorValue {
   colorSpace: string;
   components: number[];
@@ -55,6 +65,69 @@ interface DimensionValue {
 interface TokenEntry<TValue> {
   path: string;
   value: TValue;
+}
+
+interface TextContrastCandidate {
+  selector: string;
+  color: string;
+  background: string;
+}
+
+interface StyleSample {
+  selector: string;
+  color?: string;
+  backgroundColor?: string;
+  fontSize?: string;
+  padding?: string;
+  margin?: string;
+  gap?: string;
+  borderRadius?: string;
+}
+
+/**
+ * Whether a computed `backgroundColor` is opaque enough to composite text against, decided by
+ * alpha rather than by which color function wrote it. `rgb`, `oklch`, `lab`, and `color()` all
+ * resolve to one of two computed-style shapes: legacy comma alpha in `rgba(...)`, or a slash
+ * alpha in every modern syntax. A background this can't read as either is treated as opaque,
+ * matching a plain `rgb()` with no alpha argument at all.
+ *
+ * Its source, not a second copy, is what runs inside the page: {@link buildTextContrastExpression}
+ * inlines it with `Function.prototype.toString`, so this module's own tests exercise the exact
+ * text the browser evaluates.
+ */
+export function backgroundAlpha(background: string): number {
+  const trimmed = background.trim();
+  if (trimmed === 'transparent') return 0;
+  const slashMatch = /\/\s*([\d.]+%?)\s*\)$/.exec(trimmed);
+  const slashCaptured = slashMatch?.[1];
+  if (slashCaptured !== undefined) return parseAlphaArgument(slashCaptured);
+  const commaMatch = /^rgba?\(([^)]+)\)$/i.exec(trimmed);
+  const commaBody = commaMatch?.[1];
+  if (commaBody !== undefined) {
+    const parts = commaBody.split(',').map((part) => part.trim());
+    const alphaPart = parts[3];
+    if (parts.length > 3 && alphaPart !== undefined && alphaPart.length > 0)
+      return parseAlphaArgument(alphaPart);
+  }
+  return 1;
+}
+
+/**
+ * Runs every rendered-page design check against a live session: composited text contrast,
+ * rendered interactive hit-target size, and computed-value drift from the token set.
+ *
+ * @param tokens The parsed DTCG token document, the same shape `design-checks.mts` reads.
+ */
+export async function checkRenderedPage(
+  session: RenderSession,
+  tokens: Record<string, unknown>,
+): Promise<RenderedCheckResult> {
+  const findings = [
+    ...(await checkCompositedContrast(session)),
+    ...(await checkInteractiveHitTargets(session)),
+    ...(await checkComputedValueDrift(session, tokens)),
+  ];
+  return { findings };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -102,24 +175,31 @@ function collectTokenEntries<TValue>(
 
 // `color` is a measured value in gamma-encoded sRGB, already converted by the caller. A token
 // may still be authored in oklch, so it is converted here at the point of comparison.
+function componentsMatch(
+  tokenComponents: readonly number[],
+  colorComponents: readonly (number | undefined)[],
+): boolean {
+  for (const [index, component] of tokenComponents.entries()) {
+    const other = colorComponents[index];
+    if (other === undefined) return false;
+    if (Math.abs(component - other) > COLOR_MATCH_EPSILON) return false;
+  }
+  return true;
+}
+
 function colorMatchesAnyToken(
   color: ColorValue,
   tokens: TokenEntry<ColorValue>[],
 ): boolean {
-  return tokens.some((entry) => {
+  for (const entry of tokens) {
     const measurableToken = toMeasurableSrgb(entry.value);
-    return (
-      measurableToken !== undefined &&
-      measurableToken.components.length === color.components.length &&
-      measurableToken.components.every((component, index) => {
-        const other = color.components[index];
-        return (
-          other !== undefined &&
-          Math.abs(component - other) <= COLOR_MATCH_EPSILON
-        );
-      })
-    );
-  });
+    if (measurableToken === undefined) continue;
+    if (measurableToken.components.length !== color.components.length) continue;
+    if (componentsMatch(measurableToken.components, color.components)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function findNearestPixels(target: number, candidates: number[]): number {
@@ -139,34 +219,6 @@ function dimensionScalePixels(entries: TokenEntry<DimensionValue>[]): number[] {
 
 function parseAlphaArgument(raw: string): number {
   return raw.trim().endsWith('%') ? parseFloat(raw) / 100 : parseFloat(raw);
-}
-
-/**
- * Whether a computed `backgroundColor` is opaque enough to composite text against, decided by
- * alpha rather than by which color function wrote it. `rgb`, `oklch`, `lab`, and `color()` all
- * resolve to one of two computed-style shapes: legacy comma alpha in `rgba(...)`, or a slash
- * alpha in every modern syntax. A background this can't read as either is treated as opaque,
- * matching a plain `rgb()` with no alpha argument at all.
- *
- * Its source, not a second copy, is what runs inside the page: {@link buildTextContrastExpression}
- * inlines it with `Function.prototype.toString`, so this module's own tests exercise the exact
- * text the browser evaluates.
- */
-export function backgroundAlpha(background: string): number {
-  const trimmed = background.trim();
-  if (trimmed === 'transparent') return 0;
-  const slashMatch = /\/\s*([\d.]+%?)\s*\)$/.exec(trimmed);
-  const slashCaptured = slashMatch?.[1];
-  if (slashCaptured !== undefined) return parseAlphaArgument(slashCaptured);
-  const commaMatch = /^rgba?\(([^)]+)\)$/i.exec(trimmed);
-  const commaBody = commaMatch?.[1];
-  if (commaBody !== undefined) {
-    const parts = commaBody.split(',').map((part) => part.trim());
-    const alphaPart = parts[3];
-    if (parts.length > 3 && alphaPart !== undefined && alphaPart.length > 0)
-      return parseAlphaArgument(alphaPart);
-  }
-  return 1;
 }
 
 function describeElementScript(): string {
@@ -226,12 +278,6 @@ function buildTextContrastExpression(maxElements: number): string {
     }
     return { results, truncated };
   })()`;
-}
-
-interface TextContrastCandidate {
-  selector: string;
-  color: string;
-  background: string;
 }
 
 function buildContrastFinding(
@@ -360,16 +406,6 @@ async function checkInteractiveHitTargets(
   return findings;
 }
 
-const STYLE_SAMPLE_PROPERTIES = [
-  'color',
-  'backgroundColor',
-  'fontSize',
-  'padding',
-  'margin',
-  'gap',
-  'borderRadius',
-] as const;
-
 /**
  * Builds the in-page half of the drift check. A tag's user-agent default is read once per
  * tag name, from a detached element of that tag appended to the document and removed again,
@@ -415,17 +451,6 @@ function buildStyleSampleExpression(
     }
     return { results, truncated };
   })()`;
-}
-
-interface StyleSample {
-  selector: string;
-  color?: string;
-  backgroundColor?: string;
-  fontSize?: string;
-  padding?: string;
-  margin?: string;
-  gap?: string;
-  borderRadius?: string;
 }
 
 function checkSampleColor(
@@ -545,22 +570,4 @@ async function checkComputedValueDrift(
     );
   }
   return findings;
-}
-
-/**
- * Runs every rendered-page design check against a live session: composited text contrast,
- * rendered interactive hit-target size, and computed-value drift from the token set.
- *
- * @param tokens The parsed DTCG token document, the same shape `design-checks.mts` reads.
- */
-export async function checkRenderedPage(
-  session: RenderSession,
-  tokens: Record<string, unknown>,
-): Promise<RenderedCheckResult> {
-  const findings = [
-    ...(await checkCompositedContrast(session)),
-    ...(await checkInteractiveHitTargets(session)),
-    ...(await checkComputedValueDrift(session, tokens)),
-  ];
-  return { findings };
 }

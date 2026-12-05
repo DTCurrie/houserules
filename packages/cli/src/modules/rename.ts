@@ -33,6 +33,19 @@ export function plan(): Action[] {
   ];
 }
 
+export function check(ctx: Ctx): CheckResult {
+  if (rootProvidesTypescript(ctx)) return { findings: [], readouts: [] };
+  return {
+    findings: [
+      {
+        level: 'WARN',
+        msg: 'rename module installed but typescript does not resolve from the repo root, so rename.mjs will fail when run there. Add typescript as a dev dependency at the repo root, or run it from a package that has it.',
+      },
+    ],
+    readouts: [],
+  };
+}
+
 // Detection also counts a sub-package's tsconfig, but the script resolves from the working
 // directory, so the root is what has to provide `typescript`.
 function rootProvidesTypescript(ctx: Ctx): boolean {
@@ -47,17 +60,4 @@ function rootProvidesTypescript(ctx: Ctx): boolean {
     };
     return 'typescript' in declared;
   }
-}
-
-export function check(ctx: Ctx): CheckResult {
-  if (rootProvidesTypescript(ctx)) return { findings: [], readouts: [] };
-  return {
-    findings: [
-      {
-        level: 'WARN',
-        msg: 'rename module installed but typescript does not resolve from the repo root, so rename.mjs will fail when run there. Add typescript as a dev dependency at the repo root, or run it from a package that has it.',
-      },
-    ],
-    readouts: [],
-  };
 }

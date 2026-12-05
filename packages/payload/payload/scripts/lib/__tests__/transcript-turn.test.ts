@@ -11,6 +11,19 @@ import {
   type TurnRecord,
 } from '../transcript-turn.mjs';
 
+const RECORDED_REJECTED_EDIT_SESSION: string[] = [
+  '{"type":"user","message":{"role":"user","content":"change the greeting"},"timestamp":"2026-11-24T13:47:40.000Z"}',
+  '{"type":"api-request-blob","message":{"content":[{"type":"text","text":"system"}]}}',
+  '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01Ghv8GnnvxxjAVVZpjPAKrC","name":"Read","input":{}}]}}',
+  '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01Ghv8GnnvxxjAVVZpjPAKrC","type":"tool_result","content":"1\\texport"}]},"permissionDecision":{"decision":"accept","source":"config","reasonType":"mode"}}',
+  '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01CrJtVFkJRv3ViRZzjHredK","name":"Edit","input":{}}]}}',
+  '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01CrJtVFkJRv3ViRZzjHredK","type":"tool_result","content":"denied","is_error":true}]},"permissionDecision":{"decision":"reject","source":"config","reasonType":"rule"},"toolDenialKind":"permission-rule"}',
+  '{"type":"api-request-blob","message":{"content":[{"type":"tool_use","id":"toolu_01CrJtVFkJRv3ViRZzjHredK","name":"Edit"}]}}',
+  '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The edit was denied."}]}}',
+];
+
+let dir: string | undefined;
+
 function prompt(text = 'do the thing'): TurnRecord {
   return { type: 'user', message: { content: text } };
 }
@@ -58,6 +71,62 @@ function assistant(...tools: string[]): TurnRecord {
     },
   };
 }
+
+function transcript(records: (TurnRecord | string)[]): string {
+  dir = mkdtempSync(join(tmpdir(), 'transcript-turn-'));
+  const path = join(dir, 'session.jsonl');
+  const lines = records.map((r) =>
+    typeof r === 'string' ? r : JSON.stringify(r),
+  );
+  writeFileSync(path, lines.join('\n') + '\n');
+  return path;
+}
+
+function toolUseRecord(id: string, name: string): TurnRecord {
+  return {
+    type: 'assistant',
+    message: { content: [{ type: 'tool_use', id, name, input: {} }] },
+  };
+}
+
+function toolResultRecord(id: string, decision?: string): TurnRecord {
+  return {
+    type: 'user',
+    ...(decision ? { permissionDecision: { decision } } : {}),
+    message: {
+      content: [{ type: 'tool_result', tool_use_id: id, content: 'x' }],
+    },
+  };
+}
+
+function userRejectedResultRecord(id: string): TurnRecord {
+  return {
+    type: 'user',
+    toolDenialKind: 'user-rejected',
+    toolUseResult: 'User rejected tool use',
+    message: {
+      content: [
+        {
+          type: 'tool_result',
+          content: "The user doesn't want to proceed with this tool use.",
+          is_error: true,
+          tool_use_id: id,
+        },
+      ],
+    },
+  } as TurnRecord;
+}
+
+function blobNoise(id: string, name: string): TurnRecord {
+  return {
+    type: 'api-request-blob',
+    message: { content: [{ type: 'tool_use', id, name }] },
+  };
+}
+afterEach(() => {
+  if (dir) rmSync(dir, { recursive: true, force: true });
+  dir = undefined;
+});
 
 describe('toolUsesSinceLastPrompt', () => {
   it('collects the tool names used since the last human prompt, in order', () => {
@@ -135,33 +204,6 @@ describe('toolUsesSinceLastPrompt', () => {
   });
 });
 
-const RECORDED_REJECTED_EDIT_SESSION: string[] = [
-  '{"type":"user","message":{"role":"user","content":"change the greeting"},"timestamp":"2026-11-24T13:47:40.000Z"}',
-  '{"type":"api-request-blob","message":{"content":[{"type":"text","text":"system"}]}}',
-  '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01Ghv8GnnvxxjAVVZpjPAKrC","name":"Read","input":{}}]}}',
-  '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01Ghv8GnnvxxjAVVZpjPAKrC","type":"tool_result","content":"1\\texport"}]},"permissionDecision":{"decision":"accept","source":"config","reasonType":"mode"}}',
-  '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_01CrJtVFkJRv3ViRZzjHredK","name":"Edit","input":{}}]}}',
-  '{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_01CrJtVFkJRv3ViRZzjHredK","type":"tool_result","content":"denied","is_error":true}]},"permissionDecision":{"decision":"reject","source":"config","reasonType":"rule"},"toolDenialKind":"permission-rule"}',
-  '{"type":"api-request-blob","message":{"content":[{"type":"tool_use","id":"toolu_01CrJtVFkJRv3ViRZzjHredK","name":"Edit"}]}}',
-  '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The edit was denied."}]}}',
-];
-
-let dir: string | undefined;
-afterEach(() => {
-  if (dir) rmSync(dir, { recursive: true, force: true });
-  dir = undefined;
-});
-
-function transcript(records: (TurnRecord | string)[]): string {
-  dir = mkdtempSync(join(tmpdir(), 'transcript-turn-'));
-  const path = join(dir, 'session.jsonl');
-  const lines = records.map((r) =>
-    typeof r === 'string' ? r : JSON.stringify(r),
-  );
-  writeFileSync(path, lines.join('\n') + '\n');
-  return path;
-}
-
 describe('turnTouchedFiles', () => {
   it('is undefined with no transcript path', () => {
     expect(turnTouchedFiles(undefined)).toBeUndefined();
@@ -229,48 +271,6 @@ describe('turnTouchedFiles', () => {
     expect(turnTouchedFiles(path)).toBe(false);
   });
 });
-
-function toolUseRecord(id: string, name: string): TurnRecord {
-  return {
-    type: 'assistant',
-    message: { content: [{ type: 'tool_use', id, name, input: {} }] },
-  };
-}
-
-function toolResultRecord(id: string, decision?: string): TurnRecord {
-  return {
-    type: 'user',
-    ...(decision ? { permissionDecision: { decision } } : {}),
-    message: {
-      content: [{ type: 'tool_result', tool_use_id: id, content: 'x' }],
-    },
-  };
-}
-
-function userRejectedResultRecord(id: string): TurnRecord {
-  return {
-    type: 'user',
-    toolDenialKind: 'user-rejected',
-    toolUseResult: 'User rejected tool use',
-    message: {
-      content: [
-        {
-          type: 'tool_result',
-          content: "The user doesn't want to proceed with this tool use.",
-          is_error: true,
-          tool_use_id: id,
-        },
-      ],
-    },
-  } as TurnRecord;
-}
-
-function blobNoise(id: string, name: string): TurnRecord {
-  return {
-    type: 'api-request-blob',
-    message: { content: [{ type: 'tool_use', id, name }] },
-  };
-}
 
 describe('toolUsesSinceLastPrompt with permission decisions', () => {
   it('counts every writing use whose result was accepted', () => {

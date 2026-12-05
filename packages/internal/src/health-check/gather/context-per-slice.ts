@@ -38,6 +38,20 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isCompactionRecord } from './compaction.ts';
 
+const SCHEMA_VERSION = 'context-per-slice@1';
+const EXIT_USAGE = 2;
+const CONTEXT_GATE = 300000;
+const ORCHESTRATOR_TYPE = 'phase-orchestrator';
+const DIRECT_WORKER_TYPE = 'task-worker';
+const FLAGS = {
+  '--plan': 'plan',
+  '--plan-dir': 'planDir',
+  '--json': 'json',
+} as const;
+type FlagName = keyof typeof FLAGS;
+const USAGE =
+  'usage: node context-per-slice.ts --plan <slug> --plan-dir <dir> [--json <out>] <main.jsonl>...';
+
 interface Usage {
   input_tokens?: number;
   cache_read_input_tokens?: number;
@@ -141,20 +155,6 @@ interface Totals {
   max: Snapshot;
   gate: Snapshot | null;
 }
-
-const SCHEMA_VERSION = 'context-per-slice@1';
-const EXIT_USAGE = 2;
-const CONTEXT_GATE = 300000;
-const ORCHESTRATOR_TYPE = 'phase-orchestrator';
-const DIRECT_WORKER_TYPE = 'task-worker';
-const FLAGS = {
-  '--plan': 'plan',
-  '--plan-dir': 'planDir',
-  '--json': 'json',
-} as const;
-type FlagName = keyof typeof FLAGS;
-const USAGE =
-  'usage: node context-per-slice.ts --plan <slug> --plan-dir <dir> [--json <out>] <main.jsonl>...';
 
 function usageError(message: string): never {
   console.error(message);
@@ -558,9 +558,12 @@ function formatTable(summary: Summary, totals: Totals): string {
     String(phase.perSlice ?? '?'),
     phase.compacted ? 'yes' : 'no',
   ]);
-  const widths = header.map((name, column) =>
-    Math.max(name.length, ...rows.map((row) => row[column]!.length)),
-  );
+  const widths: number[] = [];
+  for (const [column, name] of header.entries()) {
+    const cellLengths: number[] = [];
+    for (const row of rows) cellLengths.push(row[column]!.length);
+    widths.push(Math.max(name.length, ...cellLengths));
+  }
   function format(row: string[]): string {
     return row
       .map((cell, column) => cell.padEnd(widths[column]!))

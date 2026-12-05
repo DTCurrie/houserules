@@ -31,90 +31,13 @@ const DECLINED = [
   'any framework this repo declares beyond react, vue, svelte, and astro',
 ];
 
-const POSITIVE_TABINDEX = /\b(?:tabindex|tabIndex)\s*=\s*["'{]?(\d+)["'}]?/g;
+const positiveTabindex = /\b(?:tabindex|tabIndex)\s*=\s*["'{]?(\d+)["'}]?/g;
 
-/** No positive `tabindex`. accessibility.md: "Use 0 or -1, or reorder the markup instead." */
-export function checkTabindex(file: string, source: string): Finding[] {
-  const findings: Finding[] = [];
-  POSITIVE_TABINDEX.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = POSITIVE_TABINDEX.exec(source))) {
-    const value = Number(match[1]);
-    if (value <= 0) continue;
-    const line = source.slice(0, match.index).split('\n').length;
-    findings.push({
-      rule: 'accessibility/no-positive-tabindex',
-      level: 'error',
-      file,
-      line,
-      msg: `tabindex="${value}" rewrites the tab order. Use 0 or -1, or reorder the markup instead.`,
-    });
-  }
-  return findings;
-}
+const iframeTag = /<iframe\b[^>]*>/g;
 
-const IFRAME_TAG = /<iframe\b[^>]*>/g;
+const vueBoundFalse = /(?::|v-bind:)(aria-[a-z-]+)\s*=\s*"false"/g;
 
-/** Give every `<iframe>` a `title`. accessibility-html.md. */
-export function checkIframeTitle(file: string, source: string): Finding[] {
-  const findings: Finding[] = [];
-  IFRAME_TAG.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = IFRAME_TAG.exec(source))) {
-    if (/\btitle\s*=/.test(match[0])) continue;
-    const line = source.slice(0, match.index).split('\n').length;
-    findings.push({
-      rule: 'accessibility-html/iframe-title',
-      level: 'error',
-      file,
-      line,
-      msg: 'iframe has no title. A screen reader has no other way to describe embedded content before entering it.',
-    });
-  }
-  return findings;
-}
-
-const VUE_BOUND_FALSE = /(?::|v-bind:)(aria-[a-z-]+)\s*=\s*"false"/g;
-
-/** A bound `false` still renders the attribute. accessibility-vue.md. */
-export function checkVueBoundFalse(file: string, source: string): Finding[] {
-  const findings: Finding[] = [];
-  VUE_BOUND_FALSE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = VUE_BOUND_FALSE.exec(source))) {
-    const line = source.slice(0, match.index).split('\n').length;
-    findings.push({
-      rule: 'accessibility-vue/bound-false-attribute',
-      level: 'error',
-      file,
-      line,
-      msg: `:${match[1]}="false" renders ${match[1]}="false" in the DOM, which is not the same as omitting the attribute. Omit the binding, or bind the whole attribute conditionally.`,
-    });
-  }
-  return findings;
-}
-
-const EACH_BLOCK = /\{#each([^{}]*)\}/g;
-
-/** Key `{#each}` blocks with a stable id. accessibility-svelte.md. */
-export function checkEachKey(file: string, source: string): Finding[] {
-  const findings: Finding[] = [];
-  EACH_BLOCK.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = EACH_BLOCK.exec(source))) {
-    const body = match[1]!.trim();
-    if (body.endsWith(')')) continue;
-    const line = source.slice(0, match.index).split('\n').length;
-    findings.push({
-      rule: 'accessibility-svelte/each-key',
-      level: 'error',
-      file,
-      line,
-      msg: 'Unkeyed {#each} block. Reordering moves the underlying DOM nodes, and focus follows the node, not the list position.',
-    });
-  }
-  return findings;
-}
+const eachBlock = /\{#each([^{}]*)\}/g;
 
 /**
  * A markup framework, and the accessibility linter a repo using it should have. Mirrors
@@ -143,6 +66,83 @@ const LINTERS_BY_FRAMEWORK = [
     install: 'eslint-plugin-jsx-a11y',
   },
 ] as const;
+
+/** No positive `tabindex`. accessibility.md: "Use 0 or -1, or reorder the markup instead." */
+export function checkTabindex(file: string, source: string): Finding[] {
+  const findings: Finding[] = [];
+  positiveTabindex.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = positiveTabindex.exec(source))) {
+    const value = Number(match[1]);
+    if (value <= 0) continue;
+    const line = source.slice(0, match.index).split('\n').length;
+    findings.push({
+      rule: 'accessibility/no-positive-tabindex',
+      level: 'error',
+      file,
+      line,
+      msg: `tabindex="${value}" rewrites the tab order. Use 0 or -1, or reorder the markup instead.`,
+    });
+  }
+  return findings;
+}
+
+/** Give every `<iframe>` a `title`. accessibility-html.md. */
+export function checkIframeTitle(file: string, source: string): Finding[] {
+  const findings: Finding[] = [];
+  iframeTag.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = iframeTag.exec(source))) {
+    if (/\btitle\s*=/.test(match[0])) continue;
+    const line = source.slice(0, match.index).split('\n').length;
+    findings.push({
+      rule: 'accessibility-html/iframe-title',
+      level: 'error',
+      file,
+      line,
+      msg: 'iframe has no title. A screen reader has no other way to describe embedded content before entering it.',
+    });
+  }
+  return findings;
+}
+
+/** A bound `false` still renders the attribute. accessibility-vue.md. */
+export function checkVueBoundFalse(file: string, source: string): Finding[] {
+  const findings: Finding[] = [];
+  vueBoundFalse.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = vueBoundFalse.exec(source))) {
+    const line = source.slice(0, match.index).split('\n').length;
+    findings.push({
+      rule: 'accessibility-vue/bound-false-attribute',
+      level: 'error',
+      file,
+      line,
+      msg: `:${match[1]}="false" renders ${match[1]}="false" in the DOM, which is not the same as omitting the attribute. Omit the binding, or bind the whole attribute conditionally.`,
+    });
+  }
+  return findings;
+}
+
+/** Key `{#each}` blocks with a stable id. accessibility-svelte.md. */
+export function checkEachKey(file: string, source: string): Finding[] {
+  const findings: Finding[] = [];
+  eachBlock.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = eachBlock.exec(source))) {
+    const body = match[1]!.trim();
+    if (body.endsWith(')')) continue;
+    const line = source.slice(0, match.index).split('\n').length;
+    findings.push({
+      rule: 'accessibility-svelte/each-key',
+      level: 'error',
+      file,
+      line,
+      msg: 'Unkeyed {#each} block. Reordering moves the underlying DOM nodes, and focus follows the node, not the list position.',
+    });
+  }
+  return findings;
+}
 
 /** Every dependency name declared in one `package.json`'s text, or an empty set if it fails to parse. */
 export function declaredDependencies(packageJsonText: string): Set<string> {

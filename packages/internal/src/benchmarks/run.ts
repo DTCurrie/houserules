@@ -41,8 +41,44 @@ import {
   type Summary,
 } from './stats.ts';
 import { profileCase } from './profile.ts';
-import { SUITES } from '../../benchmarks/suites/index.mjs';
+import { suites } from '../../benchmarks/suites/index.mjs';
 import { measureCase, toBenchCases, type BenchCase } from './timing.ts';
+
+const SCHEMA_VERSION = 1;
+const ALL_SUITES = 'all';
+const DEFAULT_COMMIT = 'HEAD';
+const DEFAULT_RUNS = 20;
+const DEFAULT_WARMUP = 3;
+const PROFILE_RUNS = 5;
+const PROFILE_TOP = 20;
+const PROFILE_INTERVAL_MICROSECONDS = 100;
+const SMOKE_RUNS = 3;
+const SMOKE_WARMUP = 1;
+const EXIT_OK = 0;
+const EXIT_GATE_FAIL = 1;
+const EXIT_SETUP_ERROR = 2;
+const MODE = Object.freeze({ smoke: 'smoke', full: 'full' });
+const VERDICT = Object.freeze({ fail: 'fail', pass: 'pass' });
+const WORK_DIR_PREFIX = 'houserules-bench-work-';
+const REPO_DIR = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '..',
+  '..',
+  '..',
+  '..',
+);
+
+const realDeps: Omit<Deps, 'repoDir' | 'log' | 'profilesRoot'> = {
+  suites,
+  ensureBuild,
+  measureCase,
+  machineFacts,
+  profileCase,
+};
+
+const isRunDirectly =
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
 
 /** What a suite's `cases` receives: the build under measurement and a scratch directory. */
 interface CaseContext {
@@ -74,23 +110,25 @@ interface RunOptions {
 /** Options of a `--profile` run. */
 interface ProfileRunOptions {
   profile: string;
-  out?: string | undefined;
   commit: string;
   isSmoke: boolean;
   runs: number;
   top: number;
   interval: number;
+  out?: string | undefined;
   suite?: undefined;
   warmup?: undefined;
 }
 
 /** Everything a run touches outside itself, replaceable by a test. */
 interface Deps {
+  suites: SuiteLoaders;
+  repoDir: string;
+  profilesRoot?: string | undefined;
   ensureBuild: (
     rev: string,
     options: { repoDir: string },
   ) => { commit: string; root: string; cached: boolean };
-  SUITES: SuiteLoaders;
   measureCase: (
     benchCase: BenchCase,
     settings: { warmup: number; runs: number },
@@ -107,8 +145,6 @@ interface Deps {
       profilesRoot?: string | undefined;
     },
   ) => unknown;
-  repoDir: string;
-  profilesRoot?: string | undefined;
   log: (line: string) => void;
 }
 
@@ -121,37 +157,136 @@ interface MeasuredCase {
   gate: GateVerdict;
 }
 
-const SCHEMA_VERSION = 1;
-const ALL_SUITES = 'all';
-const DEFAULT_COMMIT = 'HEAD';
-const DEFAULT_RUNS = 20;
-const DEFAULT_WARMUP = 3;
-const PROFILE_RUNS = 5;
-const PROFILE_TOP = 20;
-const PROFILE_INTERVAL_MICROSECONDS = 100;
-const SMOKE_RUNS = 3;
-const SMOKE_WARMUP = 1;
-const EXIT_OK = 0;
-const EXIT_GATE_FAIL = 1;
-const EXIT_SETUP_ERROR = 2;
-const MODE = Object.freeze({ smoke: 'smoke', full: 'full' });
-const VERDICT = Object.freeze({ fail: 'fail', pass: 'pass' });
-const WORK_DIR_PREFIX = 'houserules-bench-work-';
-const REPO_DIR = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  '..',
-  '..',
-  '..',
-  '..',
-);
+/**
+ * Turn argv into run options. Throws UsageError on a missing `--out` or a bad value.
+ */
+export function parseOptions(argv: string[]): RunOptions | ProfileRunOptions {
+  const values = parseRunArgs(argv);
+  const isSmoke = values.smoke;
+  if (values.profile !== undefined) {
+    return {
+      profile: values.profile,
+      out: values.out,
+      commit: values.commit,
+      isSmoke,
+      runs: countOrDefault(values.runs, '--runs', PROFILE_RUNS),
+      top: countOrDefault(values.top, '--top', PROFILE_TOP),
+      interval: countOrDefault(
+        values.interval,
+        '--interval',
+        PROFILE_INTERVAL_MICROSECONDS,
+      ),
+    };
+  }
+  if (!values.out) throw new UsageError('--out is required');
+  return {
+    suite: values.suite,
+    out: values.out,
+    commit: values.commit,
+    isSmoke,
+    runs: resolveCount({
+      text: values.runs,
+      flag: '--runs',
+      minimum: 1,
+      smokeDefault: SMOKE_RUNS,
+      fullDefault: DEFAULT_RUNS,
+      isSmoke,
+    }),
+    warmup: resolveCount({
+      text: values.warmup,
+      flag: '--warmup',
+      minimum: 0,
+      smokeDefault: SMOKE_WARMUP,
+      fullDefault: DEFAULT_WARMUP,
+      isSmoke,
+    }),
+  };
+}
 
-const REAL_DEPS: Omit<Deps, 'repoDir' | 'log' | 'profilesRoot'> = {
-  ensureBuild,
-  SUITES,
-  measureCase,
-  machineFacts,
-  profileCase,
-};
+/**
+ * Profile one case, print the JSON, write it to `options.out` when given, and return the exit
+ * code. Throws on any setup error.
+ *
+ * @returns the process exit code
+ */
+export async function runProfile(
+  options: Omit<ProfileRunOptions, 'isSmoke'>,
+  overrides: Partial<Deps> = {},
+): Promise<number> {
+  const deps: Deps = {
+    ...realDeps,
+    repoDir: REPO_DIR,
+    log: console.log,
+    ...overrides,
+  };
+  const build = deps.ensureBuild(options.commit, { repoDir: deps.repoDir });
+  const context = { root: build.root, repoDir: deps.repoDir };
+  const workDir = mkdtempSync(join(tmpdir(), WORK_DIR_PREFIX));
+  try {
+    const benchCase = await findProfileCase(
+      options.profile,
+      context,
+      workDir,
+      deps,
+    );
+    const result = deps.profileCase(benchCase, {
+      id: options.profile,
+      build: { root: build.root, sha: build.commit },
+      runs: options.runs,
+      top: options.top,
+      interval: options.interval,
+      profilesRoot: deps.profilesRoot,
+    });
+    const json = `${JSON.stringify(result, null, 2)}\n`;
+    if (options.out) {
+      mkdirSync(dirname(resolve(options.out)), { recursive: true });
+      writeFileSync(options.out, json);
+    }
+    deps.log(json.trimEnd());
+    return EXIT_OK;
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Build the commit, measure the chosen suites, write the JSON, and return the exit code.
+ * Throws on any setup error, and writes nothing in that case.
+ *
+ * @returns the process exit code
+ */
+export async function runBench(
+  options: RunOptions,
+  deps: Partial<Deps> = {},
+): Promise<number> {
+  const resolved: Deps = {
+    ...realDeps,
+    repoDir: REPO_DIR,
+    log: console.log,
+    ...deps,
+  };
+  const suiteNames = selectSuiteNames(options.suite, resolved.suites);
+  const build = resolved.ensureBuild(options.commit, {
+    repoDir: resolved.repoDir,
+  });
+  const settings = { warmup: options.warmup, runs: options.runs };
+  const context = { root: build.root, repoDir: resolved.repoDir };
+  const cases: MeasuredCase[] = [];
+  for (const suiteName of suiteNames) {
+    cases.push(...(await measureSuite(suiteName, context, settings, resolved)));
+  }
+  const result = buildResult({
+    options,
+    build,
+    settings,
+    cases,
+    machine: resolved.machineFacts(build.commit),
+  });
+  mkdirSync(dirname(resolve(options.out)), { recursive: true });
+  writeFileSync(options.out, `${JSON.stringify(result, null, 2)}\n`);
+  for (const measured of cases) resolved.log(formatCaseLine(measured));
+  return result.verdict === VERDICT.fail ? EXIT_GATE_FAIL : EXIT_OK;
+}
 
 /** A flag value that cannot be used. Reported as a setup error. */
 class UsageError extends Error {}
@@ -213,52 +348,6 @@ function parseRunArgs(argv: string[]) {
   return values;
 }
 
-/**
- * Turn argv into run options. Throws UsageError on a missing `--out` or a bad value.
- */
-export function parseOptions(argv: string[]): RunOptions | ProfileRunOptions {
-  const values = parseRunArgs(argv);
-  const isSmoke = values.smoke;
-  if (values.profile !== undefined) {
-    return {
-      profile: values.profile,
-      out: values.out,
-      commit: values.commit,
-      isSmoke,
-      runs: countOrDefault(values.runs, '--runs', PROFILE_RUNS),
-      top: countOrDefault(values.top, '--top', PROFILE_TOP),
-      interval: countOrDefault(
-        values.interval,
-        '--interval',
-        PROFILE_INTERVAL_MICROSECONDS,
-      ),
-    };
-  }
-  if (!values.out) throw new UsageError('--out is required');
-  return {
-    suite: values.suite,
-    out: values.out,
-    commit: values.commit,
-    isSmoke,
-    runs: resolveCount({
-      text: values.runs,
-      flag: '--runs',
-      minimum: 1,
-      smokeDefault: SMOKE_RUNS,
-      fullDefault: DEFAULT_RUNS,
-      isSmoke,
-    }),
-    warmup: resolveCount({
-      text: values.warmup,
-      flag: '--warmup',
-      minimum: 0,
-      smokeDefault: SMOKE_WARMUP,
-      fullDefault: DEFAULT_WARMUP,
-      isSmoke,
-    }),
-  };
-}
-
 function selectSuiteNames(suite: string, suites: SuiteLoaders): string[] {
   if (suite === ALL_SUITES) return Object.keys(suites);
   if (!Object.hasOwn(suites, suite)) {
@@ -274,7 +363,7 @@ async function loadCases(
   context: CaseContext,
   deps: Deps,
 ): Promise<BenchCase[]> {
-  const load = deps.SUITES[suiteName];
+  const load = deps.suites[suiteName];
   if (!load) throw new UsageError(`unknown suite "${suiteName}"`);
   const { cases } = await load();
   const loaded = await cases(context);
@@ -316,7 +405,7 @@ async function allCaseIds(
   context: BuildContext,
 ): Promise<string[]> {
   const ids: string[] = [];
-  for (const suiteName of Object.keys(deps.SUITES)) {
+  for (const suiteName of Object.keys(deps.suites)) {
     const workDir = mkdtempSync(join(tmpdir(), WORK_DIR_PREFIX));
     try {
       const benchCases = await loadCases(
@@ -355,59 +444,13 @@ async function findProfileCase(
   if (separator < 0) throw await unknownCaseError(id, deps, context);
   const suiteName = id.slice(0, separator);
   const caseName = id.slice(separator + 1);
-  if (!Object.hasOwn(deps.SUITES, suiteName)) {
+  if (!Object.hasOwn(deps.suites, suiteName)) {
     throw await unknownCaseError(id, deps, context);
   }
   const benchCases = await loadCases(suiteName, { ...context, workDir }, deps);
   const benchCase = benchCases.find((entry) => entry.name === caseName);
   if (!benchCase) throw await unknownCaseError(id, deps, context);
   return benchCase;
-}
-
-/**
- * Profile one case, print the JSON, write it to `options.out` when given, and return the exit
- * code. Throws on any setup error.
- *
- * @returns the process exit code
- */
-export async function runProfile(
-  options: Omit<ProfileRunOptions, 'isSmoke'>,
-  overrides: Partial<Deps> = {},
-): Promise<number> {
-  const deps: Deps = {
-    ...REAL_DEPS,
-    repoDir: REPO_DIR,
-    log: console.log,
-    ...overrides,
-  };
-  const build = deps.ensureBuild(options.commit, { repoDir: deps.repoDir });
-  const context = { root: build.root, repoDir: deps.repoDir };
-  const workDir = mkdtempSync(join(tmpdir(), WORK_DIR_PREFIX));
-  try {
-    const benchCase = await findProfileCase(
-      options.profile,
-      context,
-      workDir,
-      deps,
-    );
-    const result = deps.profileCase(benchCase, {
-      id: options.profile,
-      build: { root: build.root, sha: build.commit },
-      runs: options.runs,
-      top: options.top,
-      interval: options.interval,
-      profilesRoot: deps.profilesRoot,
-    });
-    const json = `${JSON.stringify(result, null, 2)}\n`;
-    if (options.out) {
-      mkdirSync(dirname(resolve(options.out)), { recursive: true });
-      writeFileSync(options.out, json);
-    }
-    deps.log(json.trimEnd());
-    return EXIT_OK;
-  } finally {
-    rmSync(workDir, { recursive: true, force: true });
-  }
 }
 
 function formatCaseLine(measured: MeasuredCase): string {
@@ -449,45 +492,6 @@ function buildResult({
   };
 }
 
-/**
- * Build the commit, measure the chosen suites, write the JSON, and return the exit code.
- * Throws on any setup error, and writes nothing in that case.
- *
- * @returns the process exit code
- */
-export async function runBench(
-  options: RunOptions,
-  deps: Partial<Deps> = {},
-): Promise<number> {
-  const resolved: Deps = {
-    ...REAL_DEPS,
-    repoDir: REPO_DIR,
-    log: console.log,
-    ...deps,
-  };
-  const suiteNames = selectSuiteNames(options.suite, resolved.SUITES);
-  const build = resolved.ensureBuild(options.commit, {
-    repoDir: resolved.repoDir,
-  });
-  const settings = { warmup: options.warmup, runs: options.runs };
-  const context = { root: build.root, repoDir: resolved.repoDir };
-  const cases: MeasuredCase[] = [];
-  for (const suiteName of suiteNames) {
-    cases.push(...(await measureSuite(suiteName, context, settings, resolved)));
-  }
-  const result = buildResult({
-    options,
-    build,
-    settings,
-    cases,
-    machine: resolved.machineFacts(build.commit),
-  });
-  mkdirSync(dirname(resolve(options.out)), { recursive: true });
-  writeFileSync(options.out, `${JSON.stringify(result, null, 2)}\n`);
-  for (const measured of cases) resolved.log(formatCaseLine(measured));
-  return result.verdict === VERDICT.fail ? EXIT_GATE_FAIL : EXIT_OK;
-}
-
 async function main(): Promise<void> {
   try {
     const options = parseOptions(process.argv.slice(2));
@@ -502,8 +506,4 @@ async function main(): Promise<void> {
     process.exitCode = EXIT_SETUP_ERROR;
   }
 }
-
-const isRunDirectly =
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isRunDirectly) await main();

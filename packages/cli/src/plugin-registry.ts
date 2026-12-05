@@ -26,26 +26,6 @@ export interface Registry {
 }
 
 /**
- * A plugin named in config that could not be loaded, for any reason: unresolvable package,
- * missing entry, peer range mismatch, a factory that threw, or an id collision.
- *
- * Always fatal, and always thrown before any plan is computed. `computePrune` deletes every
- * manifest dest the current plan does not produce, so a plugin that silently failed to load is
- * indistinguishable from a plugin that retired every file it ever installed. There is no safe
- * degraded mode, which is why this is an error and not a warning.
- */
-export class PluginResolutionError extends HouseError {
-  /** The `name` from config, so callers can name the package in a fix hint. */
-  readonly pluginName: string;
-
-  constructor(pluginName: string, message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = 'PluginResolutionError';
-    this.pluginName = pluginName;
-  }
-}
-
-/**
  * Loads the plugins declared in config and returns them alongside the built-ins.
  * Implemented by `plugin-resolver.ts`, which owns the resolution rules.
  *
@@ -77,6 +57,26 @@ export type BuildRegistry = (
   builtIns: ModuleDef[],
   options?: BuildRegistryOptions,
 ) => Registry;
+
+/**
+ * A plugin named in config that could not be loaded, for any reason: unresolvable package,
+ * missing entry, peer range mismatch, a factory that threw, or an id collision.
+ *
+ * Always fatal, and always thrown before any plan is computed. `computePrune` deletes every
+ * manifest dest the current plan does not produce, so a plugin that silently failed to load is
+ * indistinguishable from a plugin that retired every file it ever installed. There is no safe
+ * degraded mode, which is why this is an error and not a warning.
+ */
+export class PluginResolutionError extends HouseError {
+  /** The `name` from config, so callers can name the package in a fix hint. */
+  readonly pluginName: string;
+
+  constructor(pluginName: string, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'PluginResolutionError';
+    this.pluginName = pluginName;
+  }
+}
 
 /**
  * Wraps a bare module id in its plugin's namespace. Built-in ids are returned unchanged, which

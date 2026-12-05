@@ -10,15 +10,14 @@ const SESSION_ID_PREVIEW_LENGTH = 8;
 
 const NOT_RECORDED_NOTE = 'not recorded (no session-start attachments)';
 
-function formatCount(value: number) {
-  return value.toLocaleString('en-US');
-}
+// The nested-loads readout lists this many files and summarizes the rest.
+const NESTED_FILE_ROWS = 10;
+
+const UNKNOWN_ENTRYPOINT = 'unknown';
 
 /** One session's always-loaded context, read from the attachments Claude Code writes at session start. */
 export interface ResidentContextRow {
   session: string;
-  /** How the session was launched. Absent in an export written before it was recorded. */
-  entrypoint?: string;
   /** False when the transcript carries none of the session-start attachments. */
   recorded: boolean;
   systemPromptBytes: number;
@@ -32,6 +31,8 @@ export interface ResidentContextRow {
   estimatedTokens: number;
   nestedMemoryLoads: number;
   nestedMemoryBytes: number;
+  /** How the session was launched. Absent in an export written before it was recorded. */
+  entrypoint?: string;
   /** Nested loads split by transcript origin. Absent in an export written before the split. */
   nestedMemoryByOrigin?: {
     main: NestedMemoryTally;
@@ -40,16 +41,6 @@ export interface ResidentContextRow {
   /** Per loaded file, sorted by bytes descending. Absent in an export written before the split. */
   nestedMemoryFiles?: ({ path: string } & NestedMemoryTally)[];
 }
-
-interface NestedMemoryTally {
-  loads: number;
-  bytes: number;
-}
-
-// The nested-loads readout lists this many files and summarizes the rest.
-const NESTED_FILE_ROWS = 10;
-
-const UNKNOWN_ENTRYPOINT = 'unknown';
 
 export interface EntrypointMedian {
   entrypoint: string;
@@ -68,13 +59,9 @@ export interface ResidentContextReport {
   medianByEntrypoint?: EntrypointMedian[];
 }
 
-function median(values: number[]): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  const upper = sorted[middle] ?? 0;
-  if (sorted.length % 2 === 1) return upper;
-  return Math.round(((sorted[middle - 1] ?? 0) + upper) / 2);
+interface NestedMemoryTally {
+  loads: number;
+  bytes: number;
 }
 
 /** Groups recorded rows by entrypoint, sorted by name, with rows lacking one under `unknown`. */
@@ -87,22 +74,18 @@ export function entrypointMedians(
     const key = row.entrypoint ?? UNKNOWN_ENTRYPOINT;
     groups.set(key, [...(groups.get(key) ?? []), row]);
   }
-  return [...groups.entries()]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([entrypoint, members]) => ({
+  const medians: EntrypointMedian[] = [];
+  for (const [entrypoint, members] of [...groups.entries()].sort(
+    ([left], [right]) => left.localeCompare(right),
+  )) {
+    medians.push({
       entrypoint,
       sessions: members.length,
       medianResidentBytes: median(members.map((row) => row.residentBytes)),
       medianEstimatedTokens: median(members.map((row) => row.estimatedTokens)),
-    }));
-}
-
-function repoRelative(path: string, top: string | undefined): string {
-  if (top === undefined || !isAbsolute(path)) return path;
-  const relativePath = relative(top, path);
-  return relativePath.startsWith('..') || isAbsolute(relativePath)
-    ? path
-    : relativePath;
+    });
+  }
+  return medians;
 }
 
 /**
@@ -142,10 +125,10 @@ export function computeResidentContext(
       };
     }
     const systemPromptBytes = capture.systemPromptBytes ?? 0;
-    const instructionBytes = capture.instructionFiles.reduce(
-      (sum, entry) => sum + entry.bytes,
-      0,
-    );
+    let instructionBytes = 0;
+    for (const entry of capture.instructionFiles) {
+      instructionBytes += entry.bytes;
+    }
     const skillListingBytes = capture.skillListingBytes ?? 0;
     const agentListingBytes = capture.agentListingBytes ?? 0;
     const outputStyleBytes = capture.outputStyleBytes ?? 0;
@@ -155,6 +138,13 @@ export function computeResidentContext(
       skillListingBytes +
       agentListingBytes +
       outputStyleBytes;
+    const nestedMemoryFiles: NonNullable<
+      ResidentContextRow['nestedMemoryFiles']
+    > = [];
+    for (const [path, tally] of capture.nestedMemoryFiles) {
+      nestedMemoryFiles.push({ path: repoRelative(path, top), ...tally });
+    }
+    nestedMemoryFiles.sort(compareNestedMemoryFiles);
     return {
       session,
       ...(capture.entrypoint === undefined
@@ -171,9 +161,7 @@ export function computeResidentContext(
       nestedMemoryLoads: capture.nestedMemoryLoads,
       nestedMemoryBytes: capture.nestedMemoryBytes,
       nestedMemoryByOrigin: capture.nestedMemoryByOrigin,
-      nestedMemoryFiles: [...capture.nestedMemoryFiles.entries()]
-        .map(([path, tally]) => ({ path: repoRelative(path, top), ...tally }))
-        .sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path)),
+      nestedMemoryFiles,
     };
   });
   const recordedRows = rows.filter((row) => row.recorded);
@@ -187,39 +175,6 @@ export function computeResidentContext(
     ),
     medianByEntrypoint: entrypointMedians(recordedRows),
   };
-}
-
-function medianLines(report: ResidentContextReport): string[] {
-  const groups = report.medianByEntrypoint ?? entrypointMedians(report.rows);
-  return [
-    `medians (all sessions): total ${formatCount(report.medianResidentBytes)} bytes, ~tokens ${formatCount(report.medianEstimatedTokens)}`,
-    ...groups.map(
-      (group) =>
-        `medians (${group.entrypoint}, ${formatCount(group.sessions)} session(s)): total ${formatCount(group.medianResidentBytes)} bytes, ~tokens ${formatCount(group.medianEstimatedTokens)}`,
-    ),
-  ];
-}
-
-function nestedLines(row: ResidentContextRow): string[] {
-  const origins = row.nestedMemoryByOrigin;
-  if (!origins || row.nestedMemoryLoads === 0) return [];
-  const files = row.nestedMemoryFiles ?? [];
-  function tally(label: string, value: NestedMemoryTally) {
-    return `    ${label}: ${formatCount(value.loads)} loads (${formatCount(value.bytes)} bytes)`;
-  }
-  const hidden = files.length - NESTED_FILE_ROWS;
-  return [
-    `  nested loads, ${row.session.slice(0, SESSION_ID_PREVIEW_LENGTH)}: ${formatCount(row.nestedMemoryLoads)} loads (${formatCount(row.nestedMemoryBytes)} bytes)`,
-    tally('main chain', origins.main),
-    tally('subagents', origins.subagent),
-    ...files
-      .slice(0, NESTED_FILE_ROWS)
-      .map(
-        (file) =>
-          `    ${file.path}: ${formatCount(file.loads)} loads (${formatCount(file.bytes)} bytes)`,
-      ),
-    ...(hidden > 0 ? [`    +${hidden} more`] : []),
-  ];
 }
 
 export function renderResidentContext(report: ResidentContextReport): string[] {
@@ -275,4 +230,65 @@ export function renderResidentContext(report: ResidentContextReport): string[] {
     '   the skill and agent listings, and the output style. Nested CLAUDE.md files load on demand and are counted separately.)',
   );
   return lines;
+}
+
+function formatCount(value: number) {
+  return value.toLocaleString('en-US');
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  const upper = sorted[middle] ?? 0;
+  if (sorted.length % 2 === 1) return upper;
+  return Math.round(((sorted[middle - 1] ?? 0) + upper) / 2);
+}
+
+function repoRelative(path: string, top: string | undefined): string {
+  if (top === undefined || !isAbsolute(path)) return path;
+  const relativePath = relative(top, path);
+  return relativePath.startsWith('..') || isAbsolute(relativePath)
+    ? path
+    : relativePath;
+}
+
+function compareNestedMemoryFiles(
+  left: { path: string; bytes: number },
+  right: { path: string; bytes: number },
+): number {
+  return right.bytes - left.bytes || left.path.localeCompare(right.path);
+}
+
+function medianLines(report: ResidentContextReport): string[] {
+  const groups = report.medianByEntrypoint ?? entrypointMedians(report.rows);
+  return [
+    `medians (all sessions): total ${formatCount(report.medianResidentBytes)} bytes, ~tokens ${formatCount(report.medianEstimatedTokens)}`,
+    ...groups.map(
+      (group) =>
+        `medians (${group.entrypoint}, ${formatCount(group.sessions)} session(s)): total ${formatCount(group.medianResidentBytes)} bytes, ~tokens ${formatCount(group.medianEstimatedTokens)}`,
+    ),
+  ];
+}
+
+function nestedLines(row: ResidentContextRow): string[] {
+  const origins = row.nestedMemoryByOrigin;
+  if (!origins || row.nestedMemoryLoads === 0) return [];
+  const files = row.nestedMemoryFiles ?? [];
+  function tally(label: string, value: NestedMemoryTally) {
+    return `    ${label}: ${formatCount(value.loads)} loads (${formatCount(value.bytes)} bytes)`;
+  }
+  const hidden = files.length - NESTED_FILE_ROWS;
+  return [
+    `  nested loads, ${row.session.slice(0, SESSION_ID_PREVIEW_LENGTH)}: ${formatCount(row.nestedMemoryLoads)} loads (${formatCount(row.nestedMemoryBytes)} bytes)`,
+    tally('main chain', origins.main),
+    tally('subagents', origins.subagent),
+    ...files
+      .slice(0, NESTED_FILE_ROWS)
+      .map(
+        (file) =>
+          `    ${file.path}: ${formatCount(file.loads)} loads (${formatCount(file.bytes)} bytes)`,
+      ),
+    ...(hidden > 0 ? [`    +${hidden} more`] : []),
+  ];
 }

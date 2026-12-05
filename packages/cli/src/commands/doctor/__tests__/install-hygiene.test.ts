@@ -9,6 +9,10 @@ import { hookCommand, type HookFallback, type Settings } from '@houserules/api';
 import { allHookCommands } from '../settings-wiring.js';
 import { checkInstallHygiene } from '../install-hygiene.js';
 
+const SCRIPT = 'session-context.mjs';
+const OLD_STOCK_WRAPPER = `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${SCRIPT}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${SCRIPT}" || { echo "[houserules] ${SCRIPT} missing. Run: npx houserules update" >&2; exit 1; }`;
+const CURRENT_GUARD_WRAPPER = hookCommand(SCRIPT, 'guard');
+
 function wiring(...commands: string[]): Settings {
   return {
     hooks: {
@@ -42,6 +46,20 @@ function writeConfigFile(
 ): void {
   mkdirSync(join(root, '.claude'), { recursive: true });
   writeFileSync(join(root, '.claude', fileName), content);
+}
+
+function eventCtx(
+  event: string,
+  fallback: HookFallback | 'old',
+): { root: string; ctx: Ctx } {
+  const root = useRepo('pnpm-single');
+  writeScript(root, `.claude/scripts/${SCRIPT}`);
+  const command =
+    fallback === 'old' ? OLD_STOCK_WRAPPER : hookCommand(SCRIPT, fallback);
+  const settings: Settings = {
+    hooks: { [event]: [{ hooks: [{ type: 'command', command }] }] },
+  };
+  return { root, ctx: settingsCtx(root, settings) };
 }
 
 describe('checkInstallHygiene', () => {
@@ -238,24 +256,6 @@ describe('checkInstallHygiene', () => {
   });
 
   describe('exit-1 fallback on non-blocking events', () => {
-    const SCRIPT = 'session-context.mjs';
-    const OLD_STOCK_WRAPPER = `[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/${SCRIPT}" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/${SCRIPT}" || { echo "[houserules] ${SCRIPT} missing. Run: npx houserules update" >&2; exit 1; }`;
-    const CURRENT_GUARD_WRAPPER = hookCommand(SCRIPT, 'guard');
-
-    function eventCtx(
-      event: string,
-      fallback: HookFallback | 'old',
-    ): { root: string; ctx: Ctx } {
-      const root = useRepo('pnpm-single');
-      writeScript(root, `.claude/scripts/${SCRIPT}`);
-      const command =
-        fallback === 'old' ? OLD_STOCK_WRAPPER : hookCommand(SCRIPT, fallback);
-      const settings: Settings = {
-        hooks: { [event]: [{ hooks: [{ type: 'command', command }] }] },
-      };
-      return { root, ctx: settingsCtx(root, settings) };
-    }
-
     it.each([
       ['Stop', 'old'],
       ['SessionStart', 'old'],

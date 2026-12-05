@@ -43,6 +43,18 @@ interface ChromeDevtoolsEntry {
   args: string[];
 }
 
+export function checkMcpConfigs(files: McpConfigFileInput[]): Report {
+  const report = emptyReport();
+  report.declined.push(...DECLINED);
+  const entries = files
+    .map(extractEntry)
+    .filter((entry): entry is ChromeDevtoolsEntry => entry !== undefined);
+  report.findings.push(...checkPinnedVersion(entries).findings);
+  report.findings.push(...checkRequiredFlags(entries).findings);
+  report.findings.push(...checkClientsAgree(entries).findings);
+  return report;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -154,18 +166,6 @@ function checkClientsAgree(entries: ChromeDevtoolsEntry[]): Report {
       });
     }
   }
-  return report;
-}
-
-export function checkMcpConfigs(files: McpConfigFileInput[]): Report {
-  const report = emptyReport();
-  report.declined.push(...DECLINED);
-  const entries = files
-    .map(extractEntry)
-    .filter((entry): entry is ChromeDevtoolsEntry => entry !== undefined);
-  report.findings.push(...checkPinnedVersion(entries).findings);
-  report.findings.push(...checkRequiredFlags(entries).findings);
-  report.findings.push(...checkClientsAgree(entries).findings);
   return report;
 }
 

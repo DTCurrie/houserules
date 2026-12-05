@@ -46,6 +46,10 @@ function messages(root: string, ctx: Ctx): string[] {
   return checkReferenceReachability(root, ctx).findings.map((f) => f.msg);
 }
 
+function region(body: string) {
+  return `# Title\n\n<!-- houserules:claude-md start -->\n\n${body}\n\n<!-- houserules:claude-md end -->\n`;
+}
+
 describe('referenceLinksIn', () => {
   it('finds a backticked rule-relative link', () => {
     expect(referenceLinksIn('see `../reference/wcag22.md` for more')).toEqual([
@@ -233,10 +237,6 @@ describe('checkReferenceReachability', () => {
   });
 
   describe('managed region paths', () => {
-    function region(body: string) {
-      return `# Title\n\n<!-- houserules:claude-md start -->\n\n${body}\n\n<!-- houserules:claude-md end -->\n`;
-    }
-
     it('warns once for a missing .claude path named in the region', () => {
       const root = useRepo('pnpm-monorepo');
       write(

@@ -7,12 +7,12 @@ import type { CheckResult, Finding } from '@houserules/api';
 
 const SCRIPTS_DIR = join('.claude', 'scripts');
 
-const STATIC_FORMS = [
+const staticForms = [
   /^import[\s\S]*?from\s+['"]([^'"]+)['"]/gm,
   /^import\s+['"]([^'"]+)['"]/gm,
   /^export[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gm,
 ];
-const DYNAMIC_FORM = /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g;
+const dynamicForm = /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g;
 
 export interface ScriptImport {
   specifier: string;
@@ -25,47 +25,16 @@ export interface ScriptImport {
  */
 export function importSpecifiersIn(text: string): ScriptImport[] {
   const dynamicBySpecifier = new Map<string, boolean>();
-  for (const form of STATIC_FORMS)
+  for (const form of staticForms)
     for (const match of text.matchAll(form))
       if (match[1] !== undefined) dynamicBySpecifier.set(match[1], false);
-  for (const match of text.matchAll(DYNAMIC_FORM))
+  for (const match of text.matchAll(dynamicForm))
     if (match[1] !== undefined && !dynamicBySpecifier.has(match[1]))
       dynamicBySpecifier.set(match[1], true);
   return [...dynamicBySpecifier].map(([specifier, dynamic]) => ({
     specifier,
     dynamic,
   }));
-}
-
-// Physical resolution first, then the root package.json declaration, because a fresh
-// clone before its install has no node_modules and that is not a broken payload.
-function bareSpecifierResolves(
-  root: string,
-  scriptPath: string,
-  specifier: string,
-): boolean {
-  try {
-    createRequire(scriptPath).resolve(specifier);
-    return true;
-  } catch {
-    // Not physically present. A declaration still counts, checked below.
-  }
-  const packageName = specifier.startsWith('@')
-    ? specifier.split('/').slice(0, 2).join('/')
-    : (specifier.split('/')[0] ?? specifier);
-  try {
-    const pkg = JSON.parse(
-      readFileSync(join(root, 'package.json'), 'utf8'),
-    ) as {
-      dependencies?: Record<string, string>;
-      devDependencies?: Record<string, string>;
-    };
-    return Boolean(
-      pkg.dependencies?.[packageName] ?? pkg.devDependencies?.[packageName],
-    );
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -141,4 +110,35 @@ export function checkScriptImports(root: string, ctx: Ctx): CheckResult {
       `script imports: ${imports} import(s) across ${scripts} script(s) resolved`,
     ],
   };
+}
+
+// Physical resolution first, then the root package.json declaration, because a fresh
+// clone before its install has no node_modules and that is not a broken payload.
+function bareSpecifierResolves(
+  root: string,
+  scriptPath: string,
+  specifier: string,
+): boolean {
+  try {
+    createRequire(scriptPath).resolve(specifier);
+    return true;
+  } catch {
+    // Not physically present. A declaration still counts, checked below.
+  }
+  const packageName = specifier.startsWith('@')
+    ? specifier.split('/').slice(0, 2).join('/')
+    : (specifier.split('/')[0] ?? specifier);
+  try {
+    const pkg = JSON.parse(
+      readFileSync(join(root, 'package.json'), 'utf8'),
+    ) as {
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
+    return Boolean(
+      pkg.dependencies?.[packageName] ?? pkg.devDependencies?.[packageName],
+    );
+  } catch {
+    return false;
+  }
 }

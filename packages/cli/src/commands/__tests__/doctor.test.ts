@@ -29,6 +29,8 @@ import { EXIT } from '../../cli-contract.js';
 import type { FileDrift } from '../../core/drift.js';
 import { PRETTIERIGNORE_REGION } from '../../modules/prettier-guard.js';
 
+const EDITED_SKILL = '.claude/skills/ready/SKILL.md';
+
 function drift(overrides: Partial<FileDrift> = {}): FileDrift {
   return { path: 'some/file', status: 'stale', ...overrides };
 }
@@ -46,6 +48,15 @@ function reconcileOrphanedGitignoreLeftByFlippingScriptsCommit(
   root: string,
 ): void {
   expect(runCli(['update', root]).status).toBe(0);
+}
+
+function seedLedger(root: string): void {
+  const dir = join(root, '.claude/ledgers');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'backlog.jsonl'),
+    '{"ts":"2026-01-01T00:00:00.000Z","id":"X-aaaaaa","action":"add","file":"BACKLOG.md","title":"t","chat":null}\n',
+  );
 }
 
 describe('doctorExitCode', () => {
@@ -137,8 +148,6 @@ describe('blockingDrift', () => {
     },
   );
 });
-
-const EDITED_SKILL = '.claude/skills/ready/SKILL.md';
 
 describe('doctor on a freshly initialized pnpm monorepo', () => {
   let root: string;
@@ -556,15 +565,6 @@ describe('doctor committed ledger log detection', () => {
     expect(r.stdout).toMatch(/git rm --cached/);
   });
 });
-
-function seedLedger(root: string): void {
-  const dir = join(root, '.claude/ledgers');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    join(dir, 'backlog.jsonl'),
-    '{"ts":"2026-01-01T00:00:00.000Z","id":"X-aaaaaa","action":"add","file":"BACKLOG.md","title":"t","chat":null}\n',
-  );
-}
 
 describe('doctor committed .claude/scripts detection', () => {
   let root: string;

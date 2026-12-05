@@ -67,7 +67,7 @@ const PRETTIER_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '-h',
 ]);
 
-const VALUE_FLAGS_BY_TOOL: Readonly<Record<string, ReadonlySet<string>>> = {
+const valueFlagsByTool: Readonly<Record<string, ReadonlySet<string>>> = {
   eslint: ESLINT_VALUE_FLAGS,
   prettier: PRETTIER_VALUE_FLAGS,
 };
@@ -82,7 +82,7 @@ export function takesPaths(script: string | undefined): boolean {
   if (typeof script !== 'string' || script.trim() === '') return false;
   if (SHELL_SYNTAX.test(script)) return false;
   const [tool, ...args] = script.trim().split(/\s+/);
-  const valueFlags = tool === undefined ? undefined : VALUE_FLAGS_BY_TOOL[tool];
+  const valueFlags = tool === undefined ? undefined : valueFlagsByTool[tool];
   if (!valueFlags) return false;
   let expectsValue = false;
   for (const arg of args) {

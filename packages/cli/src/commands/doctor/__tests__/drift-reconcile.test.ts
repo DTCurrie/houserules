@@ -32,11 +32,48 @@ const FLAGS: Flags = {
   kitVersion: '1.0.0',
 };
 
+const EJECTED_SKILL = '.claude/skills/ready/SKILL.md';
+
+const TRACKED_RULE = '.claude/rules/code-cleanliness.md';
+const IGNORED_RULE = '.claude/skills/ready/SKILL.md';
+
 function messages(root: string): string[] {
   const ctx = detect(root);
   const { registry } = checkConfigValidity(root, ctx);
   if (!registry) throw new Error('unreachable: registry failed to build');
   return reconcileDrift(root, ctx, FLAGS, registry).findings.map((f) => f.msg);
+}
+
+function nameGoneFile(root: string): string {
+  const manifestPath = join(root, '.claude', 'houserules.manifest.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const dest = '.claude/scripts/already-deleted.mjs';
+  manifest.files[dest] = 'deadbeef';
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  return dest;
+}
+
+function ejectAndDisableReady(root: string): void {
+  const manifestPath = join(root, '.claude', 'houserules.manifest.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const configPath = join(root, '.claude', 'houserules.config.json');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  config.modules = (manifest.modules as string[]).filter(
+    (id) => id !== 'ready',
+  );
+  config.ejected = [EJECTED_SKILL];
+  writeFileSync(configPath, JSON.stringify(config, null, 2));
+}
+
+function reconcile(root: string, flags: Partial<Flags> = {}) {
+  const ctx = detect(root);
+  const { registry } = checkConfigValidity(root, ctx);
+  if (!registry) throw new Error('unreachable: registry failed to build');
+  return reconcileDrift(root, ctx, { ...FLAGS, ...flags }, registry);
+}
+
+function gitIn(root: string, args: string[]): void {
+  execFileSync('git', args, { cwd: root });
 }
 
 describe('reconcileDrift, given a manifest naming a retired built-in module', () => {
@@ -72,15 +109,6 @@ describe('reconcileDrift, given a settings.json that fails to parse', () => {
     ]);
   });
 });
-
-function nameGoneFile(root: string): string {
-  const manifestPath = join(root, '.claude', 'houserules.manifest.json');
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  const dest = '.claude/scripts/already-deleted.mjs';
-  manifest.files[dest] = 'deadbeef';
-  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
-  return dest;
-}
 
 describe('reconcileDrift, given a manifest entry naming a file already gone from disk', () => {
   it('reports a stale-manifest-entry finding', () => {
@@ -159,27 +187,6 @@ describe('reconcileDrift, given a config and a manifest that disagree on modules
   });
 });
 
-const EJECTED_SKILL = '.claude/skills/ready/SKILL.md';
-
-function ejectAndDisableReady(root: string): void {
-  const manifestPath = join(root, '.claude', 'houserules.manifest.json');
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  const configPath = join(root, '.claude', 'houserules.config.json');
-  const config = JSON.parse(readFileSync(configPath, 'utf8'));
-  config.modules = (manifest.modules as string[]).filter(
-    (id) => id !== 'ready',
-  );
-  config.ejected = [EJECTED_SKILL];
-  writeFileSync(configPath, JSON.stringify(config, null, 2));
-}
-
-function reconcile(root: string, flags: Partial<Flags> = {}) {
-  const ctx = detect(root);
-  const { registry } = checkConfigValidity(root, ctx);
-  if (!registry) throw new Error('unreachable: registry failed to build');
-  return reconcileDrift(root, ctx, { ...FLAGS, ...flags }, registry);
-}
-
 describe('reconcileDrift, given an ejected file whose module is no longer enabled', () => {
   it('lists it in a readout as kept', () => {
     const root = useInstalledRepo('npm-single', { modules: 'ready' });
@@ -211,13 +218,6 @@ describe('reconcileDrift, given an ejected file whose module is no longer enable
     ).toBe(true);
   });
 });
-
-const TRACKED_RULE = '.claude/rules/code-cleanliness.md';
-const IGNORED_RULE = '.claude/skills/ready/SKILL.md';
-
-function gitIn(root: string, args: string[]): void {
-  execFileSync('git', args, { cwd: root });
-}
 
 describe('reconcileDrift, given a payload file git tracks', () => {
   it('raises payload-tracked naming the count, the file, and update with no flags', () => {

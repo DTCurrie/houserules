@@ -1,3 +1,44 @@
+/** The header row and the separator row that open every markdown table. */
+export const TABLE_PREAMBLE_ROWS = 2;
+
+/**
+ * The ROADMAP phase line, shared by `checkRoadmapSync` and `parseRoadmapPhases` so the two
+ * read one grammar. Groups: phase number, status cell, sub-plan file, and the optional
+ * trailing `After` text. The group takes whatever follows `After:` so a malformed value is
+ * seen, not silently read as the chain. `parseRoadmapPhases` decides whether it is `none` or a
+ * comma-separated list of phase numbers.
+ */
+export const ROADMAP_PHASE_LINE =
+  /\*\*Phase (\d+)[^*]*\*\*\s*·\s*Status:\s*([A-Z][A-Za-z ]*(?:\([^)]*\))?)\s*·\s*\[sub-plan\]\(([^)]+)\)(?:\s*·\s*After:([^·\n]*))?/;
+
+/** The statuses a phase may carry, in a ROADMAP line and a sub-plan header. */
+export const PHASE_STATUSES = [
+  'TODO',
+  'IN PROGRESS',
+  'DONE',
+  'DROPPED',
+  'BLOCKED',
+] as const;
+
+/** The statuses a row of a `## Slices` table may carry. */
+export const SLICE_STATUSES = [
+  'TODO',
+  'DISPATCHED',
+  'IN REVIEW',
+  'REVISING',
+  'DONE',
+  'BLOCKED',
+] as const;
+
+export interface RoadmapPhase {
+  number: number;
+  status: string;
+  subplan: string;
+  after: PhaseAfter;
+  /** Set only when the `After` segment is neither `none` nor a list of integers. `after` is then `chain`. */
+  malformedAfter?: string;
+}
+
 interface SliceTable {
   header: string[];
   rows: string[][];
@@ -5,8 +46,8 @@ interface SliceTable {
   rowLines: number[];
 }
 
-/** The header row and the separator row that open every markdown table. */
-export const TABLE_PREAMBLE_ROWS = 2;
+/** A phase's `After` marker: the chain default, no dependency, or an explicit list of phase numbers. */
+type PhaseAfter = 'chain' | 'none' | number[];
 
 /** Finds the `## Slices` markdown table in a phase sub-plan, if it has one. */
 export function parseSliceTable(markdown: string): SliceTable | null {
@@ -42,41 +83,6 @@ export function parseSliceTable(markdown: string): SliceTable | null {
 }
 
 /**
- * The ROADMAP phase line, shared by `checkRoadmapSync` and `parseRoadmapPhases` so the two
- * read one grammar. Groups: phase number, status cell, sub-plan file, and the optional
- * trailing `After` text. The group takes whatever follows `After:` so a malformed value is
- * seen, not silently read as the chain. `parseRoadmapPhases` decides whether it is `none` or a
- * comma-separated list of phase numbers.
- */
-export const ROADMAP_PHASE_LINE =
-  /\*\*Phase (\d+)[^*]*\*\*\s*·\s*Status:\s*([A-Z][A-Za-z ]*(?:\([^)]*\))?)\s*·\s*\[sub-plan\]\(([^)]+)\)(?:\s*·\s*After:([^·\n]*))?/;
-
-/** A phase's `After` marker: the chain default, no dependency, or an explicit list of phase numbers. */
-type PhaseAfter = 'chain' | 'none' | number[];
-
-export interface RoadmapPhase {
-  number: number;
-  status: string;
-  subplan: string;
-  after: PhaseAfter;
-  /** Set only when the `After` segment is neither `none` nor a list of integers. `after` is then `chain`. */
-  malformedAfter?: string;
-}
-
-/** Sorts an `After` cell into `none`, a list of phase numbers, or a malformed segment. */
-function classifyAfterCell(
-  afterCell: string | undefined,
-): Pick<RoadmapPhase, 'after' | 'malformedAfter'> {
-  if (afterCell === undefined) return { after: 'chain' };
-  const cell = afterCell.trim();
-  if (cell === 'none') return { after: 'none' };
-  if (/^\d+(?:\s*,\s*\d+)*$/.test(cell)) {
-    return { after: cell.split(',').map((part) => Number(part.trim())) };
-  }
-  return { after: 'chain', malformedAfter: cell };
-}
-
-/**
  * Reads every phase line of a ROADMAP. `status` is the raw cell with its parenthetical, and
  * `after` is `chain` when the line carries no `After` segment, and `malformedAfter` holds the
  * text of an `After` segment that is neither `none` nor a comma-separated list of integers.
@@ -102,21 +108,15 @@ export function parseStatusHeader(markdown: string): string | null {
   return match?.[1]?.trim() ?? null;
 }
 
-/** The statuses a phase may carry, in a ROADMAP line and a sub-plan header. */
-export const PHASE_STATUSES = [
-  'TODO',
-  'IN PROGRESS',
-  'DONE',
-  'DROPPED',
-  'BLOCKED',
-] as const;
-
-/** The statuses a row of a `## Slices` table may carry. */
-export const SLICE_STATUSES = [
-  'TODO',
-  'DISPATCHED',
-  'IN REVIEW',
-  'REVISING',
-  'DONE',
-  'BLOCKED',
-] as const;
+/** Sorts an `After` cell into `none`, a list of phase numbers, or a malformed segment. */
+function classifyAfterCell(
+  afterCell: string | undefined,
+): Pick<RoadmapPhase, 'after' | 'malformedAfter'> {
+  if (afterCell === undefined) return { after: 'chain' };
+  const cell = afterCell.trim();
+  if (cell === 'none') return { after: 'none' };
+  if (/^\d+(?:\s*,\s*\d+)*$/.test(cell)) {
+    return { after: cell.split(',').map((part) => Number(part.trim())) };
+  }
+  return { after: 'chain', malformedAfter: cell };
+}

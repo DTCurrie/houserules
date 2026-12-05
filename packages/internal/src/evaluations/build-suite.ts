@@ -32,9 +32,6 @@ import { basename, isAbsolute, join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { repoPath } from '../lib/repo-root.ts';
 
-/** The manifest file a suite holds when it names shared parts. */
-const SUITE_MANIFEST = 'suite.json';
-
 /** Where shared evaluation parts live. */
 export const PARTS_DIR = repoPath(
   'packages',
@@ -42,6 +39,9 @@ export const PARTS_DIR = repoPath(
   'evaluations',
   'fixtures',
 );
+
+/** The manifest file a suite holds when it names shared parts. */
+const SUITE_MANIFEST = 'suite.json';
 
 const PART_NAME = /^[a-z0-9][a-z0-9-]*$/;
 const EXIT_REFUSED = 2;
@@ -91,6 +91,50 @@ export function readSuiteManifest(
   return { parts };
 }
 
+/**
+ * Assembles `suiteDir` into `outDir`: each part copied at its `at` path, then every suite file
+ * except `suite.json` copied over them. Throws when the suite holds no manifest, or when
+ * `outDir` exists and is not empty.
+ */
+export function buildSuite(
+  suiteDir: string,
+  outDir: string,
+  partsDir: string = PARTS_DIR,
+): void {
+  const manifest = readSuiteManifest(suiteDir, partsDir);
+  if (manifest === null) {
+    throw new Error(`${join(suiteDir, SUITE_MANIFEST)} does not exist`);
+  }
+  if (existsSync(outDir) && readdirSync(outDir).length > 0) {
+    throw new Error(`${outDir} exists and is not empty`);
+  }
+  mkdirSync(outDir, { recursive: true });
+  for (const { part, at } of manifest.parts) {
+    cpSync(join(partsDir, part), join(outDir, at), { recursive: true });
+  }
+  for (const name of readdirSync(suiteDir)) {
+    if (name === SUITE_MANIFEST) continue;
+    cpSync(join(suiteDir, name), join(outDir, name), { recursive: true });
+  }
+}
+
+/**
+ * The directory a harness reads a suite from: `suiteDir` itself when it holds no `suite.json`,
+ * otherwise `<fresh temp dir>/<basename of suiteDir>`, filled by `buildSuite`.
+ */
+export function resolveSuiteDir(
+  suiteDir: string,
+  partsDir: string = PARTS_DIR,
+): string {
+  if (readSuiteManifest(suiteDir, partsDir) === null) return suiteDir;
+  const out = join(
+    mkdtempSync(join(tmpdir(), 'houserules-suite-')),
+    basename(suiteDir),
+  );
+  buildSuite(suiteDir, out, partsDir);
+  return out;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -137,50 +181,6 @@ function readMount(
   }
   seen.add(normalized);
   return { part, at };
-}
-
-/**
- * Assembles `suiteDir` into `outDir`: each part copied at its `at` path, then every suite file
- * except `suite.json` copied over them. Throws when the suite holds no manifest, or when
- * `outDir` exists and is not empty.
- */
-export function buildSuite(
-  suiteDir: string,
-  outDir: string,
-  partsDir: string = PARTS_DIR,
-): void {
-  const manifest = readSuiteManifest(suiteDir, partsDir);
-  if (manifest === null) {
-    throw new Error(`${join(suiteDir, SUITE_MANIFEST)} does not exist`);
-  }
-  if (existsSync(outDir) && readdirSync(outDir).length > 0) {
-    throw new Error(`${outDir} exists and is not empty`);
-  }
-  mkdirSync(outDir, { recursive: true });
-  for (const { part, at } of manifest.parts) {
-    cpSync(join(partsDir, part), join(outDir, at), { recursive: true });
-  }
-  for (const name of readdirSync(suiteDir)) {
-    if (name === SUITE_MANIFEST) continue;
-    cpSync(join(suiteDir, name), join(outDir, name), { recursive: true });
-  }
-}
-
-/**
- * The directory a harness reads a suite from: `suiteDir` itself when it holds no `suite.json`,
- * otherwise `<fresh temp dir>/<basename of suiteDir>`, filled by `buildSuite`.
- */
-export function resolveSuiteDir(
-  suiteDir: string,
-  partsDir: string = PARTS_DIR,
-): string {
-  if (readSuiteManifest(suiteDir, partsDir) === null) return suiteDir;
-  const out = join(
-    mkdtempSync(join(tmpdir(), 'houserules-suite-')),
-    basename(suiteDir),
-  );
-  buildSuite(suiteDir, out, partsDir);
-  return out;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

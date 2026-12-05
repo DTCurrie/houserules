@@ -6,9 +6,6 @@ import type { HouseManifest } from '@houserules/api/internal';
 import type { Ctx } from '../../../detect.js';
 import { checkFixPassPaths } from '../fix-pass-paths.js';
 
-type Fix = Partial<NonNullable<HouseConfig['fix']>>;
-type Scripts = Record<string, string>;
-
 const ROOT_TARGET = {
   name: 'solo',
   prefix: 'SOLO',
@@ -18,6 +15,18 @@ const ROOT_TARGET = {
   label: 'Solo',
   fixCommands: ['lint:fix', 'format'],
 };
+
+const PATH_TAKING: Scripts = {
+  'lint:fix': 'eslint --fix',
+  format: 'prettier --write',
+};
+const WHOLE_TREE: Scripts = {
+  'lint:fix': 'eslint . --fix',
+  format: 'prettier --write .',
+};
+
+type Fix = Partial<NonNullable<HouseConfig['fix']>>;
+type Scripts = Record<string, string>;
 
 function singlePackageCtx(
   scripts: Scripts,
@@ -39,15 +48,6 @@ function singlePackageCtx(
     },
   };
 }
-
-const PATH_TAKING: Scripts = {
-  'lint:fix': 'eslint --fix',
-  format: 'prettier --write',
-};
-const WHOLE_TREE: Scripts = {
-  'lint:fix': 'eslint . --fix',
-  format: 'prettier --write .',
-};
 
 function monorepoCtx(filterFlag: string): Ctx {
   const base = makeCtx();

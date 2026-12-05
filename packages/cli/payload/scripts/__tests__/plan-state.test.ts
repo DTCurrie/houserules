@@ -13,6 +13,55 @@ import { runScript } from '#test/run';
 
 const SCRIPT = '.claude/scripts/plan-state.mjs';
 
+const TABLE = `## Slices
+
+| id | owns | depends | wave | status |
+| -- | ---- | ------- | ---- | ------ |
+| 1a | \`src/a.ts\` | — | 1 | DONE |
+| 1b | \`src/b.ts\` | 1a | 2 | TODO |
+`;
+
+const PLAN_DIR = '.claude/plans/demo';
+
+const ROADMAP = `# ROADMAP: demo
+
+**Status:** IN PROGRESS · **Started:** 2026-01-01 · **Updated:** 2026-01-02
+
+## Phases
+
+- [ ] **Phase 1: Alpha** · Status: TODO · [sub-plan](phase-1-alpha.md) · After: none
+- [ ] **Phase 2: Beta** · Status: TODO · [sub-plan](phase-2-beta.md)
+
+## Log
+
+- 2026-01-02: started
+- 2026-01-02: second line
+
+## Appendix
+
+kept
+`;
+
+const PADDED_TABLE = `## Slices
+
+| id  | owns      | depends | wave | status      |
+| --- | --------- | ------- | ---- | ----------- |
+| 1a  | \`src/a.ts\` | none    | 1    | TODO        |
+| 1b  | \`src/b.ts\` | 1a      | 2    | TODO        |
+`;
+
+const UNPADDED_TABLE = `## Slices
+
+|id|owns|depends|wave|status|
+|--|--|--|--|--|
+|1a|\`src/a.ts\`|none|1|TODO|
+|1b|\`src/b.ts\`|1a|2|TODO|
+`;
+
+const SUBPLAN_HEADER = '**Status:** TODO · **Part of:** [PLAN.md](PLAN.md)';
+
+const MS_DIR = '.claude/plans/launch';
+
 function put(root: string, rel: string, content: string): void {
   mkdirSync(dirname(join(root, rel)), { recursive: true });
   writeFileSync(join(root, rel), content);
@@ -34,13 +83,104 @@ function subplan(status: string, table = '') {
   return `# Phase\n\n**Status:** ${status}\n\n${table}`;
 }
 
-const TABLE = `## Slices
+function todayLocal(): string {
+  const now = new Date();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${now.getFullYear()}-${month}-${day}`;
+}
 
-| id | owns | depends | wave | status |
-| -- | ---- | ------- | ---- | ------ |
-| 1a | \`src/a.ts\` | — | 1 | DONE |
-| 1b | \`src/b.ts\` | 1a | 2 | TODO |
+function read(root: string, rel: string): string {
+  return readFileSync(join(root, rel), 'utf8');
+}
+
+function set(root: string, ...args: string[]) {
+  return runScript(root, SCRIPT, { args: ['set', ...args] });
+}
+
+function alpha(table = PADDED_TABLE, header = SUBPLAN_HEADER): string {
+  return `# Phase 1: alpha\n\n${header}\n\nbody text\n\n${table}`;
+}
+
+function stagePlan(
+  root: string,
+  files: { roadmap?: string; alpha?: string } = {},
+): void {
+  put(root, `${PLAN_DIR}/ROADMAP.md`, files.roadmap ?? ROADMAP);
+  put(root, `${PLAN_DIR}/phase-1-alpha.md`, files.alpha ?? alpha());
+  put(root, `${PLAN_DIR}/phase-2-beta.md`, subplan('TODO'));
+}
+
+function snapshot(root: string): string[] {
+  return [
+    read(root, `${PLAN_DIR}/ROADMAP.md`),
+    read(root, `${PLAN_DIR}/phase-1-alpha.md`),
+    read(root, `${PLAN_DIR}/phase-2-beta.md`),
+  ];
+}
+
+function lintRoot(): string {
+  const root = useInstalledRepo('pnpm-monorepo', {
+    modules: 'plans,orchestrate',
+  });
+  put(root, `${PLAN_DIR}/PLAN.md`, '# Plan\n');
+  stagePlan(root);
+  return root;
+}
+
+function memberRoadmap(slug: string) {
+  return `# ROADMAP: ${slug}\n\n**Status:** IN PROGRESS\n\n## Phases\n\n- [ ] **Phase 1: ${slug}** · Status: TODO · [sub-plan](phase-1-${slug}.md)\n`;
+}
+
+function memberPhase(domain: string) {
+  return `# Phase 1\n\n**Status:** TODO\n**Domain:** \`${domain}\`\n**Signals:** none\n\n`;
+}
+
+function milestoneFile(gateState: string, needs: string) {
+  return `# MILESTONE: launch
+
+**Status:** IN PROGRESS · **Started:** 2026-11-01 · **Updated:** 2026-11-19
+
+## Members
+
+| Member | Owns | Verify |
+| --- | --- | --- |
+| \`api\` | the API | \`pnpm --filter api check\` |
+| \`web\` | the web app | \`pnpm --filter web check\` |
+
+## Held paths
+
+- \`pnpm-lock.yaml\`
+
+## Gates
+
+- G1 · ${gateState} · decision · auth approach · blocks \`first\`
+
+## Steps
+
+### Step: first · Status: TODO
+
+Both surfaces render.
+
+- Items: \`api/routes\`, \`web/pages\`
+- Close: \`pnpm check\`
+- Needs: ${needs}
+
+## Log
+
+- 2026-11-19: scaffolded. Bar: two members share a contract.
 `;
+}
+
+function milestoneRepo(gateState: string, needs: string): string {
+  const root = useInstalledRepo('pnpm-monorepo', { modules: 'orchestrate' });
+  put(root, `${MS_DIR}/MILESTONE.md`, milestoneFile(gateState, needs));
+  put(root, `${MS_DIR}/api/ROADMAP.md`, memberRoadmap('routes'));
+  put(root, `${MS_DIR}/api/phase-1-routes.md`, memberPhase('lib/api'));
+  put(root, `${MS_DIR}/web/ROADMAP.md`, memberRoadmap('pages'));
+  put(root, `${MS_DIR}/web/phase-1-pages.md`, memberPhase('lib/web/'));
+  return root;
+}
 
 describe('plan-state show --json', () => {
   it('reports the whole object for a two-phase plan', () => {
@@ -223,81 +363,6 @@ describe('plans module install', () => {
     expect(result.status).toBe(0);
   });
 });
-
-const PLAN_DIR = '.claude/plans/demo';
-
-function todayLocal(): string {
-  const now = new Date();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${now.getFullYear()}-${month}-${day}`;
-}
-
-function read(root: string, rel: string): string {
-  return readFileSync(join(root, rel), 'utf8');
-}
-
-function set(root: string, ...args: string[]) {
-  return runScript(root, SCRIPT, { args: ['set', ...args] });
-}
-
-const ROADMAP = `# ROADMAP: demo
-
-**Status:** IN PROGRESS · **Started:** 2026-01-01 · **Updated:** 2026-01-02
-
-## Phases
-
-- [ ] **Phase 1: Alpha** · Status: TODO · [sub-plan](phase-1-alpha.md) · After: none
-- [ ] **Phase 2: Beta** · Status: TODO · [sub-plan](phase-2-beta.md)
-
-## Log
-
-- 2026-01-02: started
-- 2026-01-02: second line
-
-## Appendix
-
-kept
-`;
-
-const PADDED_TABLE = `## Slices
-
-| id  | owns      | depends | wave | status      |
-| --- | --------- | ------- | ---- | ----------- |
-| 1a  | \`src/a.ts\` | none    | 1    | TODO        |
-| 1b  | \`src/b.ts\` | 1a      | 2    | TODO        |
-`;
-
-const UNPADDED_TABLE = `## Slices
-
-|id|owns|depends|wave|status|
-|--|--|--|--|--|
-|1a|\`src/a.ts\`|none|1|TODO|
-|1b|\`src/b.ts\`|1a|2|TODO|
-`;
-
-const SUBPLAN_HEADER = '**Status:** TODO · **Part of:** [PLAN.md](PLAN.md)';
-
-function alpha(table = PADDED_TABLE, header = SUBPLAN_HEADER): string {
-  return `# Phase 1: alpha\n\n${header}\n\nbody text\n\n${table}`;
-}
-
-function stagePlan(
-  root: string,
-  files: { roadmap?: string; alpha?: string } = {},
-): void {
-  put(root, `${PLAN_DIR}/ROADMAP.md`, files.roadmap ?? ROADMAP);
-  put(root, `${PLAN_DIR}/phase-1-alpha.md`, files.alpha ?? alpha());
-  put(root, `${PLAN_DIR}/phase-2-beta.md`, subplan('TODO'));
-}
-
-function snapshot(root: string): string[] {
-  return [
-    read(root, `${PLAN_DIR}/ROADMAP.md`),
-    read(root, `${PLAN_DIR}/phase-1-alpha.md`),
-    read(root, `${PLAN_DIR}/phase-2-beta.md`),
-  ];
-}
 
 describe('plan-state set, addressing a phase', () => {
   it('writes identical bytes whether the phase is named by number or by slug', () => {
@@ -769,15 +834,6 @@ describe('plan-state set on a milestone directory', () => {
 });
 
 describe('plan-state set output passes plan-lint', () => {
-  function lintRoot(): string {
-    const root = useInstalledRepo('pnpm-monorepo', {
-      modules: 'plans,orchestrate',
-    });
-    put(root, `${PLAN_DIR}/PLAN.md`, '# Plan\n');
-    stagePlan(root);
-    return root;
-  }
-
   it('exits 0 before any set, so the fixture is a clean baseline', () => {
     const root = lintRoot();
 
@@ -804,62 +860,6 @@ describe('plan-state set output passes plan-lint', () => {
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 });
-
-const MS_DIR = '.claude/plans/launch';
-
-function memberRoadmap(slug: string) {
-  return `# ROADMAP: ${slug}\n\n**Status:** IN PROGRESS\n\n## Phases\n\n- [ ] **Phase 1: ${slug}** · Status: TODO · [sub-plan](phase-1-${slug}.md)\n`;
-}
-
-function memberPhase(domain: string) {
-  return `# Phase 1\n\n**Status:** TODO\n**Domain:** \`${domain}\`\n**Signals:** none\n\n`;
-}
-
-function milestoneFile(gateState: string, needs: string) {
-  return `# MILESTONE: launch
-
-**Status:** IN PROGRESS · **Started:** 2026-11-01 · **Updated:** 2026-11-19
-
-## Members
-
-| Member | Owns | Verify |
-| --- | --- | --- |
-| \`api\` | the API | \`pnpm --filter api check\` |
-| \`web\` | the web app | \`pnpm --filter web check\` |
-
-## Held paths
-
-- \`pnpm-lock.yaml\`
-
-## Gates
-
-- G1 · ${gateState} · decision · auth approach · blocks \`first\`
-
-## Steps
-
-### Step: first · Status: TODO
-
-Both surfaces render.
-
-- Items: \`api/routes\`, \`web/pages\`
-- Close: \`pnpm check\`
-- Needs: ${needs}
-
-## Log
-
-- 2026-11-19: scaffolded. Bar: two members share a contract.
-`;
-}
-
-function milestoneRepo(gateState: string, needs: string): string {
-  const root = useInstalledRepo('pnpm-monorepo', { modules: 'orchestrate' });
-  put(root, `${MS_DIR}/MILESTONE.md`, milestoneFile(gateState, needs));
-  put(root, `${MS_DIR}/api/ROADMAP.md`, memberRoadmap('routes'));
-  put(root, `${MS_DIR}/api/phase-1-routes.md`, memberPhase('lib/api'));
-  put(root, `${MS_DIR}/web/ROADMAP.md`, memberRoadmap('pages'));
-  put(root, `${MS_DIR}/web/phase-1-pages.md`, memberPhase('lib/web/'));
-  return root;
-}
 
 describe('plan-state set on a milestone directory', () => {
   const today = todayLocal();

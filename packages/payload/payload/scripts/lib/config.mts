@@ -3,6 +3,58 @@ import { join, resolve } from 'node:path';
 
 import { findRepoRoot, repoRoot } from './proc.mjs';
 
+/** What `filterFlag` means when a runner block omits it: a workspace, filtered per package. */
+export const DEFAULT_FILTER_FLAG = '--filter';
+
+export { repoRoot };
+
+export const GUARD_DEFAULTS = {
+  gitCommit: true,
+  gitPush: true,
+  gitStash: true,
+  gitDiscard: true,
+  prCreate: true,
+  zshGlob: 'rewrite' as 'rewrite' | 'block' | 'off',
+  custom: [],
+};
+
+/**
+ * Defaults for the opt-in PreToolUse(Read) guard. Only unbounded whole-file reads, those
+ * with no offset or limit, of generated or oversized files are redirected. `maxBytes` is
+ * deliberately high so it catches only genuinely huge files, and `denyGlobs` handles the
+ * common always-generated cases regardless of size.
+ */
+export const READ_GUARD_DEFAULTS = {
+  enabled: true,
+  maxBytes: 500000,
+  denyGlobs: [
+    '**/*.min.js',
+    '**/*.min.css',
+    '**/*.map',
+    'pnpm-lock.yaml',
+    'package-lock.json',
+    'yarn.lock',
+    'bun.lock',
+    'bun.lockb',
+    '**/dist/**',
+    '**/build/**',
+    '**/.next/**',
+    '**/node_modules/**',
+  ],
+};
+
+/**
+ * Repo-relative directory a plugin writes its tool fragments into, one
+ * `<plugin>.json` file each. The core scripts read every fragment there, so a build tool's
+ * specifics ship with the plugin for that tool and no core script names one.
+ */
+export const EXTENSIONS_DIR = '.claude/extensions';
+
+const EMPTY = Object.freeze({ targets: [] });
+const cache = new Map();
+
+const EXTENSION_LIST_KEYS = ['shareVariables', 'manifestIgnoreKeys'] as const;
+
 export interface RunnerBlock {
   runner?: string | undefined;
   filterFlag?: string | undefined;
@@ -52,6 +104,7 @@ export interface ConfigTarget {
  * import from `src/`, which would drag zod into a user's repo.
  */
 export interface HouseConfig {
+  targets: ConfigTarget[];
   version?: number;
   packageManager?: string;
   fix?: RunnerBlock;
@@ -92,12 +145,22 @@ export interface HouseConfig {
     maxWorkers?: number;
     fileLevelAcceptance?: boolean;
   };
-  targets: ConfigTarget[];
   [key: string]: unknown;
 }
 
-/** What `filterFlag` means when a runner block omits it: a workspace, filtered per package. */
-export const DEFAULT_FILTER_FLAG = '--filter';
+/** What the installed tool fragments declare, merged across every fragment. */
+export interface ToolExtensions {
+  /**
+   * Environment variables `verify-changed` sets to each job's outer fan-out, beside
+   * `pnpm_config_workspace_concurrency`, such as a build orchestrator's parallelism cap.
+   */
+  shareVariables: string[];
+  /**
+   * Top-level `package.json` keys the changeset gate ignores. A manifest whose only
+   * difference from the base is in these keys does not count as a package change.
+   */
+  manifestIgnoreKeys: string[];
+}
 
 /**
  * The commands that actually run for one target, from its own override and the block's list.
@@ -126,8 +189,6 @@ export function runsAtRepoRoot(block: RunnerBlock | undefined): boolean {
   return !(block?.filterFlag ?? DEFAULT_FILTER_FLAG);
 }
 
-export { repoRoot };
-
 /**
  * `repoRoot()` without the cwd fallback. Returns null outside a git work tree, or when `git`
  * is absent, so a script can tell a missing repo apart from a repo rooted at the cwd.
@@ -154,44 +215,6 @@ export function requireRepoRoot(): string {
   }
   return root;
 }
-
-export const GUARD_DEFAULTS = {
-  gitCommit: true,
-  gitPush: true,
-  gitStash: true,
-  gitDiscard: true,
-  prCreate: true,
-  zshGlob: 'rewrite' as 'rewrite' | 'block' | 'off',
-  custom: [],
-};
-
-/**
- * Defaults for the opt-in PreToolUse(Read) guard. Only unbounded whole-file reads, those
- * with no offset or limit, of generated or oversized files are redirected. `maxBytes` is
- * deliberately high so it catches only genuinely huge files, and `denyGlobs` handles the
- * common always-generated cases regardless of size.
- */
-export const READ_GUARD_DEFAULTS = {
-  enabled: true,
-  maxBytes: 500000,
-  denyGlobs: [
-    '**/*.min.js',
-    '**/*.min.css',
-    '**/*.map',
-    'pnpm-lock.yaml',
-    'package-lock.json',
-    'yarn.lock',
-    'bun.lock',
-    'bun.lockb',
-    '**/dist/**',
-    '**/build/**',
-    '**/.next/**',
-    '**/node_modules/**',
-  ],
-};
-
-const EMPTY = Object.freeze({ targets: [] });
-const cache = new Map();
 
 /**
  * Reads `<repo>/.claude/houserules.config.json`, the declarative file adapting the scripts to a
@@ -249,36 +272,6 @@ export function loadConfigSafe(root?: string): HouseConfig {
 }
 
 /**
- * Repo-relative directory a plugin writes its tool fragments into, one
- * `<plugin>.json` file each. The core scripts read every fragment there, so a build tool's
- * specifics ship with the plugin for that tool and no core script names one.
- */
-export const EXTENSIONS_DIR = '.claude/extensions';
-
-/** What the installed tool fragments declare, merged across every fragment. */
-export interface ToolExtensions {
-  /**
-   * Environment variables `verify-changed` sets to each job's outer fan-out, beside
-   * `pnpm_config_workspace_concurrency`, such as a build orchestrator's parallelism cap.
-   */
-  shareVariables: string[];
-  /**
-   * Top-level `package.json` keys the changeset gate ignores. A manifest whose only
-   * difference from the base is in these keys does not count as a package change.
-   */
-  manifestIgnoreKeys: string[];
-}
-
-const EXTENSION_LIST_KEYS = ['shareVariables', 'manifestIgnoreKeys'] as const;
-
-function stringsIn(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter(
-    (item): item is string => typeof item === 'string' && item !== '',
-  );
-}
-
-/**
  * Merges every `*.json` fragment under {@link EXTENSIONS_DIR}, in filename order, with each
  * list deduplicated. Never throws: a missing directory, an unreadable file, a fragment that
  * is not JSON, or a key that is not a string array contributes nothing.
@@ -310,4 +303,11 @@ export function loadExtensionsSafe(root: string): ToolExtensions {
     }
   }
   return merged;
+}
+
+function stringsIn(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (item): item is string => typeof item === 'string' && item !== '',
+  );
 }

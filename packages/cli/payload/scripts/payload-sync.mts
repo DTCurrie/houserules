@@ -43,6 +43,180 @@ interface Manifest {
   plugins?: unknown;
 }
 
+interface Cli {
+  binary: string;
+  version: string;
+  local: boolean;
+}
+
+type Upgrade =
+  | { scope: 'local'; manager: string; isWorkspaceRoot: boolean }
+  | { scope: 'global'; manager: string };
+
+interface Announcement {
+  version: string;
+  at: string;
+}
+
+/** Mirrors `VersionCheckCache` in `@houserules/api`. */
+interface VersionCheckCache {
+  checkedAt: string;
+  latest: Record<string, string>;
+  announced?: Record<string, Announcement>;
+}
+
+interface Installed {
+  name: string;
+  version: string;
+  upgrade: Upgrade;
+}
+
+/**
+ * update-notifier's skip conditions, as doctor's `isUpdateCheckSkipped` applies them, plus the
+ * config's `versionCheck: false`. CI is `CI`, `CONTINUOUS_INTEGRATION`, or any `CI_*` key,
+ * unless `CI` is `0` or `false`. `__tests__/update-check-cases.ts` holds the cases this and
+ * doctor must agree on.
+ */
+export function isVersionCheckSkipped(
+  env: Record<string, string | undefined>,
+  config: unknown,
+): boolean {
+  if (
+    (config as { versionCheck?: unknown } | undefined)?.versionCheck === false
+  )
+    return true;
+  if ('NO_UPDATE_NOTIFIER' in env) return true;
+  if (env.NODE_ENV === 'test') return true;
+  if (env.CI === '0' || env.CI === 'false') return false;
+  return (
+    'CI' in env ||
+    'CONTINUOUS_INTEGRATION' in env ||
+    Object.keys(env).some((key) => key.startsWith('CI_'))
+  );
+}
+
+/**
+ * True when `latest` is a plain `x.y.z` greater than `installed`. A prerelease `latest` never
+ * counts. An installed prerelease of the same `x.y.z` is behind it.
+ */
+export function isNewer(latest: string, installed: string): boolean {
+  const target = releaseParts(latest);
+  const match = /^(\d+\.\d+\.\d+)(-\S*)?$/.exec(installed);
+  const current = match ? releaseParts(match[1]!) : undefined;
+  if (!target || !current) return false;
+  for (const [index, part] of target.entries()) {
+    const installedPart = current[index]!;
+    if (part !== installedPart) return part > installedPart;
+  }
+  return match?.[2] !== undefined;
+}
+
+/**
+ * The project's package manager in `detect.ts`'s order: the `package.json` `packageManager`
+ * field, then the lockfile, npm when neither names one. Doctor's `cliUpgradeCommand` reads the
+ * same order from `Ctx`, held to it by `__tests__/update-check-cases.ts`.
+ */
+export function localManager(projectDir: string): string {
+  const declared = declaredManager(projectDir);
+  if (declared) return declared;
+  if (existsSync(join(projectDir, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (existsSync(join(projectDir, 'yarn.lock'))) return 'yarn';
+  if (
+    existsSync(join(projectDir, 'bun.lock')) ||
+    existsSync(join(projectDir, 'bun.lockb'))
+  )
+    return 'bun';
+  return 'npm';
+}
+
+/**
+ * The manager whose global directory holds a PATH binary, read from its real path: a `pnpm`
+ * or `.pnpm` segment is pnpm's, a `yarn` or `.yarn` segment yarn's, a `.bun` segment bun's.
+ * npm when none matches.
+ */
+export function globalManager(binaryRealPath: string): string {
+  const segments = binaryRealPath
+    .split(/[\\/]/)
+    .map((segment) => segment.toLowerCase());
+  if (segments.some((segment) => segment === 'pnpm' || segment === '.pnpm'))
+    return 'pnpm';
+  if (segments.some((segment) => segment === 'yarn' || segment === '.yarn'))
+    return 'yarn';
+  if (segments.includes('.bun')) return 'bun';
+  return 'npm';
+}
+
+/** The command that moves `packageName` to `latest`, as doctor's `cliUpgradeCommand` builds it. */
+export function upgradeCommand(packageName: string, upgrade: Upgrade): string {
+  const target = `${packageName}@latest`;
+  if (upgrade.scope === 'global') {
+    if (upgrade.manager === 'pnpm') return `pnpm add -g ${target}`;
+    if (upgrade.manager === 'yarn') return `yarn global add ${target}`;
+    if (upgrade.manager === 'bun') return `bun add -g ${target}`;
+    return `npm install -g ${target}`;
+  }
+  if (upgrade.manager === 'npm') return `npm install -D ${target}`;
+  const workspaceFlag =
+    upgrade.manager === 'pnpm' && upgrade.isWorkspaceRoot ? ' -w' : '';
+  return `${upgrade.manager} add -D${workspaceFlag} ${target}`;
+}
+
+/** The cache when it parses into the contract's shape, else undefined. */
+export function parseCache(raw: unknown): VersionCheckCache | undefined {
+  const cache = raw as Partial<VersionCheckCache> | undefined;
+  if (!cache || typeof cache !== 'object') return undefined;
+  if (typeof cache.checkedAt !== 'string') return undefined;
+  if (!cache.latest || typeof cache.latest !== 'object') return undefined;
+  return cache as VersionCheckCache;
+}
+
+/** True when the cache is missing, unparseable, or its check is a day old or more. */
+export function needsCheck(
+  cache: VersionCheckCache | undefined,
+  now: number,
+): boolean {
+  if (!cache) return true;
+  const checkedAt = Date.parse(cache.checkedAt);
+  if (Number.isNaN(checkedAt)) return true;
+  return now - checkedAt >= VERSION_CHECK_TTL_MS;
+}
+
+/**
+ * One line per package whose cached `latest` is newer than the installed version and was not
+ * announced at that version within the last day, in the order given. Returns the lines and
+ * the `announced` map with each printed line recorded.
+ */
+export function versionNotices(
+  cache: VersionCheckCache,
+  installed: Installed[],
+  now: number,
+): { lines: string[]; announced: Record<string, Announcement> } {
+  const announced = { ...(cache.announced ?? {}) };
+  const lines: string[] = [];
+  for (const installedPackage of installed) {
+    const latest = cache.latest[installedPackage.name];
+    if (
+      typeof latest !== 'string' ||
+      !isNewer(latest, installedPackage.version)
+    )
+      continue;
+    const previous = announced[installedPackage.name];
+    const previousAt = previous ? Date.parse(previous.at) : NaN;
+    if (previous?.version === latest && now - previousAt < VERSION_CHECK_TTL_MS)
+      continue;
+    const label =
+      installedPackage.name === CLI_NAME ? '' : `${installedPackage.name} `;
+    lines.push(
+      `[houserules] ${label}${latest} available (installed ${installedPackage.version}). Upgrade: ${upgradeCommand(installedPackage.name, installedPackage.upgrade)}`,
+    );
+    announced[installedPackage.name] = {
+      version: latest,
+      at: new Date(now).toISOString(),
+    };
+  }
+  return { lines, announced };
+}
+
 function readJson(path: string): unknown {
   try {
     return JSON.parse(readFileSync(path, 'utf8'));
@@ -90,12 +264,6 @@ function spawnedVersion(binary: string): string | undefined {
   const result = spawnSync(binary, ['--version'], { encoding: 'utf8' });
   const match = /\d+\.\d+\.\d+\S*/.exec(result.stdout ?? '');
   return match?.[0];
-}
-
-interface Cli {
-  binary: string;
-  version: string;
-  local: boolean;
 }
 
 /** The CLI that supplies the version and runs the sync, local first, then the PATH one. */
@@ -146,51 +314,11 @@ function isStale(projectDir: string, cliVersion: string): boolean {
   return false;
 }
 
-/**
- * update-notifier's skip conditions, as doctor's `isUpdateCheckSkipped` applies them, plus the
- * config's `versionCheck: false`. CI is `CI`, `CONTINUOUS_INTEGRATION`, or any `CI_*` key,
- * unless `CI` is `0` or `false`. `__tests__/update-check-cases.ts` holds the cases this and
- * doctor must agree on.
- */
-export function isVersionCheckSkipped(
-  env: Record<string, string | undefined>,
-  config: unknown,
-): boolean {
-  if (
-    (config as { versionCheck?: unknown } | undefined)?.versionCheck === false
-  )
-    return true;
-  if ('NO_UPDATE_NOTIFIER' in env) return true;
-  if (env.NODE_ENV === 'test') return true;
-  if (env.CI === '0' || env.CI === 'false') return false;
-  return (
-    'CI' in env ||
-    'CONTINUOUS_INTEGRATION' in env ||
-    Object.keys(env).some((key) => key.startsWith('CI_'))
-  );
-}
-
 function releaseParts(version: string): [number, number, number] | undefined {
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
   return match
     ? [Number(match[1]), Number(match[2]), Number(match[3])]
     : undefined;
-}
-
-/**
- * True when `latest` is a plain `x.y.z` greater than `installed`. A prerelease `latest` never
- * counts. An installed prerelease of the same `x.y.z` is behind it.
- */
-export function isNewer(latest: string, installed: string): boolean {
-  const target = releaseParts(latest);
-  const match = /^(\d+\.\d+\.\d+)(-\S*)?$/.exec(installed);
-  const current = match ? releaseParts(match[1]!) : undefined;
-  if (!target || !current) return false;
-  for (const [index, part] of target.entries()) {
-    const installedPart = current[index]!;
-    if (part !== installedPart) return part > installedPart;
-  }
-  return match?.[2] !== undefined;
 }
 
 /**
@@ -205,134 +333,6 @@ function declaredManager(projectDir: string): string | undefined {
   if (typeof field !== 'string') return undefined;
   const at = field.lastIndexOf('@');
   return at > 0 ? field.slice(0, at) : undefined;
-}
-
-/**
- * The project's package manager in `detect.ts`'s order: the `package.json` `packageManager`
- * field, then the lockfile, npm when neither names one. Doctor's `cliUpgradeCommand` reads the
- * same order from `Ctx`, held to it by `__tests__/update-check-cases.ts`.
- */
-export function localManager(projectDir: string): string {
-  const declared = declaredManager(projectDir);
-  if (declared) return declared;
-  if (existsSync(join(projectDir, 'pnpm-lock.yaml'))) return 'pnpm';
-  if (existsSync(join(projectDir, 'yarn.lock'))) return 'yarn';
-  if (
-    existsSync(join(projectDir, 'bun.lock')) ||
-    existsSync(join(projectDir, 'bun.lockb'))
-  )
-    return 'bun';
-  return 'npm';
-}
-
-/**
- * The manager whose global directory holds a PATH binary, read from its real path: a `pnpm`
- * or `.pnpm` segment is pnpm's, a `yarn` or `.yarn` segment yarn's, a `.bun` segment bun's.
- * npm when none matches.
- */
-export function globalManager(binaryRealPath: string): string {
-  const segments = binaryRealPath
-    .split(/[\\/]/)
-    .map((segment) => segment.toLowerCase());
-  if (segments.some((segment) => segment === 'pnpm' || segment === '.pnpm'))
-    return 'pnpm';
-  if (segments.some((segment) => segment === 'yarn' || segment === '.yarn'))
-    return 'yarn';
-  if (segments.includes('.bun')) return 'bun';
-  return 'npm';
-}
-
-type Upgrade =
-  | { scope: 'local'; manager: string; isWorkspaceRoot: boolean }
-  | { scope: 'global'; manager: string };
-
-/** The command that moves `packageName` to `latest`, as doctor's `cliUpgradeCommand` builds it. */
-export function upgradeCommand(packageName: string, upgrade: Upgrade): string {
-  const target = `${packageName}@latest`;
-  if (upgrade.scope === 'global') {
-    if (upgrade.manager === 'pnpm') return `pnpm add -g ${target}`;
-    if (upgrade.manager === 'yarn') return `yarn global add ${target}`;
-    if (upgrade.manager === 'bun') return `bun add -g ${target}`;
-    return `npm install -g ${target}`;
-  }
-  if (upgrade.manager === 'npm') return `npm install -D ${target}`;
-  const workspaceFlag =
-    upgrade.manager === 'pnpm' && upgrade.isWorkspaceRoot ? ' -w' : '';
-  return `${upgrade.manager} add -D${workspaceFlag} ${target}`;
-}
-
-interface Announcement {
-  version: string;
-  at: string;
-}
-
-/** Mirrors `VersionCheckCache` in `@houserules/api`. */
-interface VersionCheckCache {
-  checkedAt: string;
-  latest: Record<string, string>;
-  announced?: Record<string, Announcement>;
-}
-
-/** The cache when it parses into the contract's shape, else undefined. */
-export function parseCache(raw: unknown): VersionCheckCache | undefined {
-  const cache = raw as Partial<VersionCheckCache> | undefined;
-  if (!cache || typeof cache !== 'object') return undefined;
-  if (typeof cache.checkedAt !== 'string') return undefined;
-  if (!cache.latest || typeof cache.latest !== 'object') return undefined;
-  return cache as VersionCheckCache;
-}
-
-/** True when the cache is missing, unparseable, or its check is a day old or more. */
-export function needsCheck(
-  cache: VersionCheckCache | undefined,
-  now: number,
-): boolean {
-  if (!cache) return true;
-  const checkedAt = Date.parse(cache.checkedAt);
-  if (Number.isNaN(checkedAt)) return true;
-  return now - checkedAt >= VERSION_CHECK_TTL_MS;
-}
-
-interface Installed {
-  name: string;
-  version: string;
-  upgrade: Upgrade;
-}
-
-/**
- * One line per package whose cached `latest` is newer than the installed version and was not
- * announced at that version within the last day, in the order given. Returns the lines and
- * the `announced` map with each printed line recorded.
- */
-export function versionNotices(
-  cache: VersionCheckCache,
-  installed: Installed[],
-  now: number,
-): { lines: string[]; announced: Record<string, Announcement> } {
-  const announced = { ...(cache.announced ?? {}) };
-  const lines: string[] = [];
-  for (const installedPackage of installed) {
-    const latest = cache.latest[installedPackage.name];
-    if (
-      typeof latest !== 'string' ||
-      !isNewer(latest, installedPackage.version)
-    )
-      continue;
-    const previous = announced[installedPackage.name];
-    const previousAt = previous ? Date.parse(previous.at) : NaN;
-    if (previous?.version === latest && now - previousAt < VERSION_CHECK_TTL_MS)
-      continue;
-    const label =
-      installedPackage.name === CLI_NAME ? '' : `${installedPackage.name} `;
-    lines.push(
-      `[houserules] ${label}${latest} available (installed ${installedPackage.version}). Upgrade: ${upgradeCommand(installedPackage.name, installedPackage.upgrade)}`,
-    );
-    announced[installedPackage.name] = {
-      version: latest,
-      at: new Date(now).toISOString(),
-    };
-  }
-  return { lines, announced };
 }
 
 function manifestPlugins(manifest: Manifest | undefined): string[] {

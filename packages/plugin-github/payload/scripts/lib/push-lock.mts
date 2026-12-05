@@ -8,11 +8,6 @@ import {
 } from 'node:fs';
 import { resolve } from 'node:path';
 
-/** The lock a live push holds, so a burst of `SessionEnd` hooks drains the queue once. */
-export function pushLockPath(root: string): string {
-  return resolve(root, '.claude/state/projects-sync.lock');
-}
-
 /**
  * A lock older than this is taken over even when its pid is alive, which covers a recycled pid.
  * The bound comes from `.claude/state/projects-sync.log`. The slowest push it records ran from
@@ -21,9 +16,17 @@ export function pushLockPath(root: string): string {
  */
 export const PUSH_LOCK_STALE_MS = 5 * 60 * 1000;
 
+/** A takeover guard older than this was left by a crashed run, since a takeover takes microseconds. */
+const TAKEOVER_GUARD_STALE_MS = 30 * 1000;
+
 interface PushLockOwner {
   pid: number;
   startedAt: number;
+}
+
+/** The lock a live push holds, so a burst of `SessionEnd` hooks drains the queue once. */
+export function pushLockPath(root: string): string {
+  return resolve(root, '.claude/state/projects-sync.lock');
 }
 
 export function readLockOwner(lockFile: string): PushLockOwner | null {
@@ -68,34 +71,6 @@ export function pushLockIsHeld(lockFile: string): boolean {
   return !pushLockIsStale(lockFile);
 }
 
-function createLockExclusively(lockFile: string): boolean {
-  let fd: number;
-  try {
-    fd = openSync(lockFile, 'wx');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
-    throw error;
-  }
-  try {
-    const owner: PushLockOwner = { pid: process.pid, startedAt: Date.now() };
-    writeFileSync(fd, JSON.stringify(owner));
-  } finally {
-    closeSync(fd);
-  }
-  return true;
-}
-
-/** A takeover guard older than this was left by a crashed run, since a takeover takes microseconds. */
-const TAKEOVER_GUARD_STALE_MS = 30 * 1000;
-
-function removeFile(file: string): void {
-  try {
-    unlinkSync(file);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-}
-
 /**
  * Takes the lock file for this process. Returns false when a live, fresh lock is held, or when
  * another run is taking over or won the takeover of a stale one.
@@ -130,5 +105,30 @@ export function takePushLockFile(lockFile: string): boolean {
     return createLockExclusively(lockFile);
   } finally {
     removeFile(guard);
+  }
+}
+
+function createLockExclusively(lockFile: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(lockFile, 'wx');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
+  }
+  try {
+    const owner: PushLockOwner = { pid: process.pid, startedAt: Date.now() };
+    writeFileSync(fd, JSON.stringify(owner));
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+
+function removeFile(file: string): void {
+  try {
+    unlinkSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
 }

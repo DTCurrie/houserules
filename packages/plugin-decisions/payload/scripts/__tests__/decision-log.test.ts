@@ -18,24 +18,40 @@ const LEDGER = '.claude/ledgers/decisions.jsonl';
 const SURFACE = '.claude/ledgers/DECISIONS.md';
 const PLUGIN_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
-function installDecisions(): string {
-  return useInstalledRepo('pnpm-monorepo', {
-    modules: 'decisions/decisions',
-    plugins: [{ name: PLUGIN_ROOT, alias: 'decisions' }],
-  });
-}
+const INDEX = '.claude/ledgers/decisions.index.json';
+
+const PROJECTS_TOKEN = '.claude/ledgers/.projects.json';
 
 interface LogRecord {
   ts: string;
   id: string;
   action: string;
+  chat: string | null;
   file?: string;
   title?: string;
   supersedes?: string[];
   under?: string;
   scope?: string[];
-  chat: string | null;
   content?: string;
+}
+
+interface IndexEntryFixture {
+  id: string;
+  title: string;
+  body?: string;
+  surface?: string;
+  date?: string;
+  chat?: string | null;
+  scope?: string[];
+  under?: string | null;
+  supersedes?: string[];
+}
+
+function installDecisions(): string {
+  return useInstalledRepo('pnpm-monorepo', {
+    modules: 'decisions/decisions',
+    plugins: [{ name: PLUGIN_ROOT, alias: 'decisions' }],
+  });
 }
 
 function run(root: string, args: string[], input = '') {
@@ -95,20 +111,6 @@ function seedLogAsCompleteHistory(root: string, records: Partial<LogRecord>[]) {
   seedLog(root, records);
 }
 
-const INDEX = '.claude/ledgers/decisions.index.json';
-
-interface IndexEntryFixture {
-  id: string;
-  title: string;
-  body?: string;
-  surface?: string;
-  date?: string;
-  chat?: string | null;
-  scope?: string[];
-  under?: string | null;
-  supersedes?: string[];
-}
-
 function indexEntry(fixture: IndexEntryFixture) {
   return {
     id: fixture.id,
@@ -143,6 +145,38 @@ function seedIndex(root: string, entries: ReturnType<typeof indexEntry>[]) {
       2,
     ) + '\n',
   );
+}
+
+function decideScoped(root: string, scope: string): string {
+  return run(root, [
+    'decide',
+    'SIM',
+    'DECISIONS.md',
+    'scoped decision',
+    'body',
+    '--scope',
+    scope,
+    '--chat=none',
+  ]).stdout.trim();
+}
+
+function seedRenderedSurface(
+  root: string,
+  entries: { id: string; title: string }[],
+) {
+  const header =
+    '# Decisions — repo root\n\nAppend-only decision log. Add entries via `.claude/scripts/decision-log.mjs`.\n\n';
+  const body = entries
+    .map(
+      (e) =>
+        `## [${e.id}] ${e.title}\n\n**Decided:** 2026-01-01 · **Status:** accepted\n\nrendered body\n\n---\n\n`,
+    )
+    .join('');
+  writeFile(root, SURFACE, header + body);
+}
+
+function seedProjectsToken(root: string) {
+  writeFile(root, PROJECTS_TOKEN, JSON.stringify({ projects: [7] }) + '\n');
 }
 
 describe('decision-log.mjs, given a local index of synced decisions', () => {
@@ -245,27 +279,6 @@ describe('decision-log.mjs, given a local index of synced decisions', () => {
     );
   });
 });
-
-const PROJECTS_TOKEN = '.claude/ledgers/.projects.json';
-
-function seedRenderedSurface(
-  root: string,
-  entries: { id: string; title: string }[],
-) {
-  const header =
-    '# Decisions — repo root\n\nAppend-only decision log. Add entries via `.claude/scripts/decision-log.mjs`.\n\n';
-  const body = entries
-    .map(
-      (e) =>
-        `## [${e.id}] ${e.title}\n\n**Decided:** 2026-01-01 · **Status:** accepted\n\nrendered body\n\n---\n\n`,
-    )
-    .join('');
-  writeFile(root, SURFACE, header + body);
-}
-
-function seedProjectsToken(root: string) {
-  writeFile(root, PROJECTS_TOKEN, JSON.stringify({ projects: [7] }) + '\n');
-}
 
 describe('decision-log.mjs decide, given a surface carrying entries the queue does not', () => {
   let root: string;
@@ -1589,19 +1602,6 @@ describe('decision-log.mjs scope', () => {
   beforeEach(() => {
     root = installDecisions();
   });
-
-  function decideScoped(root: string, scope: string): string {
-    return run(root, [
-      'decide',
-      'SIM',
-      'DECISIONS.md',
-      'scoped decision',
-      'body',
-      '--scope',
-      scope,
-      '--chat=none',
-    ]).stdout.trim();
-  }
 
   it('finds a decision scoped to a directory when asked about a file inside it', () => {
     const id = decideScoped(root, 'src/sim');

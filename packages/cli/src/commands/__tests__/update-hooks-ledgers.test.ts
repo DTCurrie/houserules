@@ -30,6 +30,21 @@ import {
   makeLintScriptStale,
 } from './update-test-support.js';
 
+const USER_HOOK = { type: 'command', command: 'node ./my-own-hook.js' };
+const EDITED_VARIANT = {
+  type: 'command',
+  command: 'node .claude/scripts/session-context.mjs --verbose',
+};
+
+/**
+ * The manifest shape as these tests read it, where a body-owned rule's `files` entry is a
+ * `{ body, frontmatter }` pair rather than a single hash string.
+ */
+interface ManifestShape {
+  modules: string[];
+  files: Record<string, string | { body: string; frontmatter: string }>;
+}
+
 /** Plants a per-script PreToolUse guard-bash entry, the pre-dispatch wiring an older install carried. */
 function plantGuardBashEntry(root: string, command: string): void {
   const settings = settingsOf(root);
@@ -42,15 +57,6 @@ function plantGuardBashEntry(root: string, command: string): void {
     join(root, '.claude/settings.json'),
     `${JSON.stringify(settings, null, 2)}\n`,
   );
-}
-
-/**
- * The manifest shape as these tests read it, where a body-owned rule's `files` entry is a
- * `{ body, frontmatter }` pair rather than a single hash string.
- */
-interface ManifestShape {
-  modules: string[];
-  files: Record<string, string | { body: string; frontmatter: string }>;
 }
 
 function plantRetiredHookAlongsideUserHook(
@@ -84,6 +90,101 @@ function plantRetiredHookAlongsideUserHook(
   ];
   writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
   return { retired, settingsPath, manifestPath };
+}
+
+function unwrapped(text: string): string {
+  return text.replace(/\s+/g, ' ');
+}
+
+function skillDests(root: string): string[] {
+  return Object.keys(manifestOf(root).files).filter((dest) =>
+    dest.startsWith('.claude/skills/'),
+  );
+}
+
+function editFile(root: string, dest: string): void {
+  appendFileSync(join(root, dest), '\n<!-- my tweak -->\n');
+}
+
+function plantLegacyPerScriptWiring(repoRoot: string): void {
+  const legacySettings = {
+    ...settingsOf(repoRoot),
+    hooks: {
+      PreToolUse: [
+        {
+          matcher: 'Bash',
+          hooks: [
+            USER_HOOK,
+            {
+              type: 'command',
+              command: hookCommand('guard-bash.mjs', 'guard'),
+              onFailure: 'block',
+            },
+          ],
+        },
+      ],
+      SessionStart: [
+        {
+          hooks: [
+            {
+              type: 'command',
+              command: hookCommand('payload-sync.mjs', 'bootstrap'),
+            },
+            EDITED_VARIANT,
+          ],
+        },
+      ],
+    },
+  };
+  writeFileSync(
+    join(repoRoot, '.claude/settings.json'),
+    `${JSON.stringify(legacySettings, null, 2)}\n`,
+  );
+}
+
+function plantStaleSignatureEntry(
+  root: string,
+  { userEdited = false }: { userEdited?: boolean } = {},
+): { manifestPath: string; settingsPath: string } {
+  const event = 'PreToolUse';
+  const matcher = 'StaleMatcher';
+  const script = 'guard-bash.mjs';
+
+  const settingsPath = join(root, '.claude/settings.json');
+  const settings = settingsOf(root);
+  const stockCommand = hookCommand(script, 'guard');
+  settings.hooks![event] = [
+    ...(settings.hooks![event] ?? []),
+    {
+      matcher,
+      hooks: [
+        {
+          type: 'command',
+          command: userEdited
+            ? `${stockCommand} --my-extra-flag`
+            : stockCommand,
+        },
+      ],
+    },
+  ];
+  writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
+
+  const manifestPath = join(root, '.claude/houserules.manifest.json');
+  const manifest = readJson(manifestPath) as {
+    settings?: {
+      hooks: {
+        event: string;
+        matcher: string | null;
+        script: string | null;
+      }[];
+      permissions: string[];
+    };
+  };
+  manifest.settings ??= { hooks: [], permissions: [] };
+  manifest.settings.hooks.push({ event, matcher, script });
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+
+  return { manifestPath, settingsPath };
 }
 
 describe('update on a ledger .jsonl committed before it was gitignored', () => {
@@ -139,10 +240,6 @@ describe('update on a ledger .jsonl that is already untracked', () => {
 });
 
 describe('update on a repo with a legacy ledger still outside .claude/ledgers', () => {
-  function unwrapped(text: string): string {
-    return text.replace(/\s+/g, ' ');
-  }
-
   it('names the backlog command to run when .claude/backlog.jsonl is still there', () => {
     const root = useInstalledRepo('npm-single');
     writeFileSync(
@@ -251,51 +348,6 @@ describe('migrating a prior houserules hook entry', () => {
     ).toContain('SessionStart');
   });
 });
-
-function plantStaleSignatureEntry(
-  root: string,
-  { userEdited = false }: { userEdited?: boolean } = {},
-): { manifestPath: string; settingsPath: string } {
-  const event = 'PreToolUse';
-  const matcher = 'StaleMatcher';
-  const script = 'guard-bash.mjs';
-
-  const settingsPath = join(root, '.claude/settings.json');
-  const settings = settingsOf(root);
-  const stockCommand = hookCommand(script, 'guard');
-  settings.hooks![event] = [
-    ...(settings.hooks![event] ?? []),
-    {
-      matcher,
-      hooks: [
-        {
-          type: 'command',
-          command: userEdited
-            ? `${stockCommand} --my-extra-flag`
-            : stockCommand,
-        },
-      ],
-    },
-  ];
-  writeFileSync(settingsPath, JSON.stringify(settings, null, 2));
-
-  const manifestPath = join(root, '.claude/houserules.manifest.json');
-  const manifest = readJson(manifestPath) as {
-    settings?: {
-      hooks: {
-        event: string;
-        matcher: string | null;
-        script: string | null;
-      }[];
-      permissions: string[];
-    };
-  };
-  manifest.settings ??= { hooks: [], permissions: [] };
-  manifest.settings.hooks.push({ event, matcher, script });
-  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
-
-  return { manifestPath, settingsPath };
-}
 
 describe('update reconciling a stale but still-recognizable hook entry no current module declares', () => {
   it('drops the entry from settings.json even though its script still ships', () => {
@@ -683,20 +735,6 @@ describe('update on a body-owned rule recorded with a legacy whole-file manifest
 });
 
 describe('update on an edited, ignored houserules file', () => {
-  function unwrapped(text: string): string {
-    return text.replace(/\s+/g, ' ');
-  }
-
-  function skillDests(root: string): string[] {
-    return Object.keys(manifestOf(root).files).filter((dest) =>
-      dest.startsWith('.claude/skills/'),
-    );
-  }
-
-  function editFile(root: string, dest: string): void {
-    appendFileSync(join(root, dest), '\n<!-- my tweak -->\n');
-  }
-
   it('offers eject to keep the edit and a delete-then-update to discard it, never --force', () => {
     const root = useInstalledRepo('pnpm-monorepo', { modules: 'ready,sweep' });
     const [dest] = skillDests(root);
@@ -786,48 +824,7 @@ describe('update on an edited, ignored houserules file', () => {
 });
 
 describe('update over an install wired with one settings entry per script', () => {
-  const USER_HOOK = { type: 'command', command: 'node ./my-own-hook.js' };
-  const EDITED_VARIANT = {
-    type: 'command',
-    command: 'node .claude/scripts/session-context.mjs --verbose',
-  };
   let root: string;
-
-  function plantLegacyPerScriptWiring(repoRoot: string): void {
-    const legacySettings = {
-      ...settingsOf(repoRoot),
-      hooks: {
-        PreToolUse: [
-          {
-            matcher: 'Bash',
-            hooks: [
-              USER_HOOK,
-              {
-                type: 'command',
-                command: hookCommand('guard-bash.mjs', 'guard'),
-                onFailure: 'block',
-              },
-            ],
-          },
-        ],
-        SessionStart: [
-          {
-            hooks: [
-              {
-                type: 'command',
-                command: hookCommand('payload-sync.mjs', 'bootstrap'),
-              },
-              EDITED_VARIANT,
-            ],
-          },
-        ],
-      },
-    };
-    writeFileSync(
-      join(repoRoot, '.claude/settings.json'),
-      `${JSON.stringify(legacySettings, null, 2)}\n`,
-    );
-  }
 
   beforeEach(() => {
     root = useRepo('npm-single');

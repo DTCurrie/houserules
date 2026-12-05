@@ -14,8 +14,14 @@ import { join } from 'node:path';
 /** The command the `prepare` script runs. */
 export const PREPARE_COMMAND = 'houserules update --sync';
 
+/** The repo-relative path the plan reads and writes. */
+export const PACKAGE_JSON = 'package.json';
+
 /** The joiner used when appending {@link PREPARE_COMMAND} to an existing `prepare` script. */
 const PREPARE_JOINER = ' && ';
+
+const CLI_PACKAGE = '@houserules/cli';
+const DEFAULT_INDENT = 2;
 
 /**
  * What planning found in the root `package.json`, and what applying would do.
@@ -40,46 +46,6 @@ export type PrepareScriptPlan =
   | { kind: 'wired'; current: string }
   | { kind: 'add'; after: string; text: string }
   | { kind: 'append'; before: string; after: string; text: string };
-
-/** The repo-relative path the plan reads and writes. */
-export const PACKAGE_JSON = 'package.json';
-
-const CLI_PACKAGE = '@houserules/cli';
-const DEFAULT_INDENT = 2;
-
-function hasCliDependency(manifest: Record<string, unknown>): boolean {
-  return [manifest.dependencies, manifest.devDependencies].some(
-    (group) =>
-      typeof group === 'object' &&
-      group !== null &&
-      CLI_PACKAGE in (group as Record<string, unknown>),
-  );
-}
-
-function detectIndent(raw: string): string | number {
-  const match = /^([ \t]+)\S/m.exec(raw);
-  if (!match) return DEFAULT_INDENT;
-  return match[1]!.startsWith('\t') ? '\t' : match[1]!.length;
-}
-
-function withPrepare(
-  raw: string,
-  manifest: Record<string, unknown>,
-  prepare: string,
-): string {
-  const scripts =
-    typeof manifest.scripts === 'object' && manifest.scripts !== null
-      ? (manifest.scripts as Record<string, unknown>)
-      : {};
-  scripts.prepare = prepare;
-  manifest.scripts = scripts;
-  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
-  const body = JSON.stringify(manifest, null, detectIndent(raw)).replace(
-    /\n/g,
-    eol,
-  );
-  return /\n$/.test(raw) ? body + eol : body;
-}
 
 /** Reads `<root>/package.json` and decides what the `prepare` edit would be. Never writes. */
 export function planPrepareScript(root: string): PrepareScriptPlan {
@@ -132,4 +98,38 @@ export function applyPrepareScript(
   if (plan.kind !== 'add' && plan.kind !== 'append') return false;
   writeFileSync(join(root, PACKAGE_JSON), plan.text);
   return true;
+}
+
+function hasCliDependency(manifest: Record<string, unknown>): boolean {
+  return [manifest.dependencies, manifest.devDependencies].some(
+    (group) =>
+      typeof group === 'object' &&
+      group !== null &&
+      CLI_PACKAGE in (group as Record<string, unknown>),
+  );
+}
+
+function detectIndent(raw: string): string | number {
+  const match = /^([ \t]+)\S/m.exec(raw);
+  if (!match) return DEFAULT_INDENT;
+  return match[1]!.startsWith('\t') ? '\t' : match[1]!.length;
+}
+
+function withPrepare(
+  raw: string,
+  manifest: Record<string, unknown>,
+  prepare: string,
+): string {
+  const scripts =
+    typeof manifest.scripts === 'object' && manifest.scripts !== null
+      ? (manifest.scripts as Record<string, unknown>)
+      : {};
+  scripts.prepare = prepare;
+  manifest.scripts = scripts;
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  const body = JSON.stringify(manifest, null, detectIndent(raw)).replace(
+    /\n/g,
+    eol,
+  );
+  return /\n$/.test(raw) ? body + eol : body;
 }

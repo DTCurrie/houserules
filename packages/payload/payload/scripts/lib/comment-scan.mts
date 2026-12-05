@@ -1,24 +1,8 @@
 /**
- * A single comment found in JS/TS source.
- *
- * `text` is the raw source slice including its delimiters (`//`, `/* ... *\/`), so a caller
- * can inspect the exact bytes rather than a re-derived body.
- */
-export interface Comment {
-  text: string;
-  /** 1-indexed line the comment starts on. */
-  line: number;
-  kind: 'line' | 'block' | 'tsdoc';
-}
-
-type Frame =
-  { kind: 'template' } | { kind: 'interpolation'; braceDepth: number };
-
-/**
  * Keywords after which a following `/` starts an expression, so it is a regex, not division.
  * `return x /y/.test(z)/2` is legal but rare, and this list favors the common case.
  */
-const REGEX_ALLOWED_AFTER = new Set([
+const REGEX_ALLOWED_AFTER: ReadonlySet<string> = new Set([
   'return',
   'typeof',
   'instanceof',
@@ -40,47 +24,21 @@ const IDENTIFIER_PART = /[A-Za-z0-9_$]/;
 const DIGIT = /[0-9]/;
 const NUMBER_PART = /[0-9.eExXa-fA-FoObB_]/;
 
-function classifyBlock(raw: string): 'block' | 'tsdoc' {
-  if (raw === '/**/') return 'block';
-  if (!raw.startsWith('/**')) return 'block';
-  if (raw.startsWith('/***')) return 'block';
-  return 'tsdoc';
+/**
+ * A single comment found in JS/TS source.
+ *
+ * `text` is the raw source slice including its delimiters (`//`, `/* ... *\/`), so a caller
+ * can inspect the exact bytes rather than a re-derived body.
+ */
+export interface Comment {
+  text: string;
+  /** 1-indexed line the comment starts on. */
+  line: number;
+  kind: 'line' | 'block' | 'tsdoc';
 }
 
-/**
- * Scans a JS/TS regex literal starting at the opening `/` and returns the index past its
- * closing delimiter and flags, or null when it cannot be a valid regex literal (an
- * unterminated one, since JS regex literals cannot span a line).
- */
-function scanRegexLiteral(source: string, start: number): number | null {
-  let i = start + 1;
-  let inClass = false;
-  while (i < source.length) {
-    const ch = source[i];
-    if (ch === '\n') return null;
-    if (ch === '\\') {
-      i += 2;
-      continue;
-    }
-    if (ch === '[') {
-      inClass = true;
-      i++;
-      continue;
-    }
-    if (ch === ']') {
-      inClass = false;
-      i++;
-      continue;
-    }
-    if (ch === '/' && !inClass) {
-      i++;
-      while (i < source.length && /[a-zA-Z]/.test(source[i]!)) i++;
-      return i;
-    }
-    i++;
-  }
-  return null;
-}
+type Frame =
+  { kind: 'template' } | { kind: 'interpolation'; braceDepth: number };
 
 /**
  * Extracts every `//` and `/* *\/` comment from JS/TS source, without misreading comment-like
@@ -268,4 +226,46 @@ export function scanComments(source: string): Comment[] {
   }
 
   return comments;
+}
+
+function classifyBlock(raw: string): 'block' | 'tsdoc' {
+  if (raw === '/**/') return 'block';
+  if (!raw.startsWith('/**')) return 'block';
+  if (raw.startsWith('/***')) return 'block';
+  return 'tsdoc';
+}
+
+/**
+ * Scans a JS/TS regex literal starting at the opening `/` and returns the index past its
+ * closing delimiter and flags, or null when it cannot be a valid regex literal (an
+ * unterminated one, since JS regex literals cannot span a line).
+ */
+function scanRegexLiteral(source: string, start: number): number | null {
+  let i = start + 1;
+  let inClass = false;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === '\n') return null;
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      i++;
+      continue;
+    }
+    if (ch === ']') {
+      inClass = false;
+      i++;
+      continue;
+    }
+    if (ch === '/' && !inClass) {
+      i++;
+      while (i < source.length && /[a-zA-Z]/.test(source[i]!)) i++;
+      return i;
+    }
+    i++;
+  }
+  return null;
 }

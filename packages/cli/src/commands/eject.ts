@@ -13,7 +13,7 @@ import { installedModuleIds } from '../installed-modules.js';
 import { closeSelection } from '../module-requires.js';
 import { ejectableDests } from '../modules/payload-gitignore.js';
 import {
-  MODULES,
+  builtInModules,
   buildPlan,
   computeEffects,
   configOwnership,
@@ -34,6 +34,95 @@ interface EjectOptions {
   dryRun: boolean;
   /** Never open the picker: a directory or a bare run refuses and lists its files. */
   yes: boolean;
+}
+
+type Verdict = { dest: string } | { refusal: string };
+
+interface Ownership {
+  ctx: Ctx;
+  config: HouseConfig;
+  answers: Answers;
+  registry: ReturnType<typeof buildRegistry>;
+  owned: Set<string>;
+  ejectable: Set<string>;
+  ejected: Set<string>;
+}
+
+interface Selection {
+  dests: string[];
+  refusals: string[];
+  /** A directory, or a bare run, to pick from once no path has been refused. */
+  pickers: { head: string; candidates: string[] }[];
+}
+
+/**
+ * `houserules eject [path...]`: takes ownership of installed files so a team can commit and
+ * share a customized copy, and `--undo` hands them back. A directory, or no path, opens a
+ * picker over the files eject accepts there, and `yes` refuses and lists them instead.
+ *
+ * Every path is validated, every pick made, and every write prepared before anything changes,
+ * so a refused path leaves the config, the `.claude/.gitignore` block, and the git index as
+ * they were. The only index write is `--undo` untracking a dest git tracks, staged and never
+ * committed.
+ *
+ * @returns The exit code.
+ */
+export async function eject(
+  dir: string,
+  paths: string[],
+  options: EjectOptions,
+  kitVersion: string,
+): Promise<number> {
+  const root = resolve(dir);
+  const { shouldUndo, dryRun } = options;
+  const ownership = readOwnership(root);
+  if (typeof ownership === 'number') return ownership;
+
+  const selection = selectPaths(root, paths, options, ownership);
+  if (selection.refusals.length) {
+    for (const refusal of selection.refusals) console.error(refusal);
+    console.error('Nothing changed.');
+    return 1;
+  }
+  const dests = [...selection.dests];
+  for (const { head, candidates } of selection.pickers) {
+    for (const dest of await selectFiles(candidates, head)) {
+      if (!dests.includes(dest)) dests.push(dest);
+    }
+  }
+
+  const { ejected } = ownership;
+  const next = nextEjected(ejected, dests, shouldUndo);
+  if (next.length === ejected.size && next.every((dest) => ejected.has(dest))) {
+    console.log(
+      shouldUndo
+        ? 'Nothing to undo. None of those files is ejected.'
+        : 'Already ejected. Nothing changed.',
+    );
+    return 0;
+  }
+  if (dryRun) {
+    console.log(
+      `Dry run. Would ${shouldUndo ? 'return' : 'eject'}: ${dests.join(', ')}`,
+    );
+    return 0;
+  }
+
+  // Staged before anything is written, so a refusal from git leaves the tree untouched.
+  const tracked = shouldUndo
+    ? dests.filter((dest) => isInIndex(root, dest))
+    : [];
+  if (tracked.length && !untrackFromIndex(root, tracked)) {
+    console.error(
+      `git refused to untrack ${tracked.join(', ')}. Nothing changed.`,
+    );
+    return 1;
+  }
+  writeEjected(root, ownership, next, kitVersion);
+
+  if (shouldUndo) printUndoReport(root, dests, tracked);
+  else printEjectReport(dests);
+  return 0;
 }
 
 function toPosix(path: string): string {
@@ -99,18 +188,6 @@ function listRefusal(head: string, candidates: string[]): string {
     : `${head} No file can be named here.`;
 }
 
-type Verdict = { dest: string } | { refusal: string };
-
-interface Ownership {
-  ctx: Ctx;
-  config: HouseConfig;
-  answers: Answers;
-  registry: ReturnType<typeof buildRegistry>;
-  owned: Set<string>;
-  ejectable: Set<string>;
-  ejected: Set<string>;
-}
-
 function judgeEject(
   root: string,
   path: string,
@@ -173,7 +250,7 @@ function candidatesUnder(
 }
 
 function planOwnership(root: string, ctx: Ctx, config: HouseConfig): Ownership {
-  const registry = buildRegistry(root, config, MODULES);
+  const registry = buildRegistry(root, config, builtInModules);
   const recorded = installedModuleIds(config, ctx.claude.manifest) ?? ['core'];
   const closed = closeSelection(
     registry,
@@ -200,13 +277,6 @@ function planOwnership(root: string, ctx: Ctx, config: HouseConfig): Ownership {
     ejectable: ejectableDests(ctx, actions),
     ejected: new Set(config.ejected ?? []),
   };
-}
-
-interface Selection {
-  dests: string[];
-  refusals: string[];
-  /** A directory, or a bare run, to pick from once no path has been refused. */
-  pickers: { head: string; candidates: string[] }[];
 }
 
 /** Judges every path. A directory or a bare run becomes a picker, or a refusal under `yes`. */
@@ -351,74 +421,4 @@ function readOwnership(root: string): Ownership | number {
     }
     throw error;
   }
-}
-
-/**
- * `houserules eject [path...]`: takes ownership of installed files so a team can commit and
- * share a customized copy, and `--undo` hands them back. A directory, or no path, opens a
- * picker over the files eject accepts there, and `yes` refuses and lists them instead.
- *
- * Every path is validated, every pick made, and every write prepared before anything changes,
- * so a refused path leaves the config, the `.claude/.gitignore` block, and the git index as
- * they were. The only index write is `--undo` untracking a dest git tracks, staged and never
- * committed.
- *
- * @returns The exit code.
- */
-export async function eject(
-  dir: string,
-  paths: string[],
-  options: EjectOptions,
-  kitVersion: string,
-): Promise<number> {
-  const root = resolve(dir);
-  const { shouldUndo, dryRun } = options;
-  const ownership = readOwnership(root);
-  if (typeof ownership === 'number') return ownership;
-
-  const selection = selectPaths(root, paths, options, ownership);
-  if (selection.refusals.length) {
-    for (const refusal of selection.refusals) console.error(refusal);
-    console.error('Nothing changed.');
-    return 1;
-  }
-  const dests = [...selection.dests];
-  for (const { head, candidates } of selection.pickers) {
-    for (const dest of await selectFiles(candidates, head)) {
-      if (!dests.includes(dest)) dests.push(dest);
-    }
-  }
-
-  const { ejected } = ownership;
-  const next = nextEjected(ejected, dests, shouldUndo);
-  if (next.length === ejected.size && next.every((dest) => ejected.has(dest))) {
-    console.log(
-      shouldUndo
-        ? 'Nothing to undo. None of those files is ejected.'
-        : 'Already ejected. Nothing changed.',
-    );
-    return 0;
-  }
-  if (dryRun) {
-    console.log(
-      `Dry run. Would ${shouldUndo ? 'return' : 'eject'}: ${dests.join(', ')}`,
-    );
-    return 0;
-  }
-
-  // Staged before anything is written, so a refusal from git leaves the tree untouched.
-  const tracked = shouldUndo
-    ? dests.filter((dest) => isInIndex(root, dest))
-    : [];
-  if (tracked.length && !untrackFromIndex(root, tracked)) {
-    console.error(
-      `git refused to untrack ${tracked.join(', ')}. Nothing changed.`,
-    );
-    return 1;
-  }
-  writeEjected(root, ownership, next, kitVersion);
-
-  if (shouldUndo) printUndoReport(root, dests, tracked);
-  else printEjectReport(dests);
-  return 0;
 }

@@ -4,18 +4,18 @@ import type { Corpus } from './transcript-events.js';
 import { skillFires } from './transcript-events.js';
 import { renderTable } from './render-table.js';
 
-interface SkillCount {
-  skill: string;
-  model: number;
-  user: number;
-}
-
 export interface SkillAdoptionReport {
   counts: SkillCount[];
   installed: string[];
   dead: string[];
   toolsetActiveSessions: number;
   totalSessions: number;
+}
+
+interface SkillCount {
+  skill: string;
+  model: number;
+  user: number;
 }
 
 export function computeSkillAdoption(

@@ -11,8 +11,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { onTestFinished } from 'vitest';
 
-const requireFromHere = createRequire(import.meta.url);
-
 /** The default entry stylesheet: the import Tailwind repos start from, plus a small theme. */
 export const DEFAULT_ENTRY_CSS = `@import "tailwindcss";
 
@@ -22,6 +20,11 @@ export const DEFAULT_ENTRY_CSS = `@import "tailwindcss";
   --spacing: 0.25rem;
 }
 `;
+
+const requireFromHere = createRequire(import.meta.url);
+
+/** The version the staged repos report, a known literal for version and readout assertions. */
+const STAGED_TAILWIND_VERSION = '4.1.0';
 
 export interface TailwindRepoOptions {
   /** Contents of the entry stylesheet. */
@@ -33,23 +36,6 @@ export interface TailwindRepoOptions {
    * of Tailwind without the scanning half and the two detections must stay independent.
    */
   withOxide?: boolean;
-}
-
-function linkPackage(root: string, packageName: string): void {
-  const manifest = requireFromHere.resolve(`${packageName}/package.json`);
-  const destination = join(root, 'node_modules', packageName);
-  mkdirSync(dirname(destination), { recursive: true });
-  symlinkSync(dirname(manifest), destination, 'dir');
-}
-
-function makeRepo(prefix: string): string {
-  const root = mkdtempSync(join(tmpdir(), prefix));
-  writeFileSync(
-    join(root, 'package.json'),
-    `${JSON.stringify({ name: 'fixture', private: true, type: 'module' }, null, 2)}\n`,
-  );
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  return root;
 }
 
 /**
@@ -71,9 +57,6 @@ export function useTailwindRepo(options: TailwindRepoOptions = {}): string {
   writeFileSync(cssPath, options.css ?? DEFAULT_ENTRY_CSS);
   return root;
 }
-
-/** The version the staged repos report, a known literal for version and readout assertions. */
-const STAGED_TAILWIND_VERSION = '4.1.0';
 
 /**
  * A synthetic repo whose Tailwind packages are written out at `STAGED_TAILWIND_VERSION`, with
@@ -133,12 +116,6 @@ export function addPackage(
   }
 }
 
-function copyRealPackage(destination: string, packageName: string): void {
-  const manifest = requireFromHere.resolve(`${packageName}/package.json`);
-  mkdirSync(dirname(destination), { recursive: true });
-  cpSync(dirname(manifest), destination, { recursive: true });
-}
-
 /**
  * A synthetic repo shaped like pnpm's strict layout: only `anchor` is linked at the top
  * level, and `@tailwindcss/oxide` sits beside it inside the `.pnpm` virtual store, reachable
@@ -187,4 +164,27 @@ export function usePnpmTailwindRepo(
   mkdirSync(dirname(cssPath), { recursive: true });
   writeFileSync(cssPath, DEFAULT_ENTRY_CSS);
   return root;
+}
+
+function linkPackage(root: string, packageName: string): void {
+  const manifest = requireFromHere.resolve(`${packageName}/package.json`);
+  const destination = join(root, 'node_modules', packageName);
+  mkdirSync(dirname(destination), { recursive: true });
+  symlinkSync(dirname(manifest), destination, 'dir');
+}
+
+function makeRepo(prefix: string): string {
+  const root = mkdtempSync(join(tmpdir(), prefix));
+  writeFileSync(
+    join(root, 'package.json'),
+    `${JSON.stringify({ name: 'fixture', private: true, type: 'module' }, null, 2)}\n`,
+  );
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+function copyRealPackage(destination: string, packageName: string): void {
+  const manifest = requireFromHere.resolve(`${packageName}/package.json`);
+  mkdirSync(dirname(destination), { recursive: true });
+  cpSync(dirname(manifest), destination, { recursive: true });
 }

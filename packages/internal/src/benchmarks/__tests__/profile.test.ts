@@ -12,16 +12,6 @@ const HOT_FIXTURE = fileURLToPath(
 const GIT_SHA_LENGTH = 40;
 const FAKE_SHA = 'f'.repeat(GIT_SHA_LENGTH);
 const scratch = mkdtempSync(join(tmpdir(), 'bench-profile-test-'));
-after(() => rmSync(scratch, { recursive: true, force: true }));
-
-function frame(
-  id: number,
-  functionName: string,
-  url: string,
-  lineNumber: number,
-) {
-  return { id, callFrame: { functionName, url, lineNumber } };
-}
 
 // Sample i is charged timeDeltas[i + 1] microseconds, and the last sample is charged nothing.
 const HAND_PROFILE = {
@@ -33,6 +23,16 @@ const HAND_PROFILE = {
   samples: [2, 3, 2, 2],
   timeDeltas: [5000, 1000, 2000, 3000, 4000],
 };
+
+function frame(
+  id: number,
+  functionName: string,
+  url: string,
+  lineNumber: number,
+) {
+  return { id, callFrame: { functionName, url, lineNumber } };
+}
+after(() => rmSync(scratch, { recursive: true, force: true }));
 
 describe('selfTimeByFrame', () => {
   it('charges each sample the following delta and merges nodes by frame', () => {

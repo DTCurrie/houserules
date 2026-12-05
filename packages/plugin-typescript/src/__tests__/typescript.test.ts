@@ -15,6 +15,11 @@ function ruleBody(ruleText: string): string {
   return match ? ruleText.slice(match[0].length) : ruleText;
 }
 
+function globAppearsIn(source: string, extension: string): boolean {
+  const escaped = extension.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`\\*\\*/\\*${escaped}(?![A-Za-z])`).test(source);
+}
+
 describe('typescript', () => {
   it('installs a path-scoped rule that stays out of the always-loaded surface', () => {
     const root = useInstalledRepo('pnpm-monorepo', {
@@ -215,8 +220,3 @@ describe('typescript', () => {
     ).toEqual([]);
   });
 });
-
-function globAppearsIn(source: string, extension: string): boolean {
-  const escaped = extension.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`\\*\\*/\\*${escaped}(?![A-Za-z])`).test(source);
-}

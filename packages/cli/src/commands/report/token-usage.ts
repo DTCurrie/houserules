@@ -2,27 +2,6 @@ import type { Corpus, FileUsage, UsageSlice } from './transcript-events.js';
 import { computeListPrice } from './model-prices.js';
 import { REAL_SUBAGENT_USAGE_FROM } from './transcript-events.js';
 
-interface TokenTotals {
-  turns: number;
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  /** The 1-hour TTL part of `cacheWrite`. Absent in a document exported before the field existed. */
-  cacheWrite1h?: number;
-  toolResults: number;
-  models: string[];
-  sidechainTurns: number;
-  skippedLines: number;
-  excludedPlaceholderRecords: number;
-}
-
-export interface TokenUsageReport {
-  files: FileUsage[];
-  totals: TokenTotals;
-  unreadableFileCount: number;
-}
-
 // Anthropic cache multipliers relative to base input price: a cache READ bills at
 // ~0.1×, a 5-minute cache WRITE at 1.25×, a 1-hour one at 2×. Output is a different
 // axis, reported separately.
@@ -30,11 +9,28 @@ const CACHE_READ_WEIGHT = 0.1;
 const CACHE_WRITE_WEIGHT = 1.25;
 const CACHE_WRITE_1H_WEIGHT = 2;
 
-function n(x: number) {
-  return x.toLocaleString('en-US');
+const MS_PER_MINUTE = 60_000;
+const MINUTES_PER_HOUR = 60;
+
+export interface TokenUsageReport {
+  files: FileUsage[];
+  totals: TokenTotals;
+  unreadableFileCount: number;
 }
-function pct(num: number, den: number) {
-  return den ? `${Math.round((num / den) * 100)}%` : '0%';
+
+interface TokenTotals {
+  turns: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  toolResults: number;
+  models: string[];
+  sidechainTurns: number;
+  skippedLines: number;
+  excludedPlaceholderRecords: number;
+  /** The 1-hour TTL part of `cacheWrite`. Absent in a document exported before the field existed. */
+  cacheWrite1h?: number;
 }
 
 /**
@@ -55,20 +51,6 @@ export function weightedInput(a: {
       write1h * CACHE_WRITE_1H_WEIGHT +
       a.cacheRead * CACHE_READ_WEIGHT,
   );
-}
-
-const MS_PER_MINUTE = 60_000;
-const MINUTES_PER_HOUR = 60;
-
-function formatWallClock(durationMs: number): string {
-  const minutes = Math.floor(durationMs / MS_PER_MINUTE);
-  if (minutes < 1) return '<1m';
-  if (minutes < MINUTES_PER_HOUR) return `${minutes}m`;
-  return `${Math.floor(minutes / MINUTES_PER_HOUR)}h ${minutes % MINUTES_PER_HOUR}m`;
-}
-
-function sliceCounts(slice: UsageSlice) {
-  return `weighted-in ${n(weightedInput(slice))} out ${n(slice.output)}`;
 }
 
 export function computeTokenUsage(corpus: Corpus): TokenUsageReport {
@@ -120,6 +102,24 @@ export function renderTokenUsage(report: TokenUsageReport): string[] {
   lines.push('');
   lines.push('-- totals --');
   return lines.concat(renderTotals(report));
+}
+
+function n(x: number) {
+  return x.toLocaleString('en-US');
+}
+function pct(num: number, den: number) {
+  return den ? `${Math.round((num / den) * 100)}%` : '0%';
+}
+
+function formatWallClock(durationMs: number): string {
+  const minutes = Math.floor(durationMs / MS_PER_MINUTE);
+  if (minutes < 1) return '<1m';
+  if (minutes < MINUTES_PER_HOUR) return `${minutes}m`;
+  return `${Math.floor(minutes / MINUTES_PER_HOUR)}h ${minutes % MINUTES_PER_HOUR}m`;
+}
+
+function sliceCounts(slice: UsageSlice) {
+  return `weighted-in ${n(weightedInput(slice))} out ${n(slice.output)}`;
 }
 
 /** One session's row, its wall-clock tail, its origin line, and its by-model line. */

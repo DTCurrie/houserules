@@ -26,7 +26,7 @@ import {
   resolveRecordedModuleIds,
 } from '../retired-modules.js';
 import {
-  MODULES,
+  builtInModules,
   buildPlan,
   computeEffects,
   computePrune,
@@ -75,11 +75,57 @@ const LEGACY_BACKUP_DESTS = [
   '.claude/houserules.config.json',
 ];
 
+const CONFIG_DEST = '.claude/houserules.config.json';
+const PAYLOAD_GITIGNORE_DEST = '.claude/.gitignore';
+
+const SYNC_PREFIX = '[houserules]';
+
 interface LegacyBackupMove {
   from: string;
   to: string;
   /** False when a backup already sits at the new location, so the stray file is kept. */
   movable: boolean;
+}
+
+/** What the payload migration settled on before anything was written. */
+interface PayloadMigration {
+  /** The edited dests this run ejects, sorted. Empty when force applies. */
+  ejected: string[];
+  /** Rule id to the trimmed `paths:` this run moves into the config. */
+  rulePaths: Record<string, string[]>;
+  /** The dests this run removes from the index, the manifest included when git tracks it. */
+  untrack: string[];
+  /** A mass-misread or manifest finding was shown, which already offered `--force`. */
+  wasFindingShown: boolean;
+}
+
+type MigrationAnswer =
+  { force: boolean; wasFindingShown: boolean } | { failure: string };
+
+/** What one update run did, for `--sync` to fold into its single line. */
+interface UpdateOutcome {
+  code: number;
+  /** Files written or deleted, the manifest included. A dry run counts what it would write. */
+  written: number;
+  /** Locally edited files left as they were, refreshed and retired ones alike. */
+  kept: number;
+  /** How many of the kept files are ignored and not ejected, so `eject` could keep them. */
+  keptIgnored?: number;
+  /** The first line of the message that failed the run, when it failed. */
+  failure?: string;
+}
+
+/**
+ * Refreshes kit-owned files to houserules version. Local edits are honored, so a manifest
+ * hash mismatch skips the file unless `--force`. Files and hooks the current houserules no
+ * longer ships are pruned when they are kit-owned and unmodified. Genuinely-new default
+ * modules are advertised, never auto-enabled.
+ *
+ * With `flags.sync` the run is unattended: see {@link syncUpdate}.
+ */
+export async function update(dir: string, flags: Flags): Promise<number> {
+  if (flags.sync) return syncUpdate(dir, flags);
+  return (await runUpdate(resolve(dir), flags)).code;
 }
 
 /** Pre-relocation `<dest>.bak` files still beside their dest, and where each would go. */
@@ -378,9 +424,6 @@ function foldReconciledSettings(
   );
 }
 
-const CONFIG_DEST = '.claude/houserules.config.json';
-const PAYLOAD_GITIGNORE_DEST = '.claude/.gitignore';
-
 /**
  * Folds `keys` into core's own `houserules.config.json` seed: each key joins its `managedKeys`,
  * and its full next value joins its `content`. The payload migration writes `ejected` and
@@ -402,21 +445,6 @@ function extendConfigSeed(
     };
   });
 }
-
-/** What the payload migration settled on before anything was written. */
-interface PayloadMigration {
-  /** The edited dests this run ejects, sorted. Empty when force applies. */
-  ejected: string[];
-  /** Rule id to the trimmed `paths:` this run moves into the config. */
-  rulePaths: Record<string, string[]>;
-  /** The dests this run removes from the index, the manifest included when git tracks it. */
-  untrack: string[];
-  /** A mass-misread or manifest finding was shown, which already offered `--force`. */
-  wasFindingShown: boolean;
-}
-
-type MigrationAnswer =
-  { force: boolean; wasFindingShown: boolean } | { failure: string };
 
 /**
  * Resolves the pre-verify findings into one answer. A staged or unmerged path always stops.
@@ -507,20 +535,22 @@ function filesToStage(
   const ignoredDirs = selfIgnoredDirs(
     planResult.effects.map((effect) => effect.action),
   );
+  function isInIgnoredDir(dest: string): boolean {
+    for (const dir of ignoredDirs) if (dest.startsWith(`${dir}/`)) return true;
+    return false;
+  }
   const first = [PAYLOAD_GITIGNORE_DEST, CONFIG_DEST];
   const rest = writtenDests.filter(
     (dest) =>
       !first.includes(dest) &&
       dest !== MANIFEST_PATH &&
       !ignored.has(dest) &&
-      !ignoredDirs.some((dir) => dest.startsWith(`${dir}/`)),
+      !isInIgnoredDir(dest),
   );
   // A tracked file this run deletes stays an unstaged deletion until `git add` names it.
   const deleted = trackedAmong(
     root,
-    deletedDests.filter(
-      (dest) => !ignoredDirs.some((dir) => dest.startsWith(`${dir}/`)),
-    ),
+    deletedDests.filter((dest) => !isInIgnoredDir(dest)),
   );
   return [...first, ...[...new Set([...rest, ...deleted])].sort()];
 }
@@ -556,19 +586,6 @@ function reportMigration(
   ui.message(lines.join('\n'));
 }
 
-/** What one update run did, for `--sync` to fold into its single line. */
-interface UpdateOutcome {
-  code: number;
-  /** Files written or deleted, the manifest included. A dry run counts what it would write. */
-  written: number;
-  /** Locally edited files left as they were, refreshed and retired ones alike. */
-  kept: number;
-  /** How many of the kept files are ignored and not ejected, so `eject` could keep them. */
-  keptIgnored?: number;
-  /** The first line of the message that failed the run, when it failed. */
-  failure?: string;
-}
-
 function failed(code: number, message: string): UpdateOutcome {
   console.error(message);
   return {
@@ -578,21 +595,6 @@ function failed(code: number, message: string): UpdateOutcome {
     failure: message.split('\n').find((line) => line.trim()) ?? message,
   };
 }
-
-/**
- * Refreshes kit-owned files to houserules version. Local edits are honored, so a manifest
- * hash mismatch skips the file unless `--force`. Files and hooks the current houserules no
- * longer ships are pruned when they are kit-owned and unmodified. Genuinely-new default
- * modules are advertised, never auto-enabled.
- *
- * With `flags.sync` the run is unattended: see {@link syncUpdate}.
- */
-export async function update(dir: string, flags: Flags): Promise<number> {
-  if (flags.sync) return syncUpdate(dir, flags);
-  return (await runUpdate(resolve(dir), flags)).code;
-}
-
-const SYNC_PREFIX = '[houserules]';
 
 /**
  * `update --sync`, run from a hook or the `prepare` script where nobody is watching. It
@@ -767,7 +769,7 @@ async function runUpdate(root: string, flags: Flags): Promise<UpdateOutcome> {
       );
     }
   }
-  const registry = buildRegistry(root, ctx.claude.houseConfig, MODULES);
+  const registry = buildRegistry(root, ctx.claude.houseConfig, builtInModules);
   const manifest = ctx.claude.manifest;
   if (!manifest && !installedModuleIds(ctx.claude.houseConfig, null)) {
     return failed(
@@ -909,10 +911,12 @@ async function runUpdate(root: string, flags: Flags): Promise<UpdateOutcome> {
 
   if (prune.deletes.length || prune.kept.length || prune.ejected.length) {
     const lines: string[] = [];
-    for (const d of prune.deletes)
-      lines.push(
-        `- ${d.dest}${d.gone ? ' (already gone — dropped from manifest)' : d.modified ? ' (was locally edited; --force removed it)' : ''}`,
-      );
+    for (const d of prune.deletes) {
+      let note = '';
+      if (d.gone) note = ' (already gone — dropped from manifest)';
+      else if (d.modified) note = ' (was locally edited; --force removed it)';
+      lines.push(`- ${d.dest}${note}`);
+    }
     for (const k of prune.kept)
       lines.push(
         `! ${k} — retired, but locally edited: kept (--force to remove)`,

@@ -10,7 +10,7 @@ import type { BashWallReport, SessionBashCall } from '../bash-wall.js';
 
 function useRecord(
   timestamp: string,
-  blocks: { id: string; name?: string; input: Record<string, unknown> }[],
+  blocks: { id: string; input: Record<string, unknown>; name?: string }[],
 ) {
   return {
     type: 'assistant',

@@ -23,13 +23,13 @@ const GIT_STATUS_MAX_BYTES = 256 * 1024 * 1024;
 /** A porcelain v1 entry opens with the two status columns and a space, then the path. */
 const STATUS_PREFIX_LENGTH = 3;
 
+const USAGE = 'usage: removal-check.mjs [--allow <path>]...';
+
 interface RunResult {
   status: 0 | 1 | 2;
   stdout: string;
   stderr: string;
 }
-
-const USAGE = 'usage: removal-check.mjs [--allow <path>]...';
 
 /** Collects `--allow` values, or returns the message for a malformed flag. */
 function parseAllow(args: string[]): string[] | string {
@@ -99,9 +99,10 @@ function run(args: string[], cwd: string): RunResult {
         'removal-check: could not read git status. Run it inside a git repository with git on PATH.\n',
     };
   }
-  const unnamed = deletedPaths(git.stdout).filter(
-    (path) => !allowed.some((allow) => covers(allow, path)),
-  );
+  const unnamed: string[] = [];
+  for (const path of deletedPaths(git.stdout)) {
+    if (!allowed.some((allow) => covers(allow, path))) unnamed.push(path);
+  }
   if (unnamed.length === 0) return { status: 0, stdout: '', stderr: '' };
   return { status: 1, stdout: `${unnamed.join('\n')}\n`, stderr: '' };
 }

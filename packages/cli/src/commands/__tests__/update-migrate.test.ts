@@ -38,6 +38,9 @@ const GUARD_SCRIPT = '.claude/scripts/guard-bash.mjs';
 const KEPT_PATHS = ['**/*.ts', '**/*.mts'];
 const EDIT = '\nmy team edit\n';
 
+const RETIRED = '.claude/skills/retired-skill/SKILL.md';
+const RETIRED_TEXT = '# retired\n';
+
 interface MigrateConfig {
   modules?: string[];
   ejected?: string[];
@@ -151,6 +154,45 @@ function gitInit(root: string): void {
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'config', 'user.email', 'kit-test@example.com');
   git(root, 'config', 'user.name', 'houserules test');
+}
+
+function committedPayload(): string {
+  const root = installedRepo({ payload: { commit: true } });
+  appendFileSync(join(root, EDITED_SKILL), EDIT);
+  trimRulePaths(root);
+  rmSync(join(root, GITIGNORE));
+  commitInstall(root);
+  return root;
+}
+
+function stageCommand(output: string): string {
+  const found = /(git add .+?) Commit them/.exec(unwrapped(output));
+  expect(found, output).not.toBeNull();
+  return found![1]!;
+}
+
+function nestedCommittedInstall(): string {
+  const { root: source } = editedCommittedInstall();
+  const outer = tempDir('kit-nested-');
+  gitInit(outer);
+  const root = join(outer, 'app');
+  mkdirSync(root);
+  copyWithoutGit(source, root);
+  git(outer, 'add', '-A');
+  git(outer, 'add', '-f', 'app/.claude');
+  git(outer, 'commit', '-qm', 'committed install below the root');
+  return root;
+}
+
+function installWithRetiredFile(): string {
+  const root = installedRepo();
+  mkdirSync(join(root, dirname(RETIRED)), { recursive: true });
+  writeFileSync(join(root, RETIRED), RETIRED_TEXT);
+  const manifest = manifestOf(root);
+  (manifest.files as Record<string, unknown>)[RETIRED] = sha256(RETIRED_TEXT);
+  writeManifest(root, manifest);
+  commitInstall(root);
+  return root;
 }
 
 describe('update on an install that committed its payload', () => {
@@ -280,15 +322,6 @@ describe('update --sync on an install that committed its payload', () => {
 });
 
 describe('update with payload.commit: true on an install that committed its payload', () => {
-  function committedPayload(): string {
-    const root = installedRepo({ payload: { commit: true } });
-    appendFileSync(join(root, EDITED_SKILL), EDIT);
-    trimRulePaths(root);
-    rmSync(join(root, GITIGNORE));
-    commitInstall(root);
-    return root;
-  }
-
   it('writes the modules into the config and nothing else of the migration', () => {
     const root = committedPayload();
 
@@ -328,26 +361,6 @@ describe('update with payload.commit: true on an install that committed its payl
 });
 
 describe('update on a committed install with a retired payload file', () => {
-  const RETIRED = '.claude/skills/retired-skill/SKILL.md';
-  const RETIRED_TEXT = '# retired\n';
-
-  function installWithRetiredFile(): string {
-    const root = installedRepo();
-    mkdirSync(join(root, dirname(RETIRED)), { recursive: true });
-    writeFileSync(join(root, RETIRED), RETIRED_TEXT);
-    const manifest = manifestOf(root);
-    (manifest.files as Record<string, unknown>)[RETIRED] = sha256(RETIRED_TEXT);
-    writeManifest(root, manifest);
-    commitInstall(root);
-    return root;
-  }
-
-  function stageCommand(output: string): string {
-    const found = /(git add .+?) Commit them/.exec(unwrapped(output));
-    expect(found, output).not.toBeNull();
-    return found![1]!;
-  }
-
   it('names the pruned file in the git add line of a dry run', () => {
     const root = installWithRetiredFile();
 
@@ -442,19 +455,6 @@ describe('update on an install with no git work tree', () => {
 });
 
 describe('update on a committed install one directory below the git root', () => {
-  function nestedCommittedInstall(): string {
-    const { root: source } = editedCommittedInstall();
-    const outer = tempDir('kit-nested-');
-    gitInit(outer);
-    const root = join(outer, 'app');
-    mkdirSync(root);
-    copyWithoutGit(source, root);
-    git(outer, 'add', '-A');
-    git(outer, 'add', '-f', 'app/.claude');
-    git(outer, 'commit', '-qm', 'committed install below the root');
-    return root;
-  }
-
   it('migrates the same set as an install at the root', () => {
     const { root: flat } = editedCommittedInstall();
     const nested = nestedCommittedInstall();

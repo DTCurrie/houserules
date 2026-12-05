@@ -31,6 +31,13 @@ const IDENT = [
   'commit.gpgsign=false',
 ];
 
+const fixtureCommands: [string, (dir: string) => string][] = [
+  ['a commit by -C', commitByC],
+  ['a commit by a leading cd', commitByCd],
+  ['a checkout -- <path> by -C', checkoutByC],
+  ['a checkout -- <path> by a leading cd', checkoutByCd],
+];
+
 interface Case {
   cmd: string;
   context: ThrowawayContext;
@@ -112,17 +119,14 @@ function checkoutByCd(dir: string): string {
   return `cd ${dir} && git checkout -- a.txt`;
 }
 
-const FIXTURE_COMMANDS: [string, (dir: string) => string][] = [
-  ['a commit by -C', commitByC],
-  ['a commit by a leading cd', commitByCd],
-  ['a checkout -- <path> by -C', checkoutByC],
-  ['a checkout -- <path> by a leading cd', checkoutByCd],
-];
-
 function expectRefused(scenario: Case): void {
   expect(guardRefusalFor(scenario.cmd, scenario.context)).toMatch(
     /Blocked by houserules guard/,
   );
+}
+
+function chain(dir: string, commitDir = dir): string {
+  return `git -C ${dir} init -q && git -C ${dir} add -A && git -C ${commitDir} -c user.name= -c user.email= commit -m x`;
 }
 
 describe('guardRefusalFor with a throwaway context', () => {
@@ -138,7 +142,7 @@ describe('guardRefusalFor with a throwaway context', () => {
     rmSync(sharedBase, { recursive: true, force: true });
   });
 
-  it.each(FIXTURE_COMMANDS)(
+  it.each(fixtureCommands)(
     'allows %s in a fresh repo with no remote under a temp root',
     (_, command) => {
       const base = useBase();
@@ -175,7 +179,7 @@ describe('guardRefusalFor with a throwaway context', () => {
     );
   });
 
-  it.each(FIXTURE_COMMANDS)(
+  it.each(fixtureCommands)(
     'refuses %s when there is no project dir',
     (_, command) => {
       const base = useBase();
@@ -568,10 +572,6 @@ describe('guardRefusalFor with a quoted separator in a throwaway commit', () => 
   });
 
   describe('a chained init, add, and commit', () => {
-    function chain(dir: string, commitDir = dir): string {
-      return `git -C ${dir} init -q && git -C ${dir} add -A && git -C ${commitDir} -c user.name= -c user.email= commit -m x`;
-    }
-
     it('allows the chain on a fresh directory the chain itself creates', () => {
       const dir = join(useBase(), 'fresh', 'nested');
       expect(guardRefusalFor(chain(dir), throwaway(sharedProject))).toBeNull();

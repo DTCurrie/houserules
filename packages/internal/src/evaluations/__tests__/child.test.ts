@@ -25,6 +25,21 @@ const PER_RUN = 7.5;
 const GROUP_REAP_WAIT_MS = 5000;
 const GROUP_POLL_MS = 50;
 
+const RECORDING_STUB = `
+import { appendFileSync, readFileSync } from 'node:fs';
+const argv = process.argv.slice(2);
+const out = process.env.EVAL_STUB_RECORD;
+let stdin = '';
+try { stdin = readFileSync(0, 'utf8'); } catch {}
+appendFileSync(out, JSON.stringify({
+  prompt: argv[argv.indexOf('-p') + 1],
+  envKeys: Object.keys(process.env),
+  stdin,
+  argv,
+}));
+console.log(JSON.stringify({ type: 'result', session_id: 'none', total_cost_usd: 0 }));
+`;
+
 /**
  * The error code `kill(-groupLeader, 0)` settles on within `waitMs`, or null while the group
  * still answers. A killed process stays in its group until its parent reaps it, so the group can
@@ -49,21 +64,6 @@ async function groupErrorWithin(
 function scratch() {
   return mkdtempSync(join(tmpdir(), 'hr-eval-child-'));
 }
-
-const RECORDING_STUB = `
-import { appendFileSync, readFileSync } from 'node:fs';
-const argv = process.argv.slice(2);
-const out = process.env.EVAL_STUB_RECORD;
-let stdin = '';
-try { stdin = readFileSync(0, 'utf8'); } catch {}
-appendFileSync(out, JSON.stringify({
-  prompt: argv[argv.indexOf('-p') + 1],
-  envKeys: Object.keys(process.env),
-  stdin,
-  argv,
-}));
-console.log(JSON.stringify({ type: 'result', session_id: 'none', total_cost_usd: 0 }));
-`;
 
 async function runRecording(prompt: string) {
   const dir = scratch();

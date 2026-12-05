@@ -23,6 +23,33 @@ function withNodeMajor<T>(major: number, run: () => T): T {
   }
 }
 
+function withInstall(modules: string[], workerTools?: string[]): Ctx {
+  const base = makeCtx();
+  return {
+    ...base,
+    claude: {
+      ...base.claude,
+      manifest: {
+        kitVersion: '1.0.0',
+        installedAt: '2026-01-01T00:00:00.000Z',
+        modules,
+        files: {},
+      },
+      houseConfig: workerTools
+        ? ({ version: 2, orchestrate: { workerTools } } as never)
+        : null,
+    },
+  };
+}
+
+function withAgents(agents: Record<string, string>): Ctx {
+  const root = mkdtempSync(join(tmpdir(), 'kit-env-agents-'));
+  mkdirSync(join(root, '.claude', 'agents'), { recursive: true });
+  for (const [name, body] of Object.entries(agents))
+    writeFileSync(join(root, '.claude', 'agents', name), body);
+  return makeCtx({ root });
+}
+
 describe('checkEnvironment', () => {
   it('errors when the running node major is below the minimum', () => {
     const findings = withNodeMajor(
@@ -64,25 +91,6 @@ describe('checkEnvironment', () => {
     expect(findings).toEqual([]);
   });
 });
-
-function withInstall(modules: string[], workerTools?: string[]): Ctx {
-  const base = makeCtx();
-  return {
-    ...base,
-    claude: {
-      ...base.claude,
-      manifest: {
-        kitVersion: '1.0.0',
-        installedAt: '2026-01-01T00:00:00.000Z',
-        modules,
-        files: {},
-      },
-      houseConfig: workerTools
-        ? ({ version: 2, orchestrate: { workerTools } } as never)
-        : null,
-    },
-  };
-}
 
 describe('checkEnvironment, Claude Code version gates', () => {
   it('warns at the highest always-on gate when the running version is below it', () => {
@@ -181,14 +189,6 @@ describe('checkEnvironment, Claude Code version gates', () => {
     ]);
   });
 });
-
-function withAgents(agents: Record<string, string>): Ctx {
-  const root = mkdtempSync(join(tmpdir(), 'kit-env-agents-'));
-  mkdirSync(join(root, '.claude', 'agents'), { recursive: true });
-  for (const [name, body] of Object.entries(agents))
-    writeFileSync(join(root, '.claude', 'agents', name), body);
-  return makeCtx({ root });
-}
 
 describe('checkEnvironment, the Fable 5.2 gate', () => {
   it('warns at 2.1.321 when an installed agent pins model: fable', () => {

@@ -6,11 +6,6 @@
  * key, and the user's own edits to the managed ones, survive a run untouched.
  */
 
-/** Deep structural equality, enough for the JSON shapes a config key can hold. */
-function sameJson(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
 /**
  * Splices houserules' value for each key in `managedKeys` into `diskText`.
  *
@@ -65,4 +60,9 @@ export function mergeManagedKeys(
   }
   if (!changed) return null;
   return `${JSON.stringify(merged, null, 2)}\n`;
+}
+
+/** Deep structural equality, enough for the JSON shapes a config key can hold. */
+function sameJson(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }

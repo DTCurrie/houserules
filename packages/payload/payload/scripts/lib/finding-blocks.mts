@@ -1,6 +1,12 @@
-const TAGS = new Set(['quality', 'efficiency']);
-const ACTIONS = new Set(['fix-now', 'adopt', 'backlog', 'park', 'reject']);
-const PHASE_ACTIONS = new Set(['fix-now', 'adopt']);
+const TAGS: ReadonlySet<string> = new Set(['quality', 'efficiency']);
+const ACTIONS: ReadonlySet<string> = new Set([
+  'fix-now',
+  'adopt',
+  'backlog',
+  'park',
+  'reject',
+]);
+const PHASE_ACTIONS: ReadonlySet<string> = new Set(['fix-now', 'adopt']);
 const REQUIRED = [
   'tag',
   'surface',
@@ -53,6 +59,42 @@ export function findingIds(text: string): string[] {
   );
 }
 
+/**
+ * Block defects for one report: missing or invalid fields, destination pairing, evidence,
+ * id numbering, and the empty-report statement. Each string names its finding.
+ */
+export function checkFindings(
+  text: string,
+  destinations: ReadonlySet<string>,
+): string[] {
+  const findings = parseFindings(text);
+  const defects = findings.flatMap((finding) =>
+    checkBlock(finding, destinations),
+  );
+  findings.forEach(({ id }, index) => {
+    const expected = String(index + 1).padStart(ID_NUMBER_WIDTH, '0');
+    if (id.slice(ID_PREFIX_LENGTH) !== expected)
+      defects.push(
+        `${id}: numbering gap, expected ${id.slice(0, ID_PREFIX_LENGTH)}${expected}`,
+      );
+  });
+  if (findings.length === 0 && !/zero findings|no findings/i.test(text))
+    defects.push('no findings and no statement of why');
+  return defects;
+}
+
+/** The lines printed per file: a count line, then each defect indented two spaces. */
+export function formatFileResult(
+  path: string,
+  findingCount: number,
+  defects: readonly string[],
+): string {
+  return [
+    `${path}: ${findingCount} finding(s), ${defects.length} defect(s)`,
+    ...defects.map((defect) => `  ${defect}`),
+  ].join('\n');
+}
+
 function checkActionPairing(
   id: string,
   action: string | undefined,
@@ -97,40 +139,4 @@ function checkBlock(
   defects.push(...checkActionPairing(id, action, destination, destinations));
   defects.push(...checkEvidence(id, fields.get('evidence') ?? []));
   return defects;
-}
-
-/**
- * Block defects for one report: missing or invalid fields, destination pairing, evidence,
- * id numbering, and the empty-report statement. Each string names its finding.
- */
-export function checkFindings(
-  text: string,
-  destinations: ReadonlySet<string>,
-): string[] {
-  const findings = parseFindings(text);
-  const defects = findings.flatMap((finding) =>
-    checkBlock(finding, destinations),
-  );
-  findings.forEach(({ id }, index) => {
-    const expected = String(index + 1).padStart(ID_NUMBER_WIDTH, '0');
-    if (id.slice(ID_PREFIX_LENGTH) !== expected)
-      defects.push(
-        `${id}: numbering gap, expected ${id.slice(0, ID_PREFIX_LENGTH)}${expected}`,
-      );
-  });
-  if (findings.length === 0 && !/zero findings|no findings/i.test(text))
-    defects.push('no findings and no statement of why');
-  return defects;
-}
-
-/** The lines printed per file: a count line, then each defect indented two spaces. */
-export function formatFileResult(
-  path: string,
-  findingCount: number,
-  defects: readonly string[],
-): string {
-  return [
-    `${path}: ${findingCount} finding(s), ${defects.length} defect(s)`,
-    ...defects.map((defect) => `  ${defect}`),
-  ].join('\n');
 }

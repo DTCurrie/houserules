@@ -14,7 +14,7 @@ const TRANSCRIPTS = join(
 );
 
 const CLI_ENTRY = ['packages', 'cli', 'dist', 'cli.js'];
-const NON_ALPHANUMERIC = /[^A-Za-z0-9]/g;
+const nonAlphanumeric = /[^A-Za-z0-9]/g;
 const GIT_QUIET_CONFIG = [
   '-c',
   'core.hooksPath=/dev/null',
@@ -75,7 +75,7 @@ function runCli({ root, env, args, cwd }) {
 
 /** The directory name Claude Code gives a project's transcripts: every non-alphanumeric becomes `-`. */
 function transcriptSlug(projectDir) {
-  return projectDir.replace(NON_ALPHANUMERIC, '-');
+  return projectDir.replace(nonAlphanumeric, '-');
 }
 
 /** Copies the fixed transcript set to where `report` looks for `projectDir` under `claudeDir`. */

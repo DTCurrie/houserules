@@ -7,11 +7,13 @@ import { dirname, join } from 'node:path';
 import type { Action, HouseConfig, RegionAction } from '@houserules/api';
 import { upsertRegion } from '@houserules/api/internal';
 import { makeAnswers, makeCtx, makeRegistry } from '#test/ctx-builder';
-import { buildPlan, MODULES } from '../../plan.js';
+import { buildPlan, builtInModules } from '../../plan.js';
 import {
   PAYLOAD_GITIGNORE_REGION,
   payloadGitignoreActions,
 } from '../payload-gitignore.js';
+
+const gitRepoDirs: string[] = [];
 
 function write(dest: string, content = 'x\n'): Action {
   return { kind: 'write', module: 'core', dest, content, reason: 'test' };
@@ -42,6 +44,27 @@ function listedPaths(
   return (block as RegionAction).body
     .split('\n')
     .filter((line) => !line.startsWith('#'));
+}
+
+function touch(root: string, path: string): void {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), 'x\n');
+}
+
+function ignoredAmong(root: string, paths: string[]): string[] {
+  const result = spawnSync('git', ['check-ignore', '--', ...paths], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+  expect(result.status, result.stderr).not.toBe(128);
+  return result.stdout.split('\n').filter(Boolean).sort();
+}
+
+function gitRepo(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'kit-payload-gitignore-'));
+  gitRepoDirs.push(dir);
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  return dir;
 }
 
 describe('payloadGitignoreActions, the region it plans', () => {
@@ -269,41 +292,18 @@ describe('payloadGitignoreActions, the paths it lists', () => {
 });
 
 describe('the .claude/.gitignore block under git', () => {
-  const dirs: string[] = [];
-
   afterEach(() => {
-    for (const dir of dirs.splice(0))
+    for (const dir of gitRepoDirs.splice(0))
       rmSync(dir, { recursive: true, force: true });
   });
-
-  function gitRepo(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-payload-gitignore-'));
-    dirs.push(dir);
-    execFileSync('git', ['init', '-q'], { cwd: dir });
-    return dir;
-  }
-
-  function touch(root: string, path: string): void {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), 'x\n');
-  }
-
-  function ignoredAmong(root: string, paths: string[]): string[] {
-    const result = spawnSync('git', ['check-ignore', '--', ...paths], {
-      cwd: root,
-      encoding: 'utf8',
-    });
-    expect(result.status, result.stderr).not.toBe(128);
-    return result.stdout.split('\n').filter(Boolean).sort();
-  }
 
   it('ignores each kit dest and never a user-authored skill beside the kit skills', () => {
     const block = payloadGitignoreActions(
       makeCtx(),
       buildPlan(
         makeCtx(),
-        makeAnswers({ moduleIds: MODULES.map((module) => module.id) }),
-        makeRegistry(MODULES),
+        makeAnswers({ moduleIds: builtInModules.map((module) => module.id) }),
+        makeRegistry(builtInModules),
       ),
     )[0] as RegionAction;
     const kitDests = block.body

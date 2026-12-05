@@ -55,18 +55,6 @@ export interface AdoptRecord {
 }
 
 /**
- * `add` records that carry an `issue`, the ones `backlog-adopt` wrote.
- *
- * A later record on the same id (a `move` or an `update`) never sets `issue`, so the birth
- * record is the only one this needs.
- */
-function adoptedRecords(records: readonly AdoptRecord[]): AdoptRecord[] {
-  return records.filter(
-    (record) => record.action === 'add' && record.issue !== undefined,
-  );
-}
-
-/**
  * Flags a GitHub issue number claimed by more than one local backlog entry.
  *
  * The live marker is what `backlog-adopt` reads to refuse a second adoption of the same issue,
@@ -134,11 +122,6 @@ export function checkAdoptedTitleDrift(
   }
 
   return report;
-}
-
-function normalizedLabel(target: ConfigTarget): string | null {
-  const label = target.label?.trim().toLowerCase();
-  return label ? label : null;
 }
 
 /**
@@ -214,6 +197,23 @@ export function checkTargetPathPrefixOverlap(
   }
 
   return report;
+}
+
+/**
+ * `add` records that carry an `issue`, the ones `backlog-adopt` wrote.
+ *
+ * A later record on the same id (a `move` or an `update`) never sets `issue`, so the birth
+ * record is the only one this needs.
+ */
+function adoptedRecords(records: readonly AdoptRecord[]): AdoptRecord[] {
+  return records.filter(
+    (record) => record.action === 'add' && record.issue !== undefined,
+  );
+}
+
+function normalizedLabel(target: ConfigTarget): string | null {
+  const label = target.label?.trim().toLowerCase();
+  return label ? label : null;
 }
 
 function main(): void {

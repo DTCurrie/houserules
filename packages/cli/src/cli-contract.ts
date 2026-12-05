@@ -1,9 +1,37 @@
+/**
+ * The exit-code contract, printed in `--help` and asserted in `src/__tests__/cli.test.ts`.
+ * There is deliberately no "refused to overwrite" code: `init` on an existing
+ * install re-plans from the recorded module set rather than refusing.
+ */
+export const EXIT = {
+  ok: 0,
+  /** A command failed, or `doctor` found an ERROR-level problem. */
+  error: 1,
+  /** `.claude/houserules.config.json` does not satisfy the schema. */
+  badConfig: 2,
+} as const;
+
 /** The parsed invocation every command receives. */
 export interface Flags {
   dryRun: boolean;
   yes: boolean;
   modules: string;
   force: boolean;
+  nextSteps: boolean;
+  /** `modules` only: comma-separated ids to withdraw from the install. */
+  disable: string;
+  /**
+   * `modules` only: comma-separated ids whose options to revisit. The module set is
+   * unchanged. Only its recorded option selections are replanned.
+   */
+  reconfigure: string;
+  /** `doctor` only: reconcile the drift found, instead of only reporting it. */
+  fix: boolean;
+  /** `doctor --fix` only: also delete orphaned houserules files. */
+  prune: boolean;
+  /** Machine-readable output on stdout. Human text goes to stderr. */
+  json: boolean;
+  kitVersion: string;
   /**
    * `update` only: an unattended run from a hook or the `prepare` script. No prompts, no git
    * index writes, at most one `[houserules]` output line, and exit 0 on every path. Rejects
@@ -15,22 +43,8 @@ export interface Flags {
    * team's own, which ejects it. Read only while that migration runs.
    */
   ejectAll?: boolean;
-  nextSteps: boolean;
-  /** `modules` only: comma-separated ids to withdraw from the install. */
-  disable: string;
-  /**
-   * `modules` only: comma-separated ids whose options to revisit. The module set is
-   * unchanged. Only its recorded option selections are replanned.
-   */
-  reconfigure: string;
   /** `init`/`modules` only: repeated `id=value1,value2` module option overrides. */
   moduleOption?: string[];
-  /** `doctor` only: reconcile the drift found, instead of only reporting it. */
-  fix: boolean;
-  /** `doctor --fix` only: also delete orphaned houserules files. */
-  prune: boolean;
-  /** Machine-readable output on stdout. Human text goes to stderr. */
-  json: boolean;
   /**
    * `report` only: repeated extra transcript directory names under
    * `~/.claude/projects/` to merge into the corpus, e.g. a pre-rename history dir.
@@ -44,18 +58,4 @@ export interface Flags {
   import?: string[];
   /** `report` only: the name to stamp on the document, default `local`. */
   label?: string;
-  kitVersion: string;
 }
-
-/**
- * The exit-code contract, printed in `--help` and asserted in `src/__tests__/cli.test.ts`.
- * There is deliberately no "refused to overwrite" code: `init` on an existing
- * install re-plans from the recorded module set rather than refusing.
- */
-export const EXIT = {
-  ok: 0,
-  /** A command failed, or `doctor` found an ERROR-level problem. */
-  error: 1,
-  /** `.claude/houserules.config.json` does not satisfy the schema. */
-  badConfig: 2,
-} as const;

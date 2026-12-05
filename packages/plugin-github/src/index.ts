@@ -3,6 +3,10 @@ import type { Action, ModuleDef, PluginApi } from '@houserules/api';
 
 import { checkSyncHealth } from './sync-health.js';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  projectsModule(api),
+]);
+
 /**
  * The plugin's own config slice, which today recognizes nothing.
  *
@@ -41,14 +45,13 @@ function projectsModule(api: PluginApi): ModuleDef {
     title: 'GitHub Projects sync (backlog + decision ledgers)',
     group: 'optional',
     uses: [{ id: 'backlog', package: '@houserules/plugin-backlog' }],
-    hint(): string {
+    hint: (): string => {
       return 'mirrors the backlog and decision ledgers to a GitHub Project';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    check: checkSyncHealth,
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.script(
           id,
@@ -111,9 +114,6 @@ function projectsModule(api: PluginApi): ModuleDef {
         },
       ];
     },
+    check: checkSyncHealth,
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  projectsModule(api),
-]);

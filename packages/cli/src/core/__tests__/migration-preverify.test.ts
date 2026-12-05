@@ -16,9 +16,12 @@ import type { MigrationClassification } from '../migration-classify.js';
 
 const roots: string[] = [];
 
-afterEach(() => {
-  while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true });
-});
+const FILES = {
+  '.claude/rules/a.md': 'a\n',
+  '.claude/rules/b.md': 'b\n',
+  [MANIFEST_PATH]: '{}\n',
+};
+const CLASSIFIED = ['.claude/rules/a.md', '.claude/rules/b.md'];
 
 function git(root: string, ...args: string[]): void {
   execFileSync('git', args, { cwd: root, stdio: 'ignore' });
@@ -69,13 +72,6 @@ function ctxFor(
   return ctx;
 }
 
-const FILES = {
-  '.claude/rules/a.md': 'a\n',
-  '.claude/rules/b.md': 'b\n',
-  [MANIFEST_PATH]: '{}\n',
-};
-const CLASSIFIED = ['.claude/rules/a.md', '.claude/rules/b.md'];
-
 function kinds(
   root: string,
   ctx: ReturnType<typeof ctxFor>,
@@ -84,12 +80,16 @@ function kinds(
   return preverifyMigration(root, ctx, c).map((finding) => finding.kind);
 }
 
-describe('preverifyMigration, mass misread', () => {
-  function none() {
-    const root = repoWith(FILES);
-    return { root, ctx: ctxFor(root, null) };
-  }
+function none() {
+  const root = repoWith(FILES);
+  return { root, ctx: ctxFor(root, null) };
+}
 
+afterEach(() => {
+  while (roots.length) rmSync(roots.pop()!, { recursive: true, force: true });
+});
+
+describe('preverifyMigration, mass misread', () => {
   it('raises when more than half of the classified set is edited', () => {
     const { root, ctx } = none();
     const findings = preverifyMigration(

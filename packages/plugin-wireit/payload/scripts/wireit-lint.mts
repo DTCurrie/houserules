@@ -32,7 +32,45 @@ const DECLINED = [
   'whether a block’s `output` names everything its command actually writes, a judgment the wireit-setup skill keeps',
 ];
 
+const GLOB_CHARS = /[*?[\]{}]/;
+
 type Json = Record<string, unknown>;
+
+interface PackageContext {
+  file: string;
+  text: string;
+  packageDir: string;
+  scripts: Json;
+  blocks: Json;
+}
+
+/**
+ * Findings for one `package.json`. `file` is the repo-relative label, `absFile` the path
+ * relative dependencies resolve from. Never throws on malformed input.
+ */
+export function checkPackageJson(
+  file: string,
+  absFile: string,
+  text: string,
+): Finding[] {
+  const result = parsePackage(file, text);
+  if ('problem' in result) return [result.problem];
+
+  const { parsed } = result;
+  const context: PackageContext = {
+    file,
+    text,
+    packageDir: dirname(absFile),
+    scripts: isObject(parsed.scripts) ? parsed.scripts : {},
+    blocks: isObject(parsed.wireit) ? parsed.wireit : {},
+  };
+  return [
+    ...checkMissingAndOrphanBlocks(context),
+    ...Object.entries(context.blocks).flatMap(([name, block]) =>
+      checkBlock(context, name, block),
+    ),
+  ];
+}
 
 function isObject(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -56,8 +94,6 @@ function lineOfKey(
   }
   return null;
 }
-
-const GLOB_CHARS = /[*?[\]{}]/;
 
 /** True when every segment before the first `**` is `.`, `..`, empty, or a wildcard, so no literal directory anchors it. */
 function walksEverything(glob: string): boolean {
@@ -107,14 +143,6 @@ function dependencyProblem(
   return script in targetScripts
     ? null
     : `"${dir}/package.json" has no script "${script}"`;
-}
-
-interface PackageContext {
-  file: string;
-  text: string;
-  packageDir: string;
-  scripts: Json;
-  blocks: Json;
 }
 
 function finding(
@@ -277,34 +305,6 @@ function checkBlock(
     ...checkFilesGlobs(context, name, block, blockLine),
     ...checkCommandKeys(context, name, block, blockLine),
     ...checkDependencies(context, name, block, blockLine),
-  ];
-}
-
-/**
- * Findings for one `package.json`. `file` is the repo-relative label, `absFile` the path
- * relative dependencies resolve from. Never throws on malformed input.
- */
-export function checkPackageJson(
-  file: string,
-  absFile: string,
-  text: string,
-): Finding[] {
-  const result = parsePackage(file, text);
-  if ('problem' in result) return [result.problem];
-
-  const { parsed } = result;
-  const context: PackageContext = {
-    file,
-    text,
-    packageDir: dirname(absFile),
-    scripts: isObject(parsed.scripts) ? parsed.scripts : {},
-    blocks: isObject(parsed.wireit) ? parsed.wireit : {},
-  };
-  return [
-    ...checkMissingAndOrphanBlocks(context),
-    ...Object.entries(context.blocks).flatMap(([name, block]) =>
-      checkBlock(context, name, block),
-    ),
   ];
 }
 

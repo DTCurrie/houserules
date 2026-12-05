@@ -63,54 +63,6 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PACKAGES = resolve(HERE, '../../../..');
 
-type Callable = (...args: unknown[]) => unknown;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-function isCallable(value: unknown): value is Callable {
-  return typeof value === 'function';
-}
-
-function isStringArray(value: unknown): value is string[] {
-  return (
-    Array.isArray(value) && value.every((item) => typeof item === 'string')
-  );
-}
-
-async function importScript(
-  relativePath: string,
-): Promise<Record<string, unknown>> {
-  const loaded: unknown = await import(join(PACKAGES, relativePath));
-  if (!isRecord(loaded))
-    throw new Error(`${relativePath} did not load as a module`);
-  return loaded;
-}
-
-function requireExport(
-  scriptExports: Record<string, unknown>,
-  name: string,
-): Callable {
-  const value = scriptExports[name];
-  if (!isCallable(value))
-    throw new Error(`${name} is not an exported function`);
-  return value;
-}
-
-interface ProseFinding {
-  rule: string;
-  level: string;
-}
-
-function isProseFinding(value: unknown): value is ProseFinding {
-  return (
-    isRecord(value) &&
-    typeof value['rule'] === 'string' &&
-    typeof value['level'] === 'string'
-  );
-}
-
 const proseLintExports = await importScript(
   'plugin-prose/payload/scripts/prose-lint.mts',
 );
@@ -125,46 +77,6 @@ const checkProseExport = requireExport(proseLintExports, 'checkProse');
 const checkFindingsExport = requireExport(findingBlockExports, 'checkFindings');
 const parseFindingsExport = requireExport(findingBlockExports, 'parseFindings');
 const backlogIdPattern = backlogIdExports['BACKLOG_ID'];
-if (!(backlogIdPattern instanceof RegExp))
-  throw new Error('BACKLOG_ID is not an exported RegExp');
-const BACKLOG_ID: RegExp = backlogIdPattern;
-
-/** The findings `prose-lint`'s `checkProse` reports for one document. */
-function checkProse(name: string, text: string): ProseFinding[] {
-  const report = checkProseExport(name, text);
-  if (!isRecord(report) || !Array.isArray(report['findings']))
-    throw new Error('checkProse returned no findings list');
-  const findings: unknown[] = report['findings'];
-  if (!findings.every(isProseFinding))
-    throw new Error('checkProse returned a malformed finding');
-  return findings;
-}
-
-/** The defect strings `check-findings` reports for one document. */
-function checkFindings(text: string, destinations: Set<string>): string[] {
-  const defects = checkFindingsExport(text, destinations);
-  if (!isStringArray(defects))
-    throw new Error('checkFindings returned a non-string defect');
-  return defects;
-}
-
-/** Every `destination` value across the finding blocks of one document. */
-function findingDestinations(text: string): string[] {
-  const blocks = parseFindingsExport(text);
-  if (!Array.isArray(blocks))
-    throw new Error('parseFindings returned no block list');
-  const blockList: unknown[] = blocks;
-  const destinations: string[] = [];
-  for (const block of blockList) {
-    if (!isRecord(block) || !(block['fields'] instanceof Map))
-      throw new Error('parseFindings returned a malformed block');
-    const values: unknown = block['fields'].get('destination') ?? [];
-    if (!isStringArray(values))
-      throw new Error('parseFindings returned a malformed destination');
-    destinations.push(...values);
-  }
-  return destinations;
-}
 
 const USAGE =
   'usage: node doc-conformance.ts --repo <root> --issues <issues.json> [--before <ISO>] [--json <out>]';
@@ -176,6 +88,39 @@ const KINDS = [
   'findings',
 ] as const;
 type Kind = (typeof KINDS)[number];
+const syncMarker = /<!-- houserules:entry:[A-Z][A-Z0-9]*-[0-9a-f]{6} -->/g;
+const MAX_EXAMPLES = 3;
+const MAX_SUMMARY_WORDS = 20;
+const RELEASE_LINE = /^\s*['"]?[^'"]+?['"]?\s*:\s*(patch|minor|major)\s*$/;
+const FINDING_HEAD = /^### [A-Z]{2}-\d{2} /m;
+const LINT_LINE = /^(.+?)(?::(\d+))? {2}(ERROR|WARN) {2}\[([^\]]+)\] {2}/;
+const KEY_SEPARATOR = '\u0000';
+const PERCENT = 100;
+const MAX_CHILD_OUTPUT_BYTES = 256 * 1024 * 1024;
+
+const findingRules: readonly (readonly [
+  RegExp,
+  (match: RegExpExecArray) => string,
+])[] = [
+  [
+    /^missing (.+)$/,
+    (match) => `findings/missing-${match[1]!.replace(/ /g, '-')}`,
+  ],
+  [/^tag /, () => 'findings/invalid-tag'],
+  [/^candidate action /, () => 'findings/invalid-action'],
+  [/^destination "/, () => 'findings/invalid-destination'],
+  [/must name/, () => 'findings/action-destination-pairing'],
+  [/^evidence has no/, () => 'findings/evidence-unanchored'],
+  [/^numbering gap/, () => 'findings/numbering-gap'],
+  [/^no findings and no statement/, () => 'findings/no-findings-statement'],
+];
+
+type Callable = (...args: unknown[]) => unknown;
+
+interface ProseFinding {
+  rule: string;
+  level: string;
+}
 
 interface Defect {
   checker: string;
@@ -225,6 +170,84 @@ interface Issue {
   body?: string | null | undefined;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isCallable(value: unknown): value is Callable {
+  return typeof value === 'function';
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === 'string')
+  );
+}
+
+async function importScript(
+  relativePath: string,
+): Promise<Record<string, unknown>> {
+  const loaded: unknown = await import(join(PACKAGES, relativePath));
+  if (!isRecord(loaded))
+    throw new Error(`${relativePath} did not load as a module`);
+  return loaded;
+}
+
+function requireExport(
+  scriptExports: Record<string, unknown>,
+  name: string,
+): Callable {
+  const value = scriptExports[name];
+  if (!isCallable(value))
+    throw new Error(`${name} is not an exported function`);
+  return value;
+}
+
+function isProseFinding(value: unknown): value is ProseFinding {
+  return (
+    isRecord(value) &&
+    typeof value['rule'] === 'string' &&
+    typeof value['level'] === 'string'
+  );
+}
+
+/** The findings `prose-lint`'s `checkProse` reports for one document. */
+function checkProse(name: string, text: string): ProseFinding[] {
+  const report = checkProseExport(name, text);
+  if (!isRecord(report) || !Array.isArray(report['findings']))
+    throw new Error('checkProse returned no findings list');
+  const findings: unknown[] = report['findings'];
+  if (!findings.every(isProseFinding))
+    throw new Error('checkProse returned a malformed finding');
+  return findings;
+}
+
+/** The defect strings `check-findings` reports for one document. */
+function checkFindings(text: string, destinations: Set<string>): string[] {
+  const defects = checkFindingsExport(text, destinations);
+  if (!isStringArray(defects))
+    throw new Error('checkFindings returned a non-string defect');
+  return defects;
+}
+
+/** Every `destination` value across the finding blocks of one document. */
+function findingDestinations(text: string): string[] {
+  const blocks = parseFindingsExport(text);
+  if (!Array.isArray(blocks))
+    throw new Error('parseFindings returned no block list');
+  const blockList: unknown[] = blocks;
+  const destinations: string[] = [];
+  for (const block of blockList) {
+    if (!isRecord(block) || !(block['fields'] instanceof Map))
+      throw new Error('parseFindings returned a malformed block');
+    const values: unknown = block['fields'].get('destination') ?? [];
+    if (!isStringArray(values))
+      throw new Error('parseFindings returned a malformed destination');
+    destinations.push(...values);
+  }
+  return destinations;
+}
+
 function isOptionalText(value: unknown): value is string | null | undefined {
   return value === undefined || value === null || typeof value === 'string';
 }
@@ -238,23 +261,6 @@ function isIssue(value: unknown): value is Issue {
     isOptionalText(value['body'])
   );
 }
-
-const KIND_CHECKERS: Readonly<Record<Kind, readonly string[]>> = Object.freeze({
-  plan: ['plan-lint', 'prose-lint'],
-  'changeset-disk': ['changeset-shape', 'prose-lint', 'public-text'],
-  'changeset-history': ['changeset-shape', 'prose-lint', 'public-text'],
-  issue: ['prose-lint', 'public-text'],
-  findings: ['check-findings', 'prose-lint'],
-});
-const SYNC_MARKER = /<!-- houserules:entry:[A-Z][A-Z0-9]*-[0-9a-f]{6} -->/g;
-const MAX_EXAMPLES = 3;
-const MAX_SUMMARY_WORDS = 20;
-const RELEASE_LINE = /^\s*['"]?[^'"]+?['"]?\s*:\s*(patch|minor|major)\s*$/;
-const FINDING_HEAD = /^### [A-Z]{2}-\d{2} /m;
-const LINT_LINE = /^(.+?)(?::(\d+))? {2}(ERROR|WARN) {2}\[([^\]]+)\] {2}/;
-const KEY_SEPARATOR = '\u0000';
-const PERCENT = 100;
-const MAX_CHILD_OUTPUT_BYTES = 256 * 1024 * 1024;
 
 /** A defect list entry: `{ checker, rule, level }`. */
 function makeDefect(checker: string, rule: string, level = 'error'): Defect {
@@ -272,7 +278,7 @@ function proseDefects(name: string, text: string): Defect[] {
 }
 
 function publicTextDefects(text: string): Defect[] {
-  return [...text.replace(SYNC_MARKER, '').matchAll(BACKLOG_ID)].length > 0
+  return [...text.replace(syncMarker, '').matchAll(BACKLOG_ID)].length > 0
     ? [makeDefect('public-text', 'public-text/ledger-id')]
     : [];
 }
@@ -313,34 +319,29 @@ function changesetDefects(name: string, text: string): Defect[] {
   return found;
 }
 
-const FINDING_RULES: readonly (readonly [
-  RegExp,
-  (match: RegExpExecArray) => string,
-])[] = [
-  [
-    /^missing (.+)$/,
-    (match) => `findings/missing-${match[1]!.replace(/ /g, '-')}`,
-  ],
-  [/^tag /, () => 'findings/invalid-tag'],
-  [/^candidate action /, () => 'findings/invalid-action'],
-  [/^destination "/, () => 'findings/invalid-destination'],
-  [/must name/, () => 'findings/action-destination-pairing'],
-  [/^evidence has no/, () => 'findings/evidence-unanchored'],
-  [/^numbering gap/, () => 'findings/numbering-gap'],
-  [/^no findings and no statement/, () => 'findings/no-findings-statement'],
-];
+function findFindingRule(
+  body: string,
+): (typeof findingRules)[number] | undefined {
+  for (const rule of findingRules) {
+    if (rule[0].test(body)) return rule;
+  }
+  return undefined;
+}
 
 function findingsDefects(name: string, text: string): Defect[] {
   const destinations = new Set(['none']);
   for (const value of findingDestinations(text)) destinations.add(value);
-  const found = checkFindings(text, destinations).map((message) => {
+  const found: Defect[] = [];
+  for (const message of checkFindings(text, destinations)) {
     const body = message.replace(/^[A-Z]{2}-\d{2}: /, '');
-    const hit = FINDING_RULES.find(([pattern]) => pattern.test(body));
-    return makeDefect(
-      'check-findings',
-      hit ? hit[1](hit[0].exec(body)!) : 'findings/other',
+    const hit = findFindingRule(body);
+    found.push(
+      makeDefect(
+        'check-findings',
+        hit ? hit[1](hit[0].exec(body)!) : 'findings/other',
+      ),
     );
-  });
+  }
   return [...found, ...proseDefects(name, text)];
 }
 
@@ -501,15 +502,14 @@ function planDocuments(repo: string): ConformanceDocument[] {
   const { root, docs } = stagePlans(repo);
   try {
     const byDoc = assignLintLines(runPlanLint(root), docs);
-    return docs.map((doc) => ({
-      id: doc.id,
-      defects: [
-        ...byDoc.get(doc)!,
-        ...doc.files.flatMap((file) =>
-          proseDefects(file, readFileSync(file, 'utf8')),
-        ),
-      ],
-    }));
+    const documents: ConformanceDocument[] = [];
+    for (const doc of docs) {
+      const defects = [...byDoc.get(doc)!];
+      for (const file of doc.files)
+        defects.push(...proseDefects(file, readFileSync(file, 'utf8')));
+      documents.push({ id: doc.id, defects });
+    }
+    return documents;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -636,14 +636,16 @@ function summarize(kind: Kind, docs: ConformanceDocument[]): KindSummary {
       rules.set(key, row);
     }
   }
+  let warned = 0;
+  for (const doc of docs) {
+    if (doc.defects.some((defect) => defect.level !== 'error')) warned += 1;
+  }
   return {
     kind,
     documents: docs.length,
     passed,
     share: docs.length === 0 ? null : passed / docs.length,
-    warned: docs.filter((doc) =>
-      doc.defects.some((defect) => defect.level !== 'error'),
-    ).length,
+    warned,
     checkers: [...KIND_CHECKERS[kind]].sort(),
     rules: [...rules.values()].sort(
       (a, b) => b.failures - a.failures || a.rule.localeCompare(b.rule),
@@ -702,5 +704,16 @@ function main(): void {
       `${JSON.stringify({ schema: 'doc-conformance@1', kinds }, null, 2)}\n`,
     );
 }
+if (!(backlogIdPattern instanceof RegExp))
+  throw new Error('BACKLOG_ID is not an exported RegExp');
+const BACKLOG_ID: RegExp = backlogIdPattern;
+
+const KIND_CHECKERS: Readonly<Record<Kind, readonly string[]>> = Object.freeze({
+  plan: ['plan-lint', 'prose-lint'],
+  'changeset-disk': ['changeset-shape', 'prose-lint', 'public-text'],
+  'changeset-history': ['changeset-shape', 'prose-lint', 'public-text'],
+  issue: ['prose-lint', 'public-text'],
+  findings: ['check-findings', 'prose-lint'],
+});
 
 main();

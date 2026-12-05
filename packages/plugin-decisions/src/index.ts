@@ -1,6 +1,10 @@
 import { definePlugin, scriptPermission } from '@houserules/api';
 import type { Action, ModuleDef, PluginApi } from '@houserules/api';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  decisionsModule(api),
+]);
+
 /**
  * An append-only decision ledger, plus the skill that captures a decision and the reviewer
  * that gut-checks it. The rendered `DECISIONS.md` surfaces are deliberately NOT auto-loaded:
@@ -13,13 +17,13 @@ function decisionsModule(api: PluginApi): ModuleDef {
     id,
     title: 'Decision log (/decide + decision-reviewer)',
     group: 'optional',
-    hint(): string {
+    hint: (): string => {
       return 'records durable decisions to disk instead of losing them to context';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.script(
           id,
@@ -57,7 +61,3 @@ function decisionsModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  decisionsModule(api),
-]);

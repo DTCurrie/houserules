@@ -43,6 +43,9 @@ if (args[0] === 'api' && typeof args[1] === 'string' && args[1].startsWith('repo
 process.exit(1);
 `;
 
+let stubDir: string;
+let originalPath: string | undefined;
+
 function hoursAgo(hours: number): string {
   return new Date(Date.now() - hours * HOUR_MS).toISOString();
 }
@@ -90,9 +93,6 @@ function sessionEndInput(): string {
     reason: 'exit',
   });
 }
-
-let stubDir: string;
-let originalPath: string | undefined;
 
 beforeEach(() => {
   stubDir = mkdtempSync(join(tmpdir(), 'gh-stub-'));

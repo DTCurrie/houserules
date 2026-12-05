@@ -124,13 +124,13 @@ const LITERAL_SCAN_EXTENSIONS = [
   '.astro',
   '.html',
 ];
-const TAILWIND_CONFIG_FILE_NAMES = new Set([
+const TAILWIND_CONFIG_FILE_NAMES: ReadonlySet<string> = new Set([
   'tailwind.config.js',
   'tailwind.config.ts',
   'tailwind.config.cjs',
   'tailwind.config.mjs',
 ]);
-const SKIPPED_DIRECTORY_NAMES = new Set([
+const SKIPPED_DIRECTORY_NAMES: ReadonlySet<string> = new Set([
   'node_modules',
   '.git',
   'dist',
@@ -140,6 +140,22 @@ const SKIPPED_DIRECTORY_NAMES = new Set([
   'coverage',
 ]);
 const MAX_FILES_TO_WALK = 5000;
+
+/** The DTCG groups a projected Tailwind theme can contain, in display order. */
+const THEME_GROUP_ORDER = [
+  'color',
+  'fontFamily',
+  'fontWeight',
+  'fontSize',
+  'radius',
+  'spacing',
+];
+
+const COLOR_SHADE_SUFFIX_PATTERN = /-(\d+)$/;
+
+const URL_PREFIX_PATTERN = /^https?:\/\//;
+
+const exitCode = await main();
 
 interface Dimension {
   value: number;
@@ -172,6 +188,52 @@ interface LocatedNode {
 interface ScaleEntry {
   path: string;
   dimension: Dimension;
+}
+
+/** The tokens `check` and every other subcommand read, plus the class-checking half only `check` uses. */
+interface TokenSource {
+  tokens: Record<string, unknown>;
+  /** Set only when Tailwind mode answered this run, so `check` knows class checking applies. */
+  tailwindDesignSystem: LoadedDesignSystem | undefined;
+}
+
+/** `loadTailwindTokens`'s result: the projected token document, plus the system that produced it. */
+interface TailwindTokenLoad {
+  tokens: Record<string, unknown>;
+  designSystem: LoadedDesignSystem;
+}
+
+interface DiscoveredFiles {
+  styleFiles: string[];
+  tailwindConfigFiles: string[];
+  hitCap: boolean;
+}
+
+interface ThemeGroupEntry {
+  name: string;
+  value: unknown;
+  origin: 'repo' | 'tailwind';
+}
+
+interface ColorShade {
+  name: string;
+  shade: number;
+}
+
+interface ColorRole {
+  role: string;
+  variable: string;
+}
+
+type ClassCheckOutcome =
+  { findings: Finding[]; coverageSummary: string } | { error: string };
+
+type TargetResolution = { url: string } | { error: string };
+
+interface ParsedArgv {
+  tokensOverride: string | undefined;
+  themeOverride: string | undefined;
+  rest: string[];
 }
 
 function usage(): void {
@@ -279,19 +341,6 @@ function tailwindDesignSystemLibPath(): string {
   return fileURLToPath(
     new URL('./lib/tailwind-design-system.mjs', import.meta.url),
   );
-}
-
-/** The tokens `check` and every other subcommand read, plus the class-checking half only `check` uses. */
-interface TokenSource {
-  tokens: Record<string, unknown>;
-  /** Set only when Tailwind mode answered this run, so `check` knows class checking applies. */
-  tailwindDesignSystem: LoadedDesignSystem | undefined;
-}
-
-/** `loadTailwindTokens`'s result: the projected token document, plus the system that produced it. */
-interface TailwindTokenLoad {
-  tokens: Record<string, unknown>;
-  designSystem: LoadedDesignSystem;
 }
 
 function tokenSourceFromFile(
@@ -633,12 +682,6 @@ function runScales(root: Record<string, unknown>): number {
   return exitCode;
 }
 
-interface DiscoveredFiles {
-  styleFiles: string[];
-  tailwindConfigFiles: string[];
-  hitCap: boolean;
-}
-
 /**
  * Walks `root` recursively, skipping {@link SKIPPED_DIRECTORY_NAMES}, and collects style
  * source files and Tailwind config files. Stops after visiting {@link MAX_FILES_TO_WALK}
@@ -792,22 +835,6 @@ function runExtract(): number {
   return 0;
 }
 
-/** The DTCG groups a projected Tailwind theme can contain, in display order. */
-const THEME_GROUP_ORDER = [
-  'color',
-  'fontFamily',
-  'fontWeight',
-  'fontSize',
-  'radius',
-  'spacing',
-];
-
-interface ThemeGroupEntry {
-  name: string;
-  value: unknown;
-  origin: 'repo' | 'tailwind';
-}
-
 /** Reads a projected Tailwind token's `$extensions['houserules'].origin`, tagged by `projectThemeToDtcg`. */
 function tokenOrigin(
   node: Record<string, unknown>,
@@ -889,13 +916,6 @@ function runTheme(root: Record<string, unknown>, showAll: boolean): number {
   return 0;
 }
 
-const COLOR_SHADE_SUFFIX_PATTERN = /-(\d+)$/;
-
-interface ColorShade {
-  name: string;
-  shade: number;
-}
-
 function baseColorName(name: string): {
   base: string;
   shade: number | undefined;
@@ -903,11 +923,6 @@ function baseColorName(name: string): {
   const match = COLOR_SHADE_SUFFIX_PATTERN.exec(name);
   if (!match) return { base: name, shade: undefined };
   return { base: name.slice(0, -match[0].length), shade: Number(match[1]) };
-}
-
-interface ColorRole {
-  role: string;
-  variable: string;
 }
 
 /**
@@ -992,9 +1007,6 @@ function reportFileFindings(filePath: string, findings: Finding[]): void {
   }
 }
 
-type ClassCheckOutcome =
-  { findings: Finding[]; coverageSummary: string } | { error: string };
-
 /** Runs the Tailwind class-candidate check for one file, isolating the lazy lib import. */
 async function checkFileClasses(
   filePath: string,
@@ -1075,10 +1087,6 @@ async function runCheck(source: TokenSource, files: string[]): Promise<number> {
   return hasFailure ? 1 : 0;
 }
 
-const URL_PREFIX_PATTERN = /^https?:\/\//;
-
-type TargetResolution = { url: string } | { error: string };
-
 /** Converts a render target to a URL. A local path is resolved against cwd and must exist. */
 function resolveRenderTarget(target: string): TargetResolution {
   if (URL_PREFIX_PATTERN.test(target)) return { url: target };
@@ -1129,12 +1137,6 @@ async function runRender(
   } finally {
     await session.close();
   }
-}
-
-interface ParsedArgv {
-  tokensOverride: string | undefined;
-  themeOverride: string | undefined;
-  rest: string[];
 }
 
 /**
@@ -1239,8 +1241,6 @@ async function main(): Promise<number> {
       return 1;
   }
 }
-
-const exitCode = await main();
 // A bare process.exit() drops stdout still buffered in the pipe, which truncates large
 // output like `theme --all` mid-stream on Linux while the exit code stays 0. The empty
 // write's callback runs only after every queued stdout chunk has drained. The hard exit

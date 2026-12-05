@@ -19,7 +19,7 @@ const CRASH_SIGNS = [
   "this install's generated files are not synced yet",
 ];
 
-const DISPATCH_FAILURE_LINE =
+const dispatchFailureLine =
   /^\[houserules] hook-dispatch: (\S+) (exited (\d+)|timed out after \d+s|failed to start|is missing|was killed by \w+)$/gm;
 
 const UNSTATED_EXIT_CODE = 1;
@@ -34,7 +34,7 @@ interface DispatchedFailure {
 
 /** The failures `hook-dispatch.mjs` attributed in a record's stderr, in order. */
 export function dispatchedFailures(stderr: string): DispatchedFailure[] {
-  return [...stderr.matchAll(DISPATCH_FAILURE_LINE)].map(
+  return [...stderr.matchAll(dispatchFailureLine)].map(
     ([line, script, , statedExitCode]) => ({
       script: script as string,
       exitCode: statedExitCode ? Number(statedExitCode) : UNSTATED_EXIT_CODE,

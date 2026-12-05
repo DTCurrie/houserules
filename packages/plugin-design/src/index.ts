@@ -20,6 +20,14 @@ import type {
   PluginApi,
 } from '@houserules/api';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  designModule(api),
+  designReviewModule(api),
+  designTailwindModule(api),
+  designGameModule(api),
+  chromeDevtoolsMcpModule(api),
+]);
+
 /**
  * The file types the design rule claims. Narrower than the accessibility rule's markup list on
  * purpose: this rule is about styling decisions, so it wants stylesheets and the component
@@ -38,7 +46,7 @@ const STYLED_GLOBS = [
 /**
  * What each opt-in game reference answers, keyed by its `design-game` option value.
  *
- * The authority on which guides exist. `GAME_GUIDES` derives its values from these keys, so a
+ * The authority on which guides exist. `gameGuides` derives its values from these keys, so a
  * new guide cannot be installed without also getting the routing line that makes it reachable,
  * which is the whole point of linking them conditionally.
  */
@@ -46,6 +54,9 @@ const GAME_GUIDE_QUESTIONS: Record<string, string> = {
   hud: 'Building a HUD with DOM elements over canvas',
   visual: 'Game visual hierarchy, color, and motion',
 };
+
+/** The game reference documents, each an option value rather than a module of its own. */
+const gameGuides = Object.keys(GAME_GUIDE_QUESTIONS);
 
 /**
  * The design rule's routing table can only link a reference file that this install actually
@@ -97,13 +108,13 @@ function designModule(api: PluginApi): ModuleDef {
       { id: 'prose-voice', package: '@houserules/plugin-prose' },
       { id: 'code-cleanliness' },
     ],
-    hint(): string {
+    hint: (): string => {
       return 'a DTCG token set an agent queries by name, plus a path-scoped rule covering contrast, hit targets, type scale, and spacing rhythm';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    skillTriggers(answers: Answers): string[] {
+    skillTriggers: (answers: Answers): string[] => {
       if (answers.moduleIds.includes(`${api.alias}/design-tailwind`))
         return [
           '- Building UI, an artifact, or a deck? Take colors, type, and spacing from the Tailwind theme',
@@ -114,7 +125,7 @@ function designModule(api: PluginApi): ModuleDef {
         '  `.claude/design/tokens.json`, never a palette of your own.',
       ];
     },
-    plan(_ctx: Ctx, answers: Answers): Action[] {
+    plan: (_ctx: Ctx, answers: Answers): Action[] => {
       const tailwindSelected = answers.moduleIds.includes(
         `${api.alias}/design-tailwind`,
       );
@@ -197,7 +208,7 @@ function designModule(api: PluginApi): ModuleDef {
         },
       ];
     },
-    check(ctx: Ctx): CheckResult {
+    check: (ctx: Ctx): CheckResult => {
       // Which question to ask depends on where tokens come from. With design-tailwind
       // installed there is deliberately no token file, so checkDesignTokens would warn about
       // the correct state on every run, and a check that cries wolf is a check people stop
@@ -241,13 +252,13 @@ function designReviewModule(api: PluginApi): ModuleDef {
       { id: 'chrome-devtools-mcp' },
       { id: 'ready' },
     ],
-    hint(): string {
+    hint: (): string => {
       return 'check a UI diff against the design system: exact contrast ratios, nearest scale values, and the token a literal should have been';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.skill(
           id,
@@ -283,15 +294,15 @@ function designTailwindModule(api: PluginApi): ModuleDef {
       'Tailwind design system (query the repo theme instead of a token file)',
     group: 'optional',
     requires: [{ id: 'design' }],
-    hint(): string {
+    hint: (): string => {
       return "the repo's own Tailwind v4 theme becomes the design system the plugin queries and audits";
     },
     // Detectable from `ctx.rootPkg`, unlike `design-game`, but auto-enabling here would pull
     // `design` into every Tailwind v4 repo, and that stays the user's choice.
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         // Every lib these scripts import has to be listed here. One left out installs a
         // script that fails with ERR_MODULE_NOT_FOUND in the user's repo, which no unit
@@ -319,7 +330,7 @@ function designTailwindModule(api: PluginApi): ModuleDef {
         },
       ];
     },
-    check(ctx: Ctx): CheckResult {
+    check: (ctx: Ctx): CheckResult => {
       const packages = checkTailwindAvailable(ctx);
       const themeEntry = checkThemeEntry(ctx);
       return {
@@ -329,9 +340,6 @@ function designTailwindModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-/** The game reference documents, each an option value rather than a module of its own. */
-const GAME_GUIDES = Object.keys(GAME_GUIDE_QUESTIONS);
 
 /**
  * Game UI reference material, all pull-only and all off by default.
@@ -351,12 +359,6 @@ function designGameModule(api: PluginApi): ModuleDef {
     title: 'Game UI references (.claude/reference/design-game-*.md)',
     group: 'optional',
     requires: [{ id: 'design' }],
-    hint(): string {
-      return 'pull-only references for game interfaces: DOM-over-canvas HUD layering, and game visual hierarchy, color, and motion';
-    },
-    defaultEnabled(): boolean {
-      return false;
-    },
     options: {
       prompt: 'Which game UI references should install?',
       choices: [
@@ -367,13 +369,19 @@ function designGameModule(api: PluginApi): ModuleDef {
       // every `--yes` run gets. A game reference is an explicit choice.
       defaults: [],
     },
-    plan(_ctx, answers): Action[] {
+    hint: (): string => {
+      return 'pull-only references for game interfaces: DOM-over-canvas HUD layering, and game visual hierarchy, color, and motion';
+    },
+    defaultEnabled: (): boolean => {
+      return false;
+    },
+    plan: (_ctx, answers): Action[] => {
       const chosen = answers.moduleOptions[`${api.alias}/${id}`] ?? [];
       if (chosen.length === 0) return [];
       // `requires` pulls the design module in, whose rule links each chosen guide, so the
       // guides install whenever chosen.
       const guideActions = chosen.flatMap((guide): Action[] => {
-        if (!GAME_GUIDES.includes(guide)) return [];
+        if (!gameGuides.includes(guide)) return [];
         return [
           api.payload.reference(
             id,
@@ -394,11 +402,3 @@ function designGameModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  designModule(api),
-  designReviewModule(api),
-  designTailwindModule(api),
-  designGameModule(api),
-  chromeDevtoolsMcpModule(api),
-]);

@@ -15,6 +15,27 @@ import {
 } from '../gather/waste-audit.ts';
 import type { WasteAuditDocument } from '../gather/waste-audit.ts';
 
+const SCRIPT = fileURLToPath(
+  new URL('../gather/waste-audit.ts', import.meta.url),
+);
+
+const MODEL = 'claude-sonnet-5-5-20261001';
+const BASE = Date.parse('2026-11-20T00:00:00Z');
+const USAGE = { input_tokens: 1_000_000, output_tokens: 100_000 };
+
+const MILLISECONDS_PER_SECOND = 1000;
+let toolUseCounter = 0;
+
+const keepaliveLine = readFileSync(
+  new URL(
+    '../../../../cli/payload/agents/phase-orchestrator.md',
+    import.meta.url,
+  ),
+  'utf8',
+)
+  .split('\n')
+  .find((line) => line.startsWith('i=0; while'));
+
 type Json = Record<string, unknown>;
 type KindEntry = WasteAuditDocument['kinds'][number];
 type Measure = (
@@ -34,17 +55,6 @@ type Entry =
   | { note: string; isMeta?: boolean }
   | { textOnly: true }
   | { boundary: true };
-
-const SCRIPT = fileURLToPath(
-  new URL('../gather/waste-audit.ts', import.meta.url),
-);
-
-const MODEL = 'claude-sonnet-5-5-20261001';
-const BASE = Date.parse('2026-11-20T00:00:00Z');
-const USAGE = { input_tokens: 1_000_000, output_tokens: 100_000 };
-
-const MILLISECONDS_PER_SECOND = 1000;
-let toolUseCounter = 0;
 function iso(seconds: number): string {
   return new Date(BASE + seconds * MILLISECONDS_PER_SECOND).toISOString();
 }
@@ -132,13 +142,13 @@ function transcript(
   usage: Json = USAGE,
 ): string {
   const records: Json[] = [userRecord(0, firstText)];
-  steps.forEach((entry, index) => {
+  for (const [index, entry] of steps.entries()) {
     const seconds = 2 * index + 1;
     const id = `msg_${index}`;
     if ('note' in entry) {
       const record = userRecord(seconds + 1, entry.note);
       records.push(entry.isMeta ? { ...record, isMeta: true } : record);
-      return;
+      continue;
     }
     if ('boundary' in entry) {
       records.push({
@@ -146,35 +156,37 @@ function transcript(
         subtype: 'compact_boundary',
         timestamp: iso(seconds),
       });
-      return;
+      continue;
     }
     if ('textOnly' in entry) {
       records.push(
         assistantRecord(seconds, id, [{ type: 'text', text: 'done' }], usage),
       );
-      return;
+      continue;
     }
-    const uses = entry.calls.map((spec) => ({
-      type: 'tool_use',
-      id: `toolu_${(toolUseCounter += 1)}`,
-      name: spec.name,
-      input: spec.input,
-    }));
+    const uses: Json[] = [];
+    for (const spec of entry.calls) {
+      uses.push({
+        type: 'tool_use',
+        id: `toolu_${(toolUseCounter += 1)}`,
+        name: spec.name,
+        input: spec.input,
+      });
+    }
     if (entry.split)
       for (const use of uses)
         records.push(assistantRecord(seconds, id, [use], usage));
     else records.push(assistantRecord(seconds, id, uses, usage));
-    records.push(
-      userRecord(
-        seconds + 1,
-        uses.map((use, i) => ({
-          type: 'tool_result',
-          tool_use_id: use.id,
-          content: entry.calls[i]!.output,
-        })),
-      ),
-    );
-  });
+    const results: Json[] = [];
+    for (const [i, use] of uses.entries()) {
+      results.push({
+        type: 'tool_result',
+        tool_use_id: use.id,
+        content: entry.calls[i]!.output,
+      });
+    }
+    records.push(userRecord(seconds + 1, results));
+  }
   return records.map((record) => JSON.stringify(record)).join('\n') + '\n';
 }
 
@@ -191,22 +203,6 @@ function withFirstRecordFields(text: string, fields: Json): string {
     throw new Error('the first record is not an object');
   return [JSON.stringify({ ...parsed, ...fields }), ...rest].join('\n');
 }
-
-const keepaliveLine = readFileSync(
-  new URL(
-    '../../../../cli/payload/agents/phase-orchestrator.md',
-    import.meta.url,
-  ),
-  'utf8',
-)
-  .split('\n')
-  .find((line) => line.startsWith('i=0; while'));
-if (keepaliveLine === undefined)
-  throw new Error('phase-orchestrator.md has no keepalive line');
-const keepaliveCommand = keepaliveLine.replace(
-  '<sub-plan>',
-  '.claude/plans/x/phase-3-plan-lint-checks.md',
-);
 
 function toText(records: Json[]): string {
   return records.map((record) => JSON.stringify(record)).join('\n') + '\n';
@@ -287,6 +283,48 @@ function assertNone(text: string, kind: string, fileName?: string): void {
   assert.equal(found.calls, 0);
   assert.deepEqual(found.pointers, []);
 }
+
+function emptyRecursive(command: string): CallSpec {
+  return call('Bash', { command }, '(Bash completed with no output)');
+}
+function grepWithMatches(command: string): CallSpec {
+  return call('Bash', { command }, 'packages/a.ts:3: needle');
+}
+
+function grepCalls(count: number): Entry[] {
+  return Array.from({ length: count }, (_, i) =>
+    step(call('Grep', { pattern: `p${i}` })),
+  );
+}
+
+function resumedWall(leadRecord: Json): number {
+  return summarize([classify(resumedCallText(leadRecord), '/t/resumed.jsonl')])
+    .totals.wallSeconds;
+}
+
+function summaryOf(
+  text: string,
+  fileName: string,
+  rules: readonly string[],
+): WasteAuditDocument {
+  return summarize([classify(text, fileName, null, new Set(rules))]);
+}
+function countOf(kind: string): Measure {
+  return (text, fileName, rules) =>
+    kindOf(summaryOf(text, fileName, rules), kind).count;
+}
+function callsOf(kind: string): Measure {
+  return (text, fileName, rules) =>
+    kindOf(summaryOf(text, fileName, rules), kind).calls;
+}
+const totalWall: Measure = (text, fileName, rules) =>
+  summaryOf(text, fileName, rules).totals.wallSeconds;
+if (keepaliveLine === undefined)
+  throw new Error('phase-orchestrator.md has no keepalive line');
+const keepaliveCommand = keepaliveLine.replace(
+  '<sub-plan>',
+  '.claude/plans/x/phase-3-plan-lint-checks.md',
+);
 
 describe('rerun-unchanged', () => {
   const pnpmTest = call('Bash', { command: 'pnpm test' });
@@ -763,18 +801,11 @@ describe('grep-after-wireit-skip', () => {
 });
 
 describe('empty-grep-retry', () => {
-  function emptyRecursive(command: string): CallSpec {
-    return call('Bash', { command }, '(Bash completed with no output)');
-  }
-  function matches(command: string): CallSpec {
-    return call('Bash', { command }, 'packages/a.ts:3: needle');
-  }
-
   it('matches an empty recursive grep followed by a retry that found matches', () => {
     const text = transcript('hi', [
       step(emptyRecursive('grep -rn needle .claude/plans')),
       step(call('Read', { file_path: '/r/a.ts' })),
-      step(matches('command grep -rn needle .claude/plans/x')),
+      step(grepWithMatches('command grep -rn needle .claude/plans/x')),
     ]);
 
     const found = episodes(text, 'empty-grep-retry');
@@ -787,7 +818,7 @@ describe('empty-grep-retry', () => {
   it('matches an empty rg followed by a retry rooted deeper', () => {
     const text = transcript('hi', [
       step(emptyRecursive('rg "needle" .claude')),
-      step(matches('rg needle .claude/plans')),
+      step(grepWithMatches('rg needle .claude/plans')),
     ]);
 
     assert.equal(episodes(text, 'empty-grep-retry').count, 1);
@@ -805,7 +836,7 @@ describe('empty-grep-retry', () => {
   it('rejects a retry with a different pattern', () => {
     const text = transcript('hi', [
       step(emptyRecursive('grep -rn needle .claude/plans')),
-      step(matches('grep -rn haystack .claude/plans/x')),
+      step(grepWithMatches('grep -rn haystack .claude/plans/x')),
     ]);
 
     assertNone(text, 'empty-grep-retry');
@@ -818,7 +849,7 @@ describe('empty-grep-retry', () => {
     const text = transcript('hi', [
       step(emptyRecursive('grep -rn needle .claude/plans')),
       ...filler,
-      step(matches('command grep -rn needle .claude/plans/x')),
+      step(grepWithMatches('command grep -rn needle .claude/plans/x')),
     ]);
 
     assertNone(text, 'empty-grep-retry');
@@ -827,14 +858,9 @@ describe('empty-grep-retry', () => {
 
 describe('small-agent', () => {
   const subagentPath = '/p/sess/subagents/agent-1.jsonl';
-  function calls(count: number): Entry[] {
-    return Array.from({ length: count }, (_, i) =>
-      step(call('Grep', { pattern: `p${i}` })),
-    );
-  }
 
   it('matches a subagent transcript with four calls and prices only the requests with a tool call', () => {
-    const text = transcript('go', [...calls(4), textOnly()]);
+    const text = transcript('go', [...grepCalls(4), textOnly()]);
     const found = episodes(text, 'small-agent', subagentPath);
     assert.equal(found.count, 1);
     assert.equal(found.calls, 4);
@@ -848,8 +874,8 @@ describe('small-agent', () => {
   });
 
   it('rejects five calls and a main transcript with four', () => {
-    assertNone(transcript('go', calls(5)), 'small-agent', subagentPath);
-    assertNone(transcript('go', calls(4)), 'small-agent', '/p/sess.jsonl');
+    assertNone(transcript('go', grepCalls(5)), 'small-agent', subagentPath);
+    assertNone(transcript('go', grepCalls(4)), 'small-agent', '/p/sess.jsonl');
   });
 
   const handback = step(call('SubagentHandback', { message: 'done' }));
@@ -1129,12 +1155,6 @@ describe('totals', () => {
     assert.equal(result.totals.wallSeconds, 61);
   });
 
-  function resumedWall(leadRecord: Json): number {
-    return summarize([
-      classify(resumedCallText(leadRecord), '/t/resumed.jsonl'),
-    ]).totals.wallSeconds;
-  }
-
   it('starts a span at the api-request after an idle stretch, not at the user record', () => {
     const wall = resumedWall({ type: 'api-request', timestamp: iso(3600) });
 
@@ -1180,38 +1200,22 @@ describe('classify with rules off', () => {
     run_in_background: true,
   });
 
-  function summaryOf(
-    text: string,
-    fileName: string,
-    rules: readonly string[],
-  ): WasteAuditDocument {
-    return summarize([classify(text, fileName, null, new Set(rules))]);
-  }
-  function countOf(kind: string): Measure {
-    return (text, fileName, rules) =>
-      kindOf(summaryOf(text, fileName, rules), kind).count;
-  }
-  function callsOf(kind: string): Measure {
-    return (text, fileName, rules) =>
-      kindOf(summaryOf(text, fileName, rules), kind).calls;
-  }
-  const totalWall: Measure = (text, fileName, rules) =>
-    summaryOf(text, fileName, rules).totals.wallSeconds;
-
   interface Fixture {
     name: string;
     rule: string;
-    measure: Measure;
-    fileName?: string;
-    text: () => string;
     before: number;
     after: number;
+    fileName?: string;
+    measure: Measure;
+    text: () => string;
   }
 
   const fixtures: Fixture[] = [
     {
       name: 'a summary flagged isCompactSummary',
       rule: 'compaction-ask',
+      before: 1,
+      after: 0,
       measure: countOf('ask-to-act-gap'),
       text: () =>
         withFirstRecordFields(
@@ -1221,24 +1225,24 @@ describe('classify with rules off', () => {
           ]),
           { isCompactSummary: true },
         ),
-      before: 1,
-      after: 0,
     },
     {
       name: 'a continuation opener',
       rule: 'compaction-ask',
+      before: 1,
+      after: 0,
       measure: countOf('ask-to-act-gap'),
       text: () =>
         transcript(
           'This session is being continued from a previous conversation that ran out of context. The user asked to fix the parser.',
           [...reads(10), step(edit)],
         ),
-      before: 1,
-      after: 0,
     },
     {
       name: 'a gap a compaction boundary interrupts',
       rule: 'compaction-ask',
+      before: 1,
+      after: 0,
       measure: countOf('ask-to-act-gap'),
       text: () =>
         transcript('fix it', [
@@ -1247,17 +1251,15 @@ describe('classify with rules off', () => {
           ...reads(5, 'after'),
           step(edit),
         ]),
-      before: 1,
-      after: 0,
     },
     {
       name: 'an api-request an hour after the user record',
       rule: 'span-clock',
+      before: 3610,
+      after: 10,
       measure: totalWall,
       text: () =>
         resumedCallText({ type: 'api-request', timestamp: iso(3600) }),
-      before: 3610,
-      after: 10,
     },
     {
       name: 'an api-request before a late-stamped attachment',
@@ -1270,45 +1272,47 @@ describe('classify with rules off', () => {
     {
       name: 'three Reads and a terminal SubagentHandback',
       rule: 'terminal-handback',
-      measure: callsOf('small-agent'),
-      fileName: subagentPath,
-      text: () => transcript('go', [...reads(3), handback]),
       before: 4,
       after: 3,
+      fileName: subagentPath,
+      measure: callsOf('small-agent'),
+      text: () => transcript('go', [...reads(3), handback]),
     },
     {
       name: 'four Reads and a terminal SubagentHandback',
       rule: 'terminal-handback',
-      measure: countOf('small-agent'),
-      fileName: subagentPath,
-      text: () => transcript('go', [...reads(4), handback]),
       before: 0,
       after: 1,
+      fileName: subagentPath,
+      measure: countOf('small-agent'),
+      text: () => transcript('go', [...reads(4), handback]),
     },
     {
       name: 'four Reads and a terminal StructuredOutput',
       rule: 'terminal-handback',
-      measure: countOf('small-agent'),
+      before: 0,
+      after: 1,
       fileName: subagentPath,
+      measure: countOf('small-agent'),
       text: () =>
         transcript('go', [
           ...reads(4),
           step(call('StructuredOutput', { verdict: 'ok' })),
         ]),
-      before: 0,
-      after: 1,
     },
     {
       name: 'a Read repeated across a compaction boundary',
       rule: 'reread-reset',
-      measure: countOf('reread-unchanged'),
-      text: () => transcript('hi', [step(readA), boundary(), step(readA)]),
       before: 1,
       after: 0,
+      measure: countOf('reread-unchanged'),
+      text: () => transcript('hi', [step(readA), boundary(), step(readA)]),
     },
     {
       name: 'a background task output file read twice',
       rule: 'reread-reset',
+      before: 1,
+      after: 0,
       measure: countOf('reread-unchanged'),
       text: () => {
         const readOutput = call('Read', {
@@ -1316,12 +1320,12 @@ describe('classify with rules off', () => {
         });
         return transcript('hi', [step(readOutput), step(readOutput)]);
       },
-      before: 1,
-      after: 0,
     },
     {
       name: 'a check the classifier blocked, then run',
       rule: 'rerun-classifier-blocked',
+      before: 1,
+      after: 0,
       measure: countOf('rerun-unchanged'),
       text: () =>
         transcript('hi', [
@@ -1334,20 +1338,20 @@ describe('classify with rules off', () => {
           ),
           step(call('Bash', { command: acceptance })),
         ]),
-      before: 1,
-      after: 0,
     },
     {
       name: 'two identical keepalive launches in the background',
       rule: 'rerun-keepalive',
-      measure: countOf('rerun-unchanged'),
-      text: () => transcript('hi', [step(launch), step(launch)]),
       before: 1,
       after: 0,
+      measure: countOf('rerun-unchanged'),
+      text: () => transcript('hi', [step(launch), step(launch)]),
     },
     {
       name: 'a compound command whose text before a grep sits in the report',
       rule: 'acceptance-claims',
+      before: 0,
+      after: 1,
       measure: countOf('acceptance-rerun-after-report'),
       text: () =>
         transcript('hi', [
@@ -1360,12 +1364,12 @@ describe('classify with rules off', () => {
           ),
           step(call('Bash', { command: `${compound} | grep -E "pass|fail"` })),
         ]),
-      before: 0,
-      after: 1,
     },
     {
       name: 'a command quoted in a meta hand-back',
       rule: 'acceptance-claims',
+      before: 0,
+      after: 1,
       measure: countOf('acceptance-rerun-after-report'),
       text: () =>
         transcript('hi', [
@@ -1374,12 +1378,12 @@ describe('classify with rules off', () => {
           ),
           step(call('Bash', { command: acceptance })),
         ]),
-      before: 0,
-      after: 1,
     },
     {
       name: 'a rerun after a failing run that named no test',
       rule: 'acceptance-claims',
+      before: 0,
+      after: 1,
       measure: countOf('acceptance-rerun-after-report'),
       text: () =>
         transcript('hi', [
@@ -1392,8 +1396,6 @@ describe('classify with rules off', () => {
           ),
           step(call('Bash', { command: `${acceptance} | tail -40` })),
         ]),
-      before: 0,
-      after: 1,
     },
   ];
 
@@ -1678,10 +1680,13 @@ describe('cli', () => {
     });
 
     it('prints one entry per rule id with each kind figure recomputed with that rule off', () => {
-      const rerunCounts = (ablated.ablation ?? []).map((entry) => [
-        entry.rule,
-        entry.kinds.find((kind) => kind.kind === 'rerun-unchanged')?.count,
-      ]);
+      const rerunCounts: unknown[][] = [];
+      for (const entry of ablated.ablation ?? []) {
+        rerunCounts.push([
+          entry.rule,
+          entry.kinds.find((kind) => kind.kind === 'rerun-unchanged')?.count,
+        ]);
+      }
 
       assert.deepEqual(rerunCounts, [
         ['compaction-ask', 0],

@@ -25,36 +25,6 @@ interface Located {
   innerEnd: number;
 }
 
-function locateMarkers(
-  content: string,
-  startMarker: string,
-  endMarker: string,
-): Located | null {
-  const start = content.indexOf(startMarker);
-  if (start === -1) return null;
-  const innerStart = start + startMarker.length;
-  const innerEnd = content.indexOf(endMarker, innerStart);
-  if (innerEnd === -1) return null;
-  return {
-    blockStart: start,
-    blockEnd: innerEnd + endMarker.length,
-    innerStart,
-    innerEnd,
-  };
-}
-
-// Current markers win, so a file that somehow carries both converges rather than ping-ponging.
-function locate(content: string, spec: RegionSpec): Located | null {
-  const current = locateMarkers(content, spec.start, spec.end);
-  if (current || !spec.legacy) return current;
-  return locateMarkers(content, spec.legacy.start, spec.legacy.end);
-}
-
-function buildBlock(body: string, spec: RegionSpec): string {
-  const sep = spec.pad ? '\n\n' : '\n';
-  return `${spec.start}${sep}${body.trimEnd()}${sep}${spec.end}`;
-}
-
 /**
  * Whether the block on disk sits under the legacy markers rather than the current pair.
  *
@@ -125,4 +95,34 @@ export function upsertRegion(
 
   const base = content.endsWith('\n') ? content : `${content}\n`;
   return { content: `${base}\n${block}\n`, status: 'inserted' };
+}
+
+function locateMarkers(
+  content: string,
+  startMarker: string,
+  endMarker: string,
+): Located | null {
+  const start = content.indexOf(startMarker);
+  if (start === -1) return null;
+  const innerStart = start + startMarker.length;
+  const innerEnd = content.indexOf(endMarker, innerStart);
+  if (innerEnd === -1) return null;
+  return {
+    blockStart: start,
+    blockEnd: innerEnd + endMarker.length,
+    innerStart,
+    innerEnd,
+  };
+}
+
+// Current markers win, so a file that somehow carries both converges rather than ping-ponging.
+function locate(content: string, spec: RegionSpec): Located | null {
+  const current = locateMarkers(content, spec.start, spec.end);
+  if (current || !spec.legacy) return current;
+  return locateMarkers(content, spec.legacy.start, spec.legacy.end);
+}
+
+function buildBlock(body: string, spec: RegionSpec): string {
+  const sep = spec.pad ? '\n\n' : '\n';
+  return `${spec.start}${sep}${body.trimEnd()}${sep}${spec.end}`;
 }

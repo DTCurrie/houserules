@@ -10,14 +10,10 @@ import { DESIGN_SCRIPT } from '#test/staged-scripts';
 const SCRIPTS = fileURLToPath(
   new URL('../../payload-dist/scripts', import.meta.url),
 );
+const LIB_DIR = join(SCRIPTS, 'lib');
+const libFiles = readdirSync(LIB_DIR).filter((f) => f.endsWith('.mjs'));
 
 let dependencyFreeDir: string;
-beforeAll(() => {
-  dependencyFreeDir = mkdtempSync(join(tmpdir(), 'plugin-design-bare-'));
-});
-afterAll(() => {
-  rmSync(dependencyFreeDir, { recursive: true, force: true });
-});
 
 // Strips NODE_PATH, which vitest points at pnpm's virtual store and would let a script
 // resolve a package a real user's repo would not have.
@@ -34,6 +30,25 @@ function runDesignWithNoArguments() {
     env: envWithoutVitestNodePath(),
   });
 }
+
+function importLibInChildProcess(file: string) {
+  const fileUrl = pathToFileURL(join(LIB_DIR, file)).href;
+  return spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', `await import('${fileUrl}')`],
+    {
+      cwd: dependencyFreeDir,
+      encoding: 'utf8',
+      env: envWithoutVitestNodePath(),
+    },
+  );
+}
+beforeAll(() => {
+  dependencyFreeDir = mkdtempSync(join(tmpdir(), 'plugin-design-bare-'));
+});
+afterAll(() => {
+  rmSync(dependencyFreeDir, { recursive: true, force: true });
+});
 
 describe('the emitted payload scripts at the scripts root', () => {
   const files = readdirSync(SCRIPTS).filter((f) => f.endsWith('.mjs'));
@@ -79,22 +94,6 @@ describe('design.mjs invoked with no arguments in a dependency-free repo', () =>
 });
 
 describe('every lib module loads on bare node with no Tailwind installed', () => {
-  const libDir = join(SCRIPTS, 'lib');
-  const libFiles = readdirSync(libDir).filter((f) => f.endsWith('.mjs'));
-
-  function importLibInChildProcess(file: string) {
-    const fileUrl = pathToFileURL(join(libDir, file)).href;
-    return spawnSync(
-      process.execPath,
-      ['--input-type=module', '-e', `await import('${fileUrl}')`],
-      {
-        cwd: dependencyFreeDir,
-        encoding: 'utf8',
-        env: envWithoutVitestNodePath(),
-      },
-    );
-  }
-
   it('has lib files to check', () => {
     expect(libFiles).toHaveLength(13);
   });

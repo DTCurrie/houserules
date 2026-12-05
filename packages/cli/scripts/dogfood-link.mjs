@@ -71,9 +71,11 @@ function allPackages() {
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .filter((name) => existsSync(join(packagesDir, name, 'package.json')));
-  return [...direct, ...EXTRA_WORKSPACE_PACKAGE_DIRS].sort((a, b) =>
-    a === 'cli' ? -1 : b === 'cli' ? 1 : a.localeCompare(b),
-  );
+  return [...direct, ...EXTRA_WORKSPACE_PACKAGE_DIRS].sort((a, b) => {
+    if (a === 'cli') return -1;
+    if (b === 'cli') return 1;
+    return a.localeCompare(b);
+  });
 }
 
 /** Every workspace package carrying a `payload/`, the CLI first. Only these can be plugins. */
@@ -432,7 +434,11 @@ execFileSync(process.execPath, [cliEntry, 'update', repoRoot], {
   cwd: repoRoot,
 });
 
-/** Files houserules only owns PART of. Never relinked, whatever surface they happen to sit in. */
+/**
+ * Files houserules only owns PART of. Never relinked, whatever surface they happen to sit in.
+ *
+ * @type {ReadonlySet<string>}
+ */
 const SHARED_HOST_FILES = new Set([
   '.claude/settings.json',
   'CLAUDE.md',

@@ -13,6 +13,41 @@ import type { PackageManagerInfo } from '../detect.js';
 import { parseHouseConfig } from '@houserules/api/internal';
 import { makeAnswers, makeCtx, makeTarget } from '#test/ctx-builder';
 
+function guardCtx(guard: Record<string, boolean>) {
+  const base = makeCtx();
+  return makeCtx({
+    claude: {
+      ...base.claude,
+      houseConfig: { guard } as unknown as typeof base.claude.houseConfig,
+    },
+  });
+}
+
+function ownershipLineOf(body: string) {
+  return body.split('\n').find((line) => line.startsWith('Maintained by'));
+}
+
+function answersWithFixCommands(fixCommands?: string[]) {
+  return makeAnswers({
+    moduleIds: ['core', 'lint-fix'],
+    targets: [makeTarget(fixCommands ? { fixCommands } : {})],
+  });
+}
+
+function answersForTargetNames(names: string[]) {
+  return makeAnswers({
+    moduleIds: ['core', 'lint-fix'],
+    targets: names.map((n) =>
+      makeTarget({
+        name: n,
+        packageName: n,
+        pathPrefix: n === 'core' ? '' : `packages/${n}/`,
+        fixCommands: ['lint:fix', 'format'],
+      }),
+    ),
+  });
+}
+
 describe('verifyDefaultsFor', () => {
   it('sets commands to just "verify" regardless of package manager', () => {
     const pm: PackageManagerInfo = { name: 'pnpm', source: 'lockfile' };
@@ -274,20 +309,7 @@ describe('renderChangesetConfig', () => {
 });
 
 describe('renderClaudeAdditions', () => {
-  function guardCtx(guard: Record<string, boolean>) {
-    const base = makeCtx();
-    return makeCtx({
-      claude: {
-        ...base.claude,
-        houseConfig: { guard } as unknown as typeof base.claude.houseConfig,
-      },
-    });
-  }
   const opening = '- **The user always handles';
-  function ownershipLineOf(body: string) {
-    return body.split('\n').find((line) => line.startsWith('Maintained by'));
-  }
-
   it('keeps the full commit rule when there is no guard config', () => {
     const body = renderClaudeAdditions(makeCtx(), makeAnswers());
     expect(body).toContain(
@@ -701,12 +723,6 @@ describe('renderClaudeMd', () => {
 describe('passPaths default: today', () => {
   const pnpm: PackageManagerInfo = { name: 'pnpm', source: 'lockfile' };
   const detected = ['lint:fix', 'format'];
-  function answers(fixCommands?: string[]) {
-    return makeAnswers({
-      moduleIds: ['core', 'lint-fix'],
-      targets: [makeTarget(fixCommands ? { fixCommands } : {})],
-    });
-  }
   const seededFix = {
     runner: 'pnpm',
     filterFlag: '',
@@ -723,7 +739,9 @@ describe('passPaths default: today', () => {
         scripts: { 'lint:fix': 'eslint . --fix', format: 'prettier --write .' },
       },
     });
-    const config = JSON.parse(renderHouseConfig(ctx, answers(detected)));
+    const config = JSON.parse(
+      renderHouseConfig(ctx, answersWithFixCommands(detected)),
+    );
     expect(config.fix).toEqual(seededFix);
   });
 
@@ -735,13 +753,15 @@ describe('passPaths default: today', () => {
         scripts: { 'lint:fix': 'eslint --fix', format: 'prettier --write .' },
       },
     });
-    const config = JSON.parse(renderHouseConfig(ctx, answers(detected)));
+    const config = JSON.parse(
+      renderHouseConfig(ctx, answersWithFixCommands(detected)),
+    );
     expect(config.fix).toEqual(seededFix);
   });
 
   it('seeds the same fix block when the target has no fixCommands', () => {
     const ctx = makeCtx({ packageManager: pnpm });
-    const config = JSON.parse(renderHouseConfig(ctx, answers()));
+    const config = JSON.parse(renderHouseConfig(ctx, answersWithFixCommands()));
     expect(config.fix).toEqual(seededFix);
   });
 
@@ -813,20 +833,6 @@ describe('passPaths default: today', () => {
 });
 
 describe('passPaths default: the change', () => {
-  function answers(names: string[]) {
-    return makeAnswers({
-      moduleIds: ['core', 'lint-fix'],
-      targets: names.map((n) =>
-        makeTarget({
-          name: n,
-          packageName: n,
-          pathPrefix: n === 'core' ? '' : `packages/${n}/`,
-          fixCommands: ['lint:fix', 'format'],
-        }),
-      ),
-    });
-  }
-
   it('seeds fix.passPaths true for path-taking scripts in a single-package repo', () => {
     const ctx = makeCtx({
       packageManager: { name: 'pnpm', source: 'lockfile' },
@@ -835,7 +841,9 @@ describe('passPaths default: the change', () => {
         scripts: { 'lint:fix': 'eslint --fix', format: 'prettier --write' },
       },
     });
-    const config = JSON.parse(renderHouseConfig(ctx, answers(['core'])));
+    const config = JSON.parse(
+      renderHouseConfig(ctx, answersForTargetNames(['core'])),
+    );
     expect(config.fix.passPaths).toBe(true);
   });
 
@@ -858,7 +866,9 @@ describe('passPaths default: the change', () => {
         pkg: { name: n, scripts: pkgScripts },
       })),
     });
-    const config = JSON.parse(renderHouseConfig(ctx, answers(['a', 'b'])));
+    const config = JSON.parse(
+      renderHouseConfig(ctx, answersForTargetNames(['a', 'b'])),
+    );
     expect(config.fix.filterFlag).toBe('--filter');
     expect(config.fix.passPaths).toBe(true);
   });

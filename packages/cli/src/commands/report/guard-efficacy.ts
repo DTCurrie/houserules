@@ -16,19 +16,10 @@ export interface GuardBlock {
   reason?: string;
 }
 
-function reasonOf(stderr: string): string {
-  const firstLine = stderr.split('\n').find((line) => line.trim());
-  if (!firstLine) return UNKNOWN_REASON;
-  const trimmed = firstLine.trim();
-  return trimmed.startsWith(GUARD_NOTICE_PREFIX)
-    ? trimmed.slice(GUARD_NOTICE_PREFIX.length)
-    : trimmed;
-}
-
-function previewCommand(command: string): string {
-  const flat = command.replace(/\s*\n\s*/g, ' ');
-  if (flat.length <= COMMAND_LIST_PREVIEW_LENGTH) return flat;
-  return `${flat.slice(0, COMMAND_LIST_PREVIEW_LENGTH - 1)}…`;
+interface GuardSummaryRow {
+  guard: string;
+  reason: string;
+  count: number;
 }
 
 export function computeGuardBlocks(corpus: Corpus): GuardBlock[] {
@@ -68,31 +59,6 @@ export function computeGuardBlocks(corpus: Corpus): GuardBlock[] {
   return blocks;
 }
 
-interface GuardSummaryRow {
-  guard: string;
-  reason: string;
-  count: number;
-}
-
-/** Block counts per guard and reason, largest first, ties broken by guard then reason. */
-function summarizeGuardBlocks(blocks: GuardBlock[]): GuardSummaryRow[] {
-  const counts = new Map<string, GuardSummaryRow>();
-  for (const block of blocks) {
-    const guard = block.guard ?? UNKNOWN_GUARD;
-    const reason = block.reason ?? UNKNOWN_REASON;
-    const key = JSON.stringify([guard, reason]);
-    const entry = counts.get(key) ?? { guard, reason, count: 0 };
-    entry.count += 1;
-    counts.set(key, entry);
-  }
-  return [...counts.values()].sort(
-    (a, b) =>
-      b.count - a.count ||
-      a.guard.localeCompare(b.guard) ||
-      a.reason.localeCompare(b.reason),
-  );
-}
-
 export function renderGuardEfficacy(blocks: GuardBlock[]): string[] {
   const lines = ['-- guard efficacy --', ''];
   if (blocks.length === 0) {
@@ -117,4 +83,38 @@ export function renderGuardEfficacy(blocks: GuardBlock[]): string[] {
       `  ${block.session}  blocked: ${previewCommand(block.blockedCommand)}`,
     );
   return lines;
+}
+
+function reasonOf(stderr: string): string {
+  const firstLine = stderr.split('\n').find((line) => line.trim());
+  if (!firstLine) return UNKNOWN_REASON;
+  const trimmed = firstLine.trim();
+  return trimmed.startsWith(GUARD_NOTICE_PREFIX)
+    ? trimmed.slice(GUARD_NOTICE_PREFIX.length)
+    : trimmed;
+}
+
+function previewCommand(command: string): string {
+  const flat = command.replace(/\s*\n\s*/g, ' ');
+  if (flat.length <= COMMAND_LIST_PREVIEW_LENGTH) return flat;
+  return `${flat.slice(0, COMMAND_LIST_PREVIEW_LENGTH - 1)}…`;
+}
+
+/** Block counts per guard and reason, largest first, ties broken by guard then reason. */
+function summarizeGuardBlocks(blocks: GuardBlock[]): GuardSummaryRow[] {
+  const counts = new Map<string, GuardSummaryRow>();
+  for (const block of blocks) {
+    const guard = block.guard ?? UNKNOWN_GUARD;
+    const reason = block.reason ?? UNKNOWN_REASON;
+    const key = JSON.stringify([guard, reason]);
+    const entry = counts.get(key) ?? { guard, reason, count: 0 };
+    entry.count += 1;
+    counts.set(key, entry);
+  }
+  return [...counts.values()].sort(
+    (a, b) =>
+      b.count - a.count ||
+      a.guard.localeCompare(b.guard) ||
+      a.reason.localeCompare(b.reason),
+  );
 }

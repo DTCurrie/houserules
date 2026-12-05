@@ -9,7 +9,7 @@ are relative to `packages/cli/`.
 - `@houserules/cli` ships the binary **`houserules`**, so the package name and the command
   differ, the same split `@changesets/cli` uses for `changeset`. Install is
   `pnpm add -D @houserules/cli`, then `houserules <cmd>`. Its core ships 18 built-in modules
-  (`src/plan.ts`'s `MODULES` array): `core`, `lint-fix`, `session-context`, `rename`,
+  (`src/plan.ts`'s `builtInModules` array): `core`, `lint-fix`, `session-context`, `rename`,
   `reviewers`, `debug-session`, `plans`, `orchestrate`, `verify-changed`, `ready`, `sweep`,
   `read-guard`, `regen`, `statusline`, `code-cleanliness`, `ci-settings`, `research`, `tool-output-trim`.
 - Six plugins hold modules that moved out of the core: `plugin-prose`, `plugin-testing`,

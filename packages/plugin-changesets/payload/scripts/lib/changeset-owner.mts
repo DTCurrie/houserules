@@ -5,6 +5,79 @@ import { join } from 'node:path';
 import { globToRe } from '@houserules/payload/proc';
 import type { WorkspacePackage } from '@houserules/payload/workspaces';
 
+// npm packs these package-root files regardless of `files` (any case, any extension).
+const ALWAYS_PACKED =
+  /^(readme|license|licence|notice|copying|changelog|changes|history)(\.|$)/i;
+
+const TOP_LEVEL_TEST_DIRECTORY = /^(tests?)\//;
+
+const BUILD_SCRIPT = 'build';
+
+interface PackageManifest {
+  files?: unknown;
+  private?: unknown;
+  main?: unknown;
+  bin?: unknown;
+  scripts?: unknown;
+  wireit?: unknown;
+}
+
+type IgnoreFilter = (names: string[], patterns: string[]) => string[];
+
+interface PicomatchMatcher {
+  (input: string): boolean;
+  state: { negated: boolean };
+}
+
+type Picomatch = (
+  glob: string,
+  options: undefined,
+  returnState: true,
+) => PicomatchMatcher;
+
+/** Thrown when the changesets `ignore` list has entries but changesets' own matcher cannot be loaded. */
+export class IgnoreMatcherUnavailableError extends Error {
+  constructor(missing: string, options?: ErrorOptions) {
+    super(
+      [
+        `Cannot match the changesets "ignore" list in .changeset/config.json: ${missing} is not resolvable from this repo.`,
+        'The gate matches that list only with the matcher changesets itself uses, with no fallback.',
+        'Fix: install the CLI as a root devDependency, then rerun:',
+        '  pnpm add -D -w @changesets/cli   # npm: npm install -D @changesets/cli',
+      ].join('\n'),
+      options,
+    );
+    this.name = 'IgnoreMatcherUnavailableError';
+  }
+}
+
+/**
+ * Builds the one answer to "which package does editing this path owe a changeset to", shared
+ * by the Stop-hook gate and the presence nudge so they cannot disagree.
+ *
+ * The returned function yields the owning package's name, or null when a `gateIgnore` glob
+ * matches the path, the path ships nothing, no package owns it, changesets ignores the owner,
+ * the owner is private, or the path is one the owner does not ship: a package-root file, a
+ * top-level `test/` directory, or a path outside both `files` and the build's declared inputs.
+ *
+ * @param gateIgnore The `changesets.gateIgnore` globs from the repo's houserules config.
+ * @throws {IgnoreMatcherUnavailableError} When `.changeset/config.json` has `ignore` entries and
+ *   changesets' own matcher is not resolvable from `root`.
+ */
+export function createGatedOwnerResolver(
+  root: string,
+  pkgs: WorkspacePackage[],
+  gateIgnore: string[],
+): (path: string) => string | null {
+  const ignoredPath = gateIgnore.map(globToRe);
+  const ignoredPackages = ignoredPackageNames(root, pkgs);
+  return (path) => {
+    if (ignoredPath.some((re) => re.test(path)) || shipsNothing(path))
+      return null;
+    return gatedOwnerName(root, path, pkgs, ignoredPackages);
+  };
+}
+
 /**
  * True for a path whose change cannot reach a published package.
  *
@@ -24,10 +97,6 @@ function shipsNothing(path: string): boolean {
     /(^|\/)tsconfig[^/]*\.json$/.test(path)
   );
 }
-
-// npm packs these package-root files regardless of `files` (any case, any extension).
-const ALWAYS_PACKED =
-  /^(readme|license|licence|notice|copying|changelog|changes|history)(\.|$)/i;
 
 /**
  * True for a package-root file the published tarball cannot contain.
@@ -73,8 +142,6 @@ function entryPoints(root: string, relDir: string): string[] {
     .filter((entry): entry is string => typeof entry === 'string')
     .map((entry) => entry.replace(/^\.\//, ''));
 }
-
-const TOP_LEVEL_TEST_DIRECTORY = /^(tests?)\//;
 
 /**
  * True for a path under the package's top-level `test/` or `tests/` directory that the
@@ -146,8 +213,6 @@ function unshippedOutsideBuildInputs(
   return isExcluded || !isIncluded;
 }
 
-const BUILD_SCRIPT = 'build';
-
 /**
  * The input globs the package's build declares, or null when it declares none.
  *
@@ -206,15 +271,6 @@ function filesEntries(root: string, relDir: string): string[] | null {
     .map((entry) => entry.replace(/^\.\//, '').replace(/\/$/, ''));
 }
 
-interface PackageManifest {
-  files?: unknown;
-  private?: unknown;
-  main?: unknown;
-  bin?: unknown;
-  scripts?: unknown;
-  wireit?: unknown;
-}
-
 function readPackageJson(root: string, relDir: string): PackageManifest | null {
   try {
     return JSON.parse(
@@ -240,35 +296,6 @@ function changesetsIgnore(root: string): string[] {
     return [];
   }
 }
-
-/** Thrown when the changesets `ignore` list has entries but changesets' own matcher cannot be loaded. */
-export class IgnoreMatcherUnavailableError extends Error {
-  constructor(missing: string, options?: ErrorOptions) {
-    super(
-      [
-        `Cannot match the changesets "ignore" list in .changeset/config.json: ${missing} is not resolvable from this repo.`,
-        'The gate matches that list only with the matcher changesets itself uses, with no fallback.',
-        'Fix: install the CLI as a root devDependency, then rerun:',
-        '  pnpm add -D -w @changesets/cli   # npm: npm install -D @changesets/cli',
-      ].join('\n'),
-      options,
-    );
-    this.name = 'IgnoreMatcherUnavailableError';
-  }
-}
-
-type IgnoreFilter = (names: string[], patterns: string[]) => string[];
-
-interface PicomatchMatcher {
-  (input: string): boolean;
-  state: { negated: boolean };
-}
-
-type Picomatch = (
-  glob: string,
-  options: undefined,
-  returnState: true,
-) => PicomatchMatcher;
 
 /**
  * The installed @changesets/config manifest path. A strict layout like pnpm's does not hoist it
@@ -375,31 +402,4 @@ function gatedOwnerName(
     unshippedTestDirectory(root, path, owner.relDir) ||
     unshippedOutsideBuildInputs(root, path, owner.relDir);
   return isUnshipped ? null : owner.name;
-}
-
-/**
- * Builds the one answer to "which package does editing this path owe a changeset to", shared
- * by the Stop-hook gate and the presence nudge so they cannot disagree.
- *
- * The returned function yields the owning package's name, or null when a `gateIgnore` glob
- * matches the path, the path ships nothing, no package owns it, changesets ignores the owner,
- * the owner is private, or the path is one the owner does not ship: a package-root file, a
- * top-level `test/` directory, or a path outside both `files` and the build's declared inputs.
- *
- * @param gateIgnore The `changesets.gateIgnore` globs from the repo's houserules config.
- * @throws {IgnoreMatcherUnavailableError} When `.changeset/config.json` has `ignore` entries and
- *   changesets' own matcher is not resolvable from `root`.
- */
-export function createGatedOwnerResolver(
-  root: string,
-  pkgs: WorkspacePackage[],
-  gateIgnore: string[],
-): (path: string) => string | null {
-  const ignoredPath = gateIgnore.map(globToRe);
-  const ignoredPackages = ignoredPackageNames(root, pkgs);
-  return (path) => {
-    if (ignoredPath.some((re) => re.test(path)) || shipsNothing(path))
-      return null;
-    return gatedOwnerName(root, path, pkgs, ignoredPackages);
-  };
 }

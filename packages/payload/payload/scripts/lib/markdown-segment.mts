@@ -1,8 +1,16 @@
-export type LineKind = 'prose' | 'code' | 'quoted';
-
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/;
 const INDENTED_CODE_RE = /^(?: {4}|\t)/;
 const BLOCKQUOTE_RE = /^ {0,3}>/;
+
+/**
+ * A backtick run of any length opens an inline span, and only the SAME run length closes
+ * it, matching CommonMark's rule and letting `` `` code with a literal backtick `` ``
+ * nest safely. `[\s\S]*?` lets the span cross a line break, which is exactly the case the
+ * naive same-line regex in `PROBE-regex.md` missed.
+ */
+const inlineSpanRe = /(`+)([\s\S]*?)\1/g;
+
+export type LineKind = 'prose' | 'code' | 'quoted';
 
 /**
  * One `LineKind` per line of `markdown`, in `split('\n')` order.
@@ -52,23 +60,6 @@ export function classifyLines(markdown: string): LineKind[] {
   }
 
   return kinds;
-}
-
-/** Replaces every non-newline character in `text` with a space, so line breaks survive. */
-function blankKeepingNewlines(text: string): string {
-  return text.replace(/[^\n]/g, ' ');
-}
-
-/**
- * A backtick run of any length opens an inline span, and only the SAME run length closes
- * it, matching CommonMark's rule and letting `` `` code with a literal backtick `` ``
- * nest safely. `[\s\S]*?` lets the span cross a line break, which is exactly the case the
- * naive same-line regex in `PROBE-regex.md` missed.
- */
-const INLINE_SPAN_RE = /(`+)([\s\S]*?)\1/g;
-
-function stripInlineCode(text: string): string {
-  return text.replace(INLINE_SPAN_RE, (match) => blankKeepingNewlines(match));
 }
 
 /**
@@ -125,4 +116,13 @@ export function stripToProse(markdown: string): string {
   return lines
     .map((line, i) => (kinds[i] === 'quoted' ? ' '.repeat(line.length) : line))
     .join('\n');
+}
+
+/** Replaces every non-newline character in `text` with a space, so line breaks survive. */
+function blankKeepingNewlines(text: string): string {
+  return text.replace(/[^\n]/g, ' ');
+}
+
+function stripInlineCode(text: string): string {
+  return text.replace(inlineSpanRe, (match) => blankKeepingNewlines(match));
 }

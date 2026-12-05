@@ -4,6 +4,22 @@ import { pathToFileURL } from 'node:url';
 
 import { isRecord } from './is-record.mjs';
 
+export const TAILWIND_PACKAGE = 'tailwindcss';
+export const OXIDE_PACKAGE = '@tailwindcss/oxide';
+
+/** The plugin supports Tailwind v4 only, matching what `design.mjs extract` already reports. */
+const SUPPORTED_TAILWIND_MAJOR = 4;
+
+// Packages a repo lists directly whose own dependency set carries the transitive Tailwind
+// pieces. Under pnpm's strict layout only direct dependencies appear at the top level, so a
+// transitive package (`@tailwindcss/oxide`, usually) is reachable only through one of these.
+const STORE_ANCHOR_PACKAGES = [
+  TAILWIND_PACKAGE,
+  '@tailwindcss/vite',
+  '@tailwindcss/postcss',
+  '@tailwindcss/cli',
+];
+
 /**
  * A no-throw outcome, the same shape `SessionResult` uses in `cdp-session.mts`. Every entry
  * point here reports a missing or wrong-version package as a sentence a reader can act on,
@@ -11,12 +27,6 @@ import { isRecord } from './is-record.mjs';
  */
 export type TailwindResult<TValue> =
   { ok: true; value: TValue } | { ok: false; error: string };
-
-export const TAILWIND_PACKAGE = 'tailwindcss';
-export const OXIDE_PACKAGE = '@tailwindcss/oxide';
-
-/** The plugin supports Tailwind v4 only, matching what `design.mjs extract` already reports. */
-const SUPPORTED_TAILWIND_MAJOR = 4;
 
 export interface HostPackage {
   /** Absolute path to the package directory inside the host repo. */
@@ -31,6 +41,87 @@ interface PackageManifest {
   main?: string;
   module?: string;
   exports?: unknown;
+}
+
+/**
+ * The directory of `packageName` as seen from `from`, walking `node_modules` upward from
+ * `from`'s realpath. Anchoring at the realpath is what makes the walk work from inside
+ * pnpm's virtual store, where a package's dependencies sit beside its real location.
+ */
+export function findPackageDirFrom(
+  from: string,
+  packageName: string,
+): string | undefined {
+  let start: string;
+  try {
+    start = realpathSync(from);
+  } catch {
+    return undefined;
+  }
+  const manifest = findPackageManifest(start, packageName);
+  return manifest === undefined ? undefined : dirname(manifest);
+}
+
+/**
+ * Locates one of the host repo's own Tailwind packages, without importing it.
+ *
+ * Resolution is anchored at `root` rather than at this file, so the answer is the target repo's
+ * copy and not whichever copy happens to sit above the installed script. That is also what makes
+ * the behavior testable against a fixture whose `node_modules` differs from this package's.
+ *
+ * @returns The package directory, its version, and a file URL to import. A missing package, an
+ * unreadable manifest, and an unsupported major version are all `ok: false` with the fix in the
+ * message.
+ */
+export function resolveHostPackage(
+  root: string,
+  packageName: string,
+): TailwindResult<HostPackage> {
+  const manifestPath =
+    findPackageManifest(root, packageName) ??
+    findManifestViaStore(root, packageName);
+  if (manifestPath === undefined) {
+    return {
+      ok: false,
+      error: `${packageName} is not installed in ${root}. ${installHint(root, packageName)}`,
+    };
+  }
+
+  const manifest = readManifest(manifestPath);
+  if (!manifest.ok) return manifest;
+
+  const version = manifest.value.version;
+  if (typeof version !== 'string') {
+    return {
+      ok: false,
+      error: `${packageName} at ${manifestPath} declares no version.`,
+    };
+  }
+  const major = Number.parseInt(version, 10);
+  if (major !== SUPPORTED_TAILWIND_MAJOR) {
+    return {
+      ok: false,
+      error: `${packageName} is version ${version}, and this plugin supports major ${SUPPORTED_TAILWIND_MAJOR} only.`,
+    };
+  }
+
+  const entry = importEntryOf(manifest.value);
+  if (entry === undefined) {
+    return {
+      ok: false,
+      error: `${packageName} ${version} declares no importable entry in ${manifestPath}.`,
+    };
+  }
+
+  const directory = dirname(manifestPath);
+  return {
+    ok: true,
+    value: {
+      directory,
+      entryModuleUrl: pathToFileURL(join(directory, entry)).href,
+      version,
+    },
+  };
 }
 
 /**
@@ -115,16 +206,6 @@ function findPackageManifest(
   }
 }
 
-// Packages a repo lists directly whose own dependency set carries the transitive Tailwind
-// pieces. Under pnpm's strict layout only direct dependencies appear at the top level, so a
-// transitive package (`@tailwindcss/oxide`, usually) is reachable only through one of these.
-const STORE_ANCHOR_PACKAGES = [
-  TAILWIND_PACKAGE,
-  '@tailwindcss/vite',
-  '@tailwindcss/postcss',
-  '@tailwindcss/cli',
-];
-
 /**
  * Second-chance lookup for a package the root walk cannot see: resolve each anchor the repo
  * DOES link, follow its symlink to its real location in the package manager's store, and walk
@@ -162,85 +243,4 @@ function findManifestViaStore(
     if (found !== undefined) return found;
   }
   return undefined;
-}
-
-/**
- * The directory of `packageName` as seen from `from`, walking `node_modules` upward from
- * `from`'s realpath. Anchoring at the realpath is what makes the walk work from inside
- * pnpm's virtual store, where a package's dependencies sit beside its real location.
- */
-export function findPackageDirFrom(
-  from: string,
-  packageName: string,
-): string | undefined {
-  let start: string;
-  try {
-    start = realpathSync(from);
-  } catch {
-    return undefined;
-  }
-  const manifest = findPackageManifest(start, packageName);
-  return manifest === undefined ? undefined : dirname(manifest);
-}
-
-/**
- * Locates one of the host repo's own Tailwind packages, without importing it.
- *
- * Resolution is anchored at `root` rather than at this file, so the answer is the target repo's
- * copy and not whichever copy happens to sit above the installed script. That is also what makes
- * the behavior testable against a fixture whose `node_modules` differs from this package's.
- *
- * @returns The package directory, its version, and a file URL to import. A missing package, an
- * unreadable manifest, and an unsupported major version are all `ok: false` with the fix in the
- * message.
- */
-export function resolveHostPackage(
-  root: string,
-  packageName: string,
-): TailwindResult<HostPackage> {
-  const manifestPath =
-    findPackageManifest(root, packageName) ??
-    findManifestViaStore(root, packageName);
-  if (manifestPath === undefined) {
-    return {
-      ok: false,
-      error: `${packageName} is not installed in ${root}. ${installHint(root, packageName)}`,
-    };
-  }
-
-  const manifest = readManifest(manifestPath);
-  if (!manifest.ok) return manifest;
-
-  const version = manifest.value.version;
-  if (typeof version !== 'string') {
-    return {
-      ok: false,
-      error: `${packageName} at ${manifestPath} declares no version.`,
-    };
-  }
-  const major = Number.parseInt(version, 10);
-  if (major !== SUPPORTED_TAILWIND_MAJOR) {
-    return {
-      ok: false,
-      error: `${packageName} is version ${version}, and this plugin supports major ${SUPPORTED_TAILWIND_MAJOR} only.`,
-    };
-  }
-
-  const entry = importEntryOf(manifest.value);
-  if (entry === undefined) {
-    return {
-      ok: false,
-      error: `${packageName} ${version} declares no importable entry in ${manifestPath}.`,
-    };
-  }
-
-  const directory = dirname(manifestPath);
-  return {
-    ok: true,
-    value: {
-      directory,
-      entryModuleUrl: pathToFileURL(join(directory, entry)).href,
-      version,
-    },
-  };
 }

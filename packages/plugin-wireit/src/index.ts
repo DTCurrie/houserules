@@ -12,6 +12,12 @@ export const WIREIT_EXTENSION = {
   manifestIgnoreKeys: ['wireit'],
 } as const;
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  wireitModule(api),
+  wireitLintModule(api),
+  wireitSetupModule(api),
+]);
+
 const EXTENSION_DEST = '.claude/extensions/wireit.json';
 
 /**
@@ -30,13 +36,13 @@ function wireitModule(api: PluginApi): ModuleDef {
       { id: 'code-cleanliness' },
       { id: 'prose-voice', package: '@houserules/plugin-prose' },
     ],
-    hint(): string {
+    hint: (): string => {
       return 'path-scoped rule for wireit blocks, and WIREIT_PARALLEL under the verify budget';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.rule(
           id,
@@ -68,13 +74,13 @@ function wireitLintModule(api: PluginApi): ModuleDef {
     id,
     title: 'wireit-lint checker (.claude/scripts/wireit-lint.mjs)',
     group: 'optional',
-    hint(): string {
+    hint: (): string => {
       return 'flags wireit blocks with missing scripts, inputs, or node_modules exclusions';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.script(
           id,
@@ -102,13 +108,13 @@ function wireitSetupModule(api: PluginApi): ModuleDef {
     group: 'optional',
     requires: [{ id: 'wireit-lint' }],
     uses: [{ id: 'wireit' }],
-    hint(): string {
+    hint: (): string => {
       return "wires a package's build, check, or test script into wireit";
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.skill(
           id,
@@ -119,9 +125,3 @@ function wireitSetupModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  wireitModule(api),
-  wireitLintModule(api),
-  wireitSetupModule(api),
-]);

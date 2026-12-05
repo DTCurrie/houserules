@@ -36,10 +36,10 @@ const CLI_JS = fileURLToPath(new URL('../../../dist/cli.js', import.meta.url));
 const CLI_BIN = fileURLToPath(
   new URL('../../../bin/houserules.mjs', import.meta.url),
 );
-const CLI_PACKAGE = readJson<{ name: string; version: string }>(
+const cliPackage = readJson<{ name: string; version: string }>(
   fileURLToPath(new URL('../../../package.json', import.meta.url)),
 );
-const CLI_VERSION = CLI_PACKAGE.version;
+const CLI_VERSION = cliPackage.version;
 const OLDER_VERSION = '0.0.1';
 const MANIFEST = '.claude/houserules.manifest.json';
 const SYNC_SCRIPT = '.claude/scripts/payload-sync.mjs';
@@ -56,6 +56,14 @@ const RESTART_LINE =
   '[houserules] Restart the session so the synced skills, rules, and agents load.';
 const KIT_LINE = `[houserules] kit ${CLI_VERSION}`;
 
+const RUNS_BUILT_CLI = `#!/bin/sh\nexec node "${CLI_JS}" "$@"\n`;
+const EXITS_NON_ZERO = '#!/bin/sh\necho "cli crashed" >&2\nexit 3\n';
+
+const DISPATCHER_RUN_LOGS: ReadonlySet<string> = new Set([
+  HOOK_RUNS_LOG_PATH,
+  HOOK_RUNS_ROTATED_PATH,
+]);
+
 function scratchDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
@@ -67,9 +75,6 @@ function writeExecutable(path: string, body: string): void {
   writeFileSync(path, body);
   chmodSync(path, 0o755);
 }
-
-const RUNS_BUILT_CLI = `#!/bin/sh\nexec node "${CLI_JS}" "$@"\n`;
-const EXITS_NON_ZERO = '#!/bin/sh\necho "cli crashed" >&2\nexit 3\n';
 
 function installedFixture(): string {
   const root = useInstalledRepo('npm-single', {
@@ -91,7 +96,7 @@ function installLocalCli(root: string, binary = RUNS_BUILT_CLI): void {
   mkdirSync(pkgDir, { recursive: true });
   writeFileSync(
     join(pkgDir, 'package.json'),
-    JSON.stringify({ name: CLI_PACKAGE.name, version: CLI_VERSION }),
+    JSON.stringify({ name: cliPackage.name, version: CLI_VERSION }),
   );
   writeExecutable(join(root, 'node_modules/.bin/houserules'), binary);
 }
@@ -137,11 +142,6 @@ function runSyncHook(root: string, extraPathDirs: string[] = []) {
     lines: result.stdout.split('\n').filter(Boolean),
   };
 }
-
-const DISPATCHER_RUN_LOGS = new Set([
-  HOOK_RUNS_LOG_PATH,
-  HOOK_RUNS_ROTATED_PATH,
-]);
 
 /** Every file under `root` as base64, leaving out git, dependencies, and the dispatcher's own run log. */
 function readTree(root: string): Record<string, string> {

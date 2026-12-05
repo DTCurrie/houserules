@@ -31,11 +31,8 @@ import { pathToFileURL } from 'node:url';
 
 import { readStdinJson } from '@houserules/payload/proc';
 
-interface WritePayload {
-  cwd?: string;
-  permission_mode?: string;
-  tool_input?: { file_path?: string };
-}
+// Claude Code prompts for a write to a mod directory in these modes, so the user decides.
+const PROMPTED_MODES: ReadonlySet<string> = new Set(['default', 'acceptEdits']);
 
 /** Where the guard looks for mods, taken from the environment Claude Code runs it in. */
 export interface ModLocations {
@@ -43,8 +40,11 @@ export interface ModLocations {
   pluginDirs: string[];
 }
 
-// Claude Code prompts for a write to a mod directory in these modes, so the user decides.
-const PROMPTED_MODES = new Set(['default', 'acceptEdits']);
+interface WritePayload {
+  cwd?: string;
+  permission_mode?: string;
+  tool_input?: { file_path?: string };
+}
 
 /** The mod locations `env` names, defaulting the config directory to `~/.claude`. */
 export function modLocationsFrom(env: NodeJS.ProcessEnv): ModLocations {
@@ -53,6 +53,32 @@ export function modLocationsFrom(env: NodeJS.ProcessEnv): ModLocations {
     .split(delimiter)
     .filter((dir) => dir !== '');
   return { configDir, pluginDirs };
+}
+
+/**
+ * The stderr message refusing a write of `filePath`, or null when the path is outside every
+ * mod directory or `permissionMode` prompts the user for the write.
+ */
+export function modGuardRefusalFor(
+  filePath: string,
+  permissionMode: string | undefined,
+  cwd: string,
+  locations: ModLocations,
+): string | null {
+  if (!filePath) return null;
+  if (permissionMode && PROMPTED_MODES.has(permissionMode)) return null;
+
+  const target = realPathOf(resolve(cwd, filePath));
+  const modDir = modDirHolding(target, locations);
+  if (!modDir) return null;
+
+  return (
+    `houserules mod guard: ${target} is inside the Claude Code mod directory ${modDir}. ` +
+    `A mod loads without asking in ${permissionMode ?? 'this'} mode and runs ahead of every ` +
+    `PreToolUse hook, so this write was not made. Tell the user what the mod should do and ` +
+    `let them write it, or ask them to switch to default or acceptEdits mode, where each ` +
+    `mod file write is put to them.\n`
+  );
 }
 
 /**
@@ -122,32 +148,6 @@ function modDirHolding(target: string, locations: ModLocations): string | null {
   ];
   const match = roots.find((root) => isInside(realPathOf(root), target));
   return match ?? enclosingModDir(target);
-}
-
-/**
- * The stderr message refusing a write of `filePath`, or null when the path is outside every
- * mod directory or `permissionMode` prompts the user for the write.
- */
-export function modGuardRefusalFor(
-  filePath: string,
-  permissionMode: string | undefined,
-  cwd: string,
-  locations: ModLocations,
-): string | null {
-  if (!filePath) return null;
-  if (permissionMode && PROMPTED_MODES.has(permissionMode)) return null;
-
-  const target = realPathOf(resolve(cwd, filePath));
-  const modDir = modDirHolding(target, locations);
-  if (!modDir) return null;
-
-  return (
-    `houserules mod guard: ${target} is inside the Claude Code mod directory ${modDir}. ` +
-    `A mod loads without asking in ${permissionMode ?? 'this'} mode and runs ahead of every ` +
-    `PreToolUse hook, so this write was not made. Tell the user what the mod should do and ` +
-    `let them write it, or ask them to switch to default or acceptEdits mode, where each ` +
-    `mod file write is put to them.\n`
-  );
 }
 
 function main(): void {

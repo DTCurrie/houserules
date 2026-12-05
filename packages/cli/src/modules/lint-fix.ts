@@ -10,45 +10,6 @@ export const id = 'lint-fix';
 export const title = 'Lint/format auto-fix on Stop';
 export const group: ModuleGroup = 'recommended';
 
-/**
- * The top-level `fix.commands` a root-scoped runner block (`filterFlag: ""`) would run,
- * kept to only the ones that actually exist as a root `package.json` script.
- *
- * `config.fix.commands` is always seeded, so its mere presence proves nothing: it is only
- * trustworthy once checked against the root scripts it claims to run.
- */
-function rootFixCommands(ctx: Ctx): string[] {
-  const fix = ctx.claude.houseConfig?.fix;
-  if (!fix?.commands?.length || !runsAtRepoRoot(fix)) return [];
-  const scripts = ctx.rootPkg?.scripts ?? {};
-  return fix.commands.filter((cmd) => typeof scripts[cmd] === 'string');
-}
-
-/**
- * On a new install, the next step that names the path-taking form when `init` leaves
- * `fix.passPaths` off because a fix script does not take paths. An existing install keeps its
- * config, so it gets none.
- */
-function advisePassPathsOff(ctx: Ctx, targets: readonly Target[]): Action[] {
-  const isNewInstall = !ctx.claude.houseConfig;
-  if (!isNewInstall) return [];
-  const { rejectedScripts } = passPathsDefault(
-    ctx,
-    targets,
-    fixDefaultsFor(ctx.packageManager, ctx.isMonorepo),
-  );
-  if (rejectedScripts.length === 0) return [];
-  const names = rejectedScripts.map((name) => `"${name}"`).join(', ');
-  const verb = rejectedScripts.length === 1 ? 'does' : 'do';
-  return [
-    {
-      kind: 'advise',
-      text: `fix.passPaths stays off, so a Stop fixes nothing. ${names} ${verb} not take paths. Add scripts that take paths, such as eslint --fix and prettier --write, name them in fixCommands, and set passPaths to true in the fix block of .claude/houserules.config.json.`,
-      module: id,
-    },
-  ];
-}
-
 export function hint(ctx: Ctx): string {
   const detected = ctx.targets.filter((t) => t.fixCommands);
   const parts = detected.map((t) => `${t.name} → ${t.fixCommands!.join('+')}`);
@@ -117,4 +78,43 @@ export function plan(ctx: Ctx, answers: Answers): Action[] {
     });
   }
   return actions;
+}
+
+/**
+ * The top-level `fix.commands` a root-scoped runner block (`filterFlag: ""`) would run,
+ * kept to only the ones that actually exist as a root `package.json` script.
+ *
+ * `config.fix.commands` is always seeded, so its mere presence proves nothing: it is only
+ * trustworthy once checked against the root scripts it claims to run.
+ */
+function rootFixCommands(ctx: Ctx): string[] {
+  const fix = ctx.claude.houseConfig?.fix;
+  if (!fix?.commands?.length || !runsAtRepoRoot(fix)) return [];
+  const scripts = ctx.rootPkg?.scripts ?? {};
+  return fix.commands.filter((cmd) => typeof scripts[cmd] === 'string');
+}
+
+/**
+ * On a new install, the next step that names the path-taking form when `init` leaves
+ * `fix.passPaths` off because a fix script does not take paths. An existing install keeps its
+ * config, so it gets none.
+ */
+function advisePassPathsOff(ctx: Ctx, targets: readonly Target[]): Action[] {
+  const isNewInstall = !ctx.claude.houseConfig;
+  if (!isNewInstall) return [];
+  const { rejectedScripts } = passPathsDefault(
+    ctx,
+    targets,
+    fixDefaultsFor(ctx.packageManager, ctx.isMonorepo),
+  );
+  if (rejectedScripts.length === 0) return [];
+  const names = rejectedScripts.map((name) => `"${name}"`).join(', ');
+  const verb = rejectedScripts.length === 1 ? 'does' : 'do';
+  return [
+    {
+      kind: 'advise',
+      text: `fix.passPaths stays off, so a Stop fixes nothing. ${names} ${verb} not take paths. Add scripts that take paths, such as eslint --fix and prettier --write, name them in fixCommands, and set passPaths to true in the fix block of .claude/houserules.config.json.`,
+      module: id,
+    },
+  ];
 }

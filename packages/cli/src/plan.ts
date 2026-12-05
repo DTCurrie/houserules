@@ -76,6 +76,76 @@ import type {
 import type { Ctx } from './detect.js';
 import type { PluginSource, Registry } from './plugin-registry.js';
 
+export const builtInModules: ModuleDef[] = [
+  core,
+  lintFix,
+  sessionContext,
+  rename,
+  reviewers,
+  debugSession,
+  plans,
+  orchestrate,
+  research,
+  verifyChanged,
+  ready,
+  sweep,
+  readGuard,
+  regen,
+  statusline,
+  toolOutputTrim,
+  codeCleanliness,
+  ciSettings,
+];
+
+/**
+ * Files the USER owns, of which houserules manages only a region or a few keys. These
+ * are never created wholesale, never pruned, and never overwritten outside their
+ * managed span.
+ */
+export const SHARED_HOST_FILES: ReadonlySet<string> = new Set([
+  '.claude/settings.json',
+  'CLAUDE.md',
+  'AGENTS.md',
+  '.gitignore',
+  '.prettierignore',
+  '.claude/.gitignore',
+]);
+
+/**
+ * The kit-owned directories whose contents are build output, self-gitignored by the
+ * `.gitignore` writes in `modules/core.ts`. That list is built inline there, not exported,
+ * so this names the two again. A directory counts only when the plan also writes its
+ * `.gitignore`, so `scripts.commit: true`, which drops the scripts one, keeps committed
+ * scripts under the edit rule. The ledger directory self-gitignores too but holds local
+ * records, not generated copies, so it is left out.
+ */
+const SELF_GITIGNORED_GENERATED_DIRS = [
+  '.claude/scripts',
+  '.claude/templates',
+] as const;
+
+/** The hook whose fallback runs `update --sync`, which the SessionStart dispatcher inherits. */
+const BOOTSTRAP_SCRIPT = 'payload-sync.mjs';
+const KIT_SCRIPT_BASENAME_RE = /([\w-]+\.mjs)\b/;
+/** Matcher values the harness reads as every input. */
+const MATCH_EVERY_INPUT: ReadonlySet<string> = new Set(['', '*']);
+
+/** The harness's default timeout for a command hook, in seconds. */
+const HARNESS_TIMEOUT_SECONDS = 600;
+/**
+ * The events on which the harness lowers that default. Mirrors `EVENT_TIMEOUT_SECONDS` in the
+ * payload's `hook-dispatch.mts`, which cannot import from here.
+ */
+const EVENT_TIMEOUT_SECONDS: Readonly<Record<string, number>> = {
+  UserPromptSubmit: 30,
+  PreModelSwitch: 30,
+  PostModelSwitch: 30,
+  MessageDisplay: 10,
+  SessionEnd: 1.5,
+};
+/** Seconds the dispatcher gets past its slowest hook to merge the outputs and exit. */
+const DISPATCH_MARGIN_SECONDS = 2;
+
 /**
  * What computeEffects() concluded an action means against the real tree.
  *
@@ -147,17 +217,6 @@ export interface ConfigOwnership {
   rulePaths?: Readonly<Record<string, readonly string[]>>;
 }
 
-/** The {@link ConfigOwnership} a config records. A missing config owns nothing. */
-export function configOwnership(
-  config: HouseConfig | null | undefined,
-): Required<ConfigOwnership> {
-  const rulePaths: Record<string, readonly string[]> = {};
-  for (const [ruleId, settings] of Object.entries(config?.rules ?? {})) {
-    if (settings.paths !== undefined) rulePaths[ruleId] = settings.paths;
-  }
-  return { ejected: new Set(config?.ejected ?? []), rulePaths };
-}
-
 export interface ComputeEffectsOptions extends ConfigOwnership {
   manifest?: HouseManifest | null;
   force?: boolean;
@@ -172,26 +231,9 @@ export interface ComputeEffectsOptions extends ConfigOwnership {
   shouldPlanPrepare?: boolean;
 }
 
-/**
- * One plugin whose `payload-dist/` is missing one or more files a current action needs.
- * Recorded instead of thrown, so a broken plugin does not block the plan of every other
- * one.
- */
-interface BrokenPluginProblem {
-  /** The plugin's name, as configured in houserules.config.json. */
-  plugin: string;
-  /** Human-readable, names the plugin, the missing file(s), and the fix. */
-  message: string;
-}
-
 export interface PlanResult {
   effects: Effect[];
   settingsPlan: SettingsPlan | null;
-  /**
-   * The root `package.json` `prepare` edit. Present only when the caller asked for it with
-   * {@link ComputeEffectsOptions.shouldPlanPrepare}, so `modules` and `doctor` never carry it.
-   */
-  prepareScript?: PrepareScriptPlan;
   advisories: AdviseAction[];
   signature: SettingsSignature;
   /**
@@ -205,14 +247,11 @@ export interface PlanResult {
   plannedDests: Set<string>;
   /** Non-empty when a plugin's built payload is missing a file the plan needs. */
   brokenPlugins: BrokenPluginProblem[];
-}
-
-interface PruneDelete {
-  dest: string;
-  /** The file was locally edited and --force removed it anyway. */
-  modified?: boolean;
-  /** Already absent on disk. Just dropped from the manifest. */
-  gone?: boolean;
+  /**
+   * The root `package.json` `prepare` edit. Present only when the caller asked for it with
+   * {@link ComputeEffectsOptions.shouldPlanPrepare}, so `modules` and `doctor` never carry it.
+   */
+  prepareScript?: PrepareScriptPlan;
 }
 
 export interface PruneResult {
@@ -229,40 +268,62 @@ export interface PruneResult {
   removedScripts: string[];
 }
 
-export const MODULES: ModuleDef[] = [
-  core,
-  lintFix,
-  sessionContext,
-  rename,
-  reviewers,
-  debugSession,
-  plans,
-  orchestrate,
-  research,
-  verifyChanged,
-  ready,
-  sweep,
-  readGuard,
-  regen,
-  statusline,
-  toolOutputTrim,
-  codeCleanliness,
-  ciSettings,
-];
+/**
+ * One plugin whose `payload-dist/` is missing one or more files a current action needs.
+ * Recorded instead of thrown, so a broken plugin does not block the plan of every other
+ * one.
+ */
+interface BrokenPluginProblem {
+  /** The plugin's name, as configured in houserules.config.json. */
+  plugin: string;
+  /** Human-readable, names the plugin, the missing file(s), and the fix. */
+  message: string;
+}
+
+interface PruneDelete {
+  dest: string;
+  /** The file was locally edited and --force removed it anyway. */
+  modified?: boolean;
+  /** Already absent on disk. Just dropped from the manifest. */
+  gone?: boolean;
+}
 
 /**
- * Files the USER owns, of which houserules manages only a region or a few keys. These
- * are never created wholesale, never pruned, and never overwritten outside their
- * managed span.
+ * The modules' fragments split into what settings.json carries and what the dispatcher reads
+ * from {@link HOOK_WIRING_PATH}, so a release that adds or rewires a hook leaves the tracked
+ * settings.json alone.
  */
-export const SHARED_HOST_FILES: ReadonlySet<string> = new Set([
-  '.claude/settings.json',
-  'CLAUDE.md',
-  'AGENTS.md',
-  '.gitignore',
-  '.prettierignore',
-  '.claude/.gitignore',
-]);
+interface HookDispatchPlan {
+  /** Each module's fragment minus its dispatched hooks, then one dispatcher fragment per event. */
+  settingsFragments: SettingsFragment[];
+  /** Null when no fragment carries a dispatchable hook. */
+  wiring: HookWiring | null;
+}
+
+interface HookWiringEffectContext {
+  manifest: HouseManifest | null;
+  force: boolean;
+  ejected: ReadonlySet<string>;
+  plugins: PluginSource[] | undefined;
+  broken: Map<string, string[]>;
+  brokenDests: Set<string>;
+  seenCopySrc: Map<string, string>;
+  generatedDirs: string[];
+}
+
+type RetiredEntryVerdict =
+  { kind: 'gone' } | { kind: 'keep' } | { kind: 'delete'; modified: boolean };
+
+/** The {@link ConfigOwnership} a config records. A missing config owns nothing. */
+export function configOwnership(
+  config: HouseConfig | null | undefined,
+): Required<ConfigOwnership> {
+  const rulePaths: Record<string, readonly string[]> = {};
+  for (const [ruleId, settings] of Object.entries(config?.rules ?? {})) {
+    if (settings.paths !== undefined) rulePaths[ruleId] = settings.paths;
+  }
+  return { ejected: new Set(config?.ejected ?? []), rulePaths };
+}
 
 export function defaultModuleIds(ctx: Ctx, registry: Registry): string[] {
   return registry.modules
@@ -331,6 +392,257 @@ export function buildPlan(
   return actions;
 }
 
+/**
+ * Decides what `computeEffects` does with ONE kit-owned file. Pure: the caller resolves
+ * the bytes and the recorded hash, this only judges them.
+ *
+ * This encodes the kit-owned versus user-owned rule, which is the invariant the whole
+ * update story rests on. A file whose current bytes differ from the hash the manifest
+ * recorded is one YOU edited, and it is never refreshed without `force`. A file matching
+ * its recorded hash is one only houserules has written, so a content change means houserules
+ * moved on and the refresh is safe and silent.
+ *
+ * The one exception is a `generated` file, build output under a self-gitignored directory.
+ * Git never carries it, so a checkout that pulls a newer manifest holds an older copy whose
+ * mismatch is not an edit, and it refreshes like any file houserules alone has written.
+ *
+ * @param recordedHash From the manifest. `undefined` means houserules never wrote this path,
+ *   so there is nothing to have diverged from and the file is refreshable.
+ * @param isGenerated The dest sits under a self-gitignored generated directory this plan
+ *   writes the `.gitignore` for. See {@link SELF_GITIGNORED_GENERATED_DIRS}.
+ */
+export function classifyWrite(args: {
+  exists: boolean;
+  onDisk: Buffer | null;
+  canonical: Buffer;
+  recordedHash: string | undefined;
+  force: boolean;
+  isGenerated?: boolean;
+}): 'create' | 'skip-identical' | 'skip-modified' | 'update' {
+  const { exists, onDisk, canonical, recordedHash, force, isGenerated } = args;
+  if (!exists || onDisk === null) return 'create';
+  if (onDisk.equals(canonical)) return 'skip-identical';
+  const locallyModified =
+    recordedHash !== undefined && sha256(onDisk) !== recordedHash;
+  if (locallyModified && !force && !isGenerated) return 'skip-modified';
+  return 'update';
+}
+
+/**
+ * Turns the actions modules declared into effects against the real tree. The same
+ * result object drives the dry-run preview and `apply()`, so the preview cannot lie.
+ *
+ * @param force Refresh kit-owned files even when the manifest hash says you edited them.
+ */
+export function computeEffects(
+  root: string,
+  actions: Action[],
+  {
+    manifest = null,
+    force = false,
+    plugins,
+    shouldPlanPrepare = false,
+    ejected = new Set<string>(),
+    rulePaths = {},
+  }: ComputeEffectsOptions = {},
+): PlanResult {
+  const effects: Effect[] = [];
+  const advisories: AdviseAction[] = [];
+  const fragments: SettingsFragment[] = [];
+  // dest → the content an earlier action in THIS plan will have written there.
+  // Only same-plan ordering matters: apply() executes effects in this order.
+  const pendingContent = new Map<string, string>();
+  // Plugin name → its missing payload src paths, and the dests those actions would have
+  // produced. The dests are folded into plannedDests below so a broken plugin's
+  // already-installed files are not mistaken for retired ones and pruned.
+  const broken = new Map<string, string[]>();
+  const brokenDests = new Set<string>();
+  const seenCopySrc = new Map<string, string>();
+  const generatedDirs = generatedDirsIn(actions);
+
+  for (const action of actions) {
+    if (action.kind === 'advise') {
+      advisories.push(action);
+      continue;
+    }
+    if (action.kind === 'merge-settings') {
+      fragments.push(action.fragment);
+      continue;
+    }
+
+    const destAbs = join(root, action.dest);
+    const exists = existsSync(destAbs);
+    const isEjected = ejected.has(action.dest);
+    // `force` never writes an ejected file: it is planned as it is without the flag.
+    const effectiveForce = force && !isEjected;
+
+    let effect: Effect | null;
+    if (action.kind === 'region') {
+      effect = effectForRegion(
+        action,
+        destAbs,
+        exists,
+        manifest,
+        effectiveForce,
+        pendingContent,
+      );
+    } else if (action.kind === 'body') {
+      effect = effectForBody(
+        action,
+        destAbs,
+        exists,
+        manifest,
+        effectiveForce,
+        isEjected,
+        configPathsFor(action.dest, rulePaths),
+        plugins,
+        broken,
+        brokenDests,
+      );
+    } else if (action.kind === 'seed') {
+      effect = effectForSeed(action, destAbs, exists, pendingContent);
+    } else {
+      effect = effectForCopyOrWrite(
+        action,
+        root,
+        destAbs,
+        exists,
+        manifest,
+        effectiveForce,
+        isEjected,
+        plugins,
+        broken,
+        brokenDests,
+        seenCopySrc,
+        generatedDirs,
+      );
+    }
+    if (effect) effects.push(effect);
+  }
+
+  const existing = fragments.length
+    ? readExistingSettings(root)
+    : { settings: {}, existedBefore: false };
+  const { settingsFragments, wiring } = planHookDispatch(
+    fragments,
+    existing.settings,
+  );
+  if (wiring) {
+    const wiringEffect = hookWiringEffectFor(wiring, root, {
+      manifest,
+      force,
+      ejected,
+      plugins,
+      broken,
+      brokenDests,
+      seenCopySrc,
+      generatedDirs,
+    });
+    if (wiringEffect) effects.push(wiringEffect);
+  }
+
+  const settingsPlan = computeSettingsPlan(
+    settingsFragments,
+    wiring,
+    existing.settings,
+    existing.existedBefore,
+  );
+
+  // houserules' settings signature is recorded even on a no-change run (the fragments
+  // describe houserules' contribution regardless of what's already merged in).
+  const signature = settingsSignature(settingsFragments);
+
+  // `region` and `body` are included so a retired one stops being pruned as an orphan.
+  // brokenDests too: a broken plugin's already-installed file did not get an effect this
+  // run, but it is still meant to exist, so it must not read as retired and get pruned.
+  const plannedDests = new Set([
+    ...effects
+      .filter((e) =>
+        ['copy', 'write', 'seed', 'region', 'body'].includes(e.action.kind),
+      )
+      .map((e) => e.action.dest),
+    ...brokenDests,
+  ]);
+
+  const brokenPlugins: BrokenPluginProblem[] = [...broken.entries()].map(
+    ([plugin, missing]) => ({
+      plugin,
+      message: formatBrokenPluginMessage(plugin, missing),
+    }),
+  );
+
+  return {
+    effects,
+    settingsPlan,
+    ...(shouldPlanPrepare && { prepareScript: planPrepareScript(root) }),
+    advisories,
+    signature,
+    fragments: settingsFragments,
+    plannedDests,
+    brokenPlugins,
+  };
+}
+
+/**
+ * Manifest-diff prune, used by `update`. A file the previous manifest recorded as
+ * kit-owned but the current plan no longer produces is retired. Only kit-owned,
+ * hash-unmodified files are deleted. A locally edited one is kept and warned about
+ * unless `force`. A file already gone is just dropped from the manifest. A symlink is
+ * judged as itself, see `judgeRetiredEntry`. An ejected file is never deleted, not even
+ * under `force`.
+ *
+ * Pure computation. Only `apply()` writes, and dry-run renders exactly this.
+ *
+ * @returns The deletions, the retired-but-kept files, the retired ejected files, and the
+ * basenames of retired hook scripts so the caller can unwire them.
+ */
+export function computePrune(
+  root: string,
+  {
+    manifest,
+    plannedDests,
+    force = false,
+    ejected = new Set<string>(),
+  }: {
+    plannedDests: Set<string>;
+    manifest?: HouseManifest | null;
+    force?: boolean;
+    /** See {@link ConfigOwnership.ejected}. An ejected dest is never deleted. */
+    ejected?: ReadonlySet<string>;
+  },
+): PruneResult {
+  const deletes: PruneDelete[] = [];
+  const kept: string[] = [];
+  const keptEjected: string[] = [];
+  for (const [dest, hash] of Object.entries(manifest?.files ?? {})) {
+    if (plannedDests.has(dest)) continue; // still produced by a current module
+    // A stale manifest entry here would propose deleting the user's CLAUDE.md outright.
+    // The recorded hash is the region BODY's, so it would not even read as modified.
+    if (SHARED_HOST_FILES.has(dest)) continue;
+    const verdict = judgeRetiredEntry(join(root, dest), hash, force);
+    if (verdict.kind === 'gone') deletes.push({ dest, gone: true });
+    else if (ejected.has(dest)) keptEjected.push(dest);
+    else if (verdict.kind === 'keep') kept.push(dest);
+    else deletes.push({ dest, modified: verdict.modified });
+  }
+  // The config, not the manifest, is the record on a clone, which has no manifest until
+  // its first sync, so an ejected dest the manifest never listed is found here.
+  for (const dest of ejected) {
+    if (plannedDests.has(dest) || manifest?.files[dest] !== undefined) continue;
+    if (lstatSync(join(root, dest), { throwIfNoEntry: false }) === undefined)
+      continue;
+    keptEjected.push(dest);
+  }
+
+  // Retired scripts (that a hook might still reference). Surfaced for unwiring.
+  const removedScripts = deletes
+    .filter((d) => /^\.claude\/scripts\/.+\.mjs$/.test(d.dest))
+    .map((d) => d.dest.split('/').pop())
+    .filter((name): name is string => name !== undefined);
+
+  return { deletes, kept, ejected: keptEjected, removedScripts };
+}
+
 function sha256(content: Buffer | string): string {
   return createHash('sha256').update(content).digest('hex');
 }
@@ -394,63 +706,20 @@ function checkPayloadMissing(
   return true;
 }
 
-/**
- * Decides what `computeEffects` does with ONE kit-owned file. Pure: the caller resolves
- * the bytes and the recorded hash, this only judges them.
- *
- * This encodes the kit-owned versus user-owned rule, which is the invariant the whole
- * update story rests on. A file whose current bytes differ from the hash the manifest
- * recorded is one YOU edited, and it is never refreshed without `force`. A file matching
- * its recorded hash is one only houserules has written, so a content change means houserules
- * moved on and the refresh is safe and silent.
- *
- * The one exception is a `generated` file, build output under a self-gitignored directory.
- * Git never carries it, so a checkout that pulls a newer manifest holds an older copy whose
- * mismatch is not an edit, and it refreshes like any file houserules alone has written.
- *
- * @param recordedHash From the manifest. `undefined` means houserules never wrote this path,
- *   so there is nothing to have diverged from and the file is refreshable.
- * @param isGenerated The dest sits under a self-gitignored generated directory this plan
- *   writes the `.gitignore` for. See {@link SELF_GITIGNORED_GENERATED_DIRS}.
- */
-export function classifyWrite(args: {
-  exists: boolean;
-  onDisk: Buffer | null;
-  canonical: Buffer;
-  recordedHash: string | undefined;
-  force: boolean;
-  isGenerated?: boolean;
-}): 'create' | 'skip-identical' | 'skip-modified' | 'update' {
-  const { exists, onDisk, canonical, recordedHash, force, isGenerated } = args;
-  if (!exists || onDisk === null) return 'create';
-  if (onDisk.equals(canonical)) return 'skip-identical';
-  const locallyModified =
-    recordedHash !== undefined && sha256(onDisk) !== recordedHash;
-  if (locallyModified && !force && !isGenerated) return 'skip-modified';
-  return 'update';
-}
-
-/**
- * The kit-owned directories whose contents are build output, self-gitignored by the
- * `.gitignore` writes in `modules/core.ts`. That list is built inline there, not exported,
- * so this names the two again. A directory counts only when the plan also writes its
- * `.gitignore`, so `scripts.commit: true`, which drops the scripts one, keeps committed
- * scripts under the edit rule. The ledger directory self-gitignores too but holds local
- * records, not generated copies, so it is left out.
- */
-const SELF_GITIGNORED_GENERATED_DIRS = [
-  '.claude/scripts',
-  '.claude/templates',
-] as const;
-
 /** The generated directories this plan self-gitignores, from its own `.gitignore` writes. */
 function generatedDirsIn(actions: Action[]): string[] {
   return SELF_GITIGNORED_GENERATED_DIRS.filter((dir) =>
-    actions.some(
-      (action) =>
-        action.kind === 'write' && action.dest === `${dir}/.gitignore`,
-    ),
+    hasGitignoreWriteIn(actions, dir),
   );
+}
+
+function hasGitignoreWriteIn(actions: Action[], dir: string): boolean {
+  for (const action of actions) {
+    if (action.kind === 'write' && action.dest === `${dir}/.gitignore`) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -717,24 +986,6 @@ function effectForCopyOrWrite(
   return { action, op, content, hash };
 }
 
-/**
- * The modules' fragments split into what settings.json carries and what the dispatcher reads
- * from {@link HOOK_WIRING_PATH}, so a release that adds or rewires a hook leaves the tracked
- * settings.json alone.
- */
-interface HookDispatchPlan {
-  /** Each module's fragment minus its dispatched hooks, then one dispatcher fragment per event. */
-  settingsFragments: SettingsFragment[];
-  /** Null when no fragment carries a dispatchable hook. */
-  wiring: HookWiring | null;
-}
-
-/** The hook whose fallback runs `update --sync`, which the SessionStart dispatcher inherits. */
-const BOOTSTRAP_SCRIPT = 'payload-sync.mjs';
-const KIT_SCRIPT_BASENAME_RE = /([\w-]+\.mjs)\b/;
-/** Matcher values the harness reads as every input. */
-const MATCH_EVERY_INPUT = new Set(['', '*']);
-
 /** The `.mjs` basename a hook's command names, or undefined when it names none. */
 function kitScriptOf(hook: HookEntry): string | undefined {
   return KIT_SCRIPT_BASENAME_RE.exec(String(hook.command ?? ''))?.[1];
@@ -856,22 +1107,6 @@ function dispatcherMatcher(entries: HookWiringEntry[]): string | null {
   }
   return [...alternatives].sort().join('|');
 }
-
-/** The harness's default timeout for a command hook, in seconds. */
-const HARNESS_TIMEOUT_SECONDS = 600;
-/**
- * The events on which the harness lowers that default. Mirrors `EVENT_TIMEOUT_SECONDS` in the
- * payload's `hook-dispatch.mts`, which cannot import from here.
- */
-const EVENT_TIMEOUT_SECONDS: Readonly<Record<string, number>> = {
-  UserPromptSubmit: 30,
-  PreModelSwitch: 30,
-  PostModelSwitch: 30,
-  MessageDisplay: 10,
-  SessionEnd: 1.5,
-};
-/** Seconds the dispatcher gets past its slowest hook to merge the outputs and exit. */
-const DISPATCH_MARGIN_SECONDS = 2;
 
 /**
  * The `timeout` the dispatcher entry of `event` needs so the harness does not kill it before
@@ -1030,12 +1265,12 @@ function alignDispatcherMatchers(
   for (const [event, entries] of Object.entries(wiring.events)) {
     const desired = dispatcherMatcher(entries);
     const groups = settings.hooks?.[event] ?? [];
-    groups.forEach((group, index) => {
-      if (!group?.hooks?.some(isDispatcherHook)) return;
-      if ((group.matcher ?? null) === desired) return;
+    for (const [index, group] of groups.entries()) {
+      if (!group?.hooks?.some(isDispatcherHook)) continue;
+      if ((group.matcher ?? null) === desired) continue;
       if (group.hooks.length > 1) {
-        group.hooks = group.hooks.filter((hook) => !isDispatcherHook(hook));
-        return;
+        group.hooks = collectNonDispatcherHooks(group.hooks);
+        continue;
       }
       const rest: HookGroup = { ...group };
       delete rest.matcher;
@@ -1044,8 +1279,16 @@ function alignDispatcherMatchers(
         kind: 'hook',
         detail: `${event}: ${HOOK_DISPATCH_SCRIPT} matcher ${group.matcher ?? '(every input)'} → ${desired ?? '(every input)'}`,
       });
-    });
+    }
   }
+}
+
+function collectNonDispatcherHooks(hooks: HookEntry[]): HookEntry[] {
+  const kept: HookEntry[] = [];
+  for (const hook of hooks) {
+    if (!isDispatcherHook(hook)) kept.push(hook);
+  }
+  return kept;
 }
 
 /**
@@ -1108,17 +1351,6 @@ function computeSettingsPlan(
   };
 }
 
-interface HookWiringEffectContext {
-  manifest: HouseManifest | null;
-  force: boolean;
-  ejected: ReadonlySet<string>;
-  plugins: PluginSource[] | undefined;
-  broken: Map<string, string[]>;
-  brokenDests: Set<string>;
-  seenCopySrc: Map<string, string>;
-  generatedDirs: string[];
-}
-
 /** The effect that writes the dispatcher wiring file, judged as any other kit-owned write is. */
 function hookWiringEffectFor(
   wiring: HookWiring,
@@ -1141,164 +1373,6 @@ function hookWiringEffectFor(
     context.generatedDirs,
   );
 }
-
-/**
- * Turns the actions modules declared into effects against the real tree. The same
- * result object drives the dry-run preview and `apply()`, so the preview cannot lie.
- *
- * @param force Refresh kit-owned files even when the manifest hash says you edited them.
- */
-export function computeEffects(
-  root: string,
-  actions: Action[],
-  {
-    manifest = null,
-    force = false,
-    plugins,
-    shouldPlanPrepare = false,
-    ejected = new Set<string>(),
-    rulePaths = {},
-  }: ComputeEffectsOptions = {},
-): PlanResult {
-  const effects: Effect[] = [];
-  const advisories: AdviseAction[] = [];
-  const fragments: SettingsFragment[] = [];
-  // dest → the content an earlier action in THIS plan will have written there.
-  // Only same-plan ordering matters: apply() executes effects in this order.
-  const pendingContent = new Map<string, string>();
-  // Plugin name → its missing payload src paths, and the dests those actions would have
-  // produced. The dests are folded into plannedDests below so a broken plugin's
-  // already-installed files are not mistaken for retired ones and pruned.
-  const broken = new Map<string, string[]>();
-  const brokenDests = new Set<string>();
-  const seenCopySrc = new Map<string, string>();
-  const generatedDirs = generatedDirsIn(actions);
-
-  for (const action of actions) {
-    if (action.kind === 'advise') {
-      advisories.push(action);
-      continue;
-    }
-    if (action.kind === 'merge-settings') {
-      fragments.push(action.fragment);
-      continue;
-    }
-
-    const destAbs = join(root, action.dest);
-    const exists = existsSync(destAbs);
-    const isEjected = ejected.has(action.dest);
-    // `force` never writes an ejected file: it is planned as it is without the flag.
-    const effectiveForce = force && !isEjected;
-
-    let effect: Effect | null;
-    if (action.kind === 'region') {
-      effect = effectForRegion(
-        action,
-        destAbs,
-        exists,
-        manifest,
-        effectiveForce,
-        pendingContent,
-      );
-    } else if (action.kind === 'body') {
-      effect = effectForBody(
-        action,
-        destAbs,
-        exists,
-        manifest,
-        effectiveForce,
-        isEjected,
-        configPathsFor(action.dest, rulePaths),
-        plugins,
-        broken,
-        brokenDests,
-      );
-    } else if (action.kind === 'seed') {
-      effect = effectForSeed(action, destAbs, exists, pendingContent);
-    } else {
-      effect = effectForCopyOrWrite(
-        action,
-        root,
-        destAbs,
-        exists,
-        manifest,
-        effectiveForce,
-        isEjected,
-        plugins,
-        broken,
-        brokenDests,
-        seenCopySrc,
-        generatedDirs,
-      );
-    }
-    if (effect) effects.push(effect);
-  }
-
-  const existing = fragments.length
-    ? readExistingSettings(root)
-    : { settings: {}, existedBefore: false };
-  const { settingsFragments, wiring } = planHookDispatch(
-    fragments,
-    existing.settings,
-  );
-  if (wiring) {
-    const wiringEffect = hookWiringEffectFor(wiring, root, {
-      manifest,
-      force,
-      ejected,
-      plugins,
-      broken,
-      brokenDests,
-      seenCopySrc,
-      generatedDirs,
-    });
-    if (wiringEffect) effects.push(wiringEffect);
-  }
-
-  const settingsPlan = computeSettingsPlan(
-    settingsFragments,
-    wiring,
-    existing.settings,
-    existing.existedBefore,
-  );
-
-  // houserules' settings signature is recorded even on a no-change run (the fragments
-  // describe houserules' contribution regardless of what's already merged in).
-  const signature = settingsSignature(settingsFragments);
-
-  // `region` and `body` are included so a retired one stops being pruned as an orphan.
-  // brokenDests too: a broken plugin's already-installed file did not get an effect this
-  // run, but it is still meant to exist, so it must not read as retired and get pruned.
-  const plannedDests = new Set([
-    ...effects
-      .filter((e) =>
-        ['copy', 'write', 'seed', 'region', 'body'].includes(e.action.kind),
-      )
-      .map((e) => e.action.dest),
-    ...brokenDests,
-  ]);
-
-  const brokenPlugins: BrokenPluginProblem[] = [...broken.entries()].map(
-    ([plugin, missing]) => ({
-      plugin,
-      message: formatBrokenPluginMessage(plugin, missing),
-    }),
-  );
-
-  return {
-    effects,
-    settingsPlan,
-    ...(shouldPlanPrepare && { prepareScript: planPrepareScript(root) }),
-    advisories,
-    signature,
-    fragments: settingsFragments,
-    plannedDests,
-    brokenPlugins,
-  };
-}
-
-type RetiredEntryVerdict =
-  { kind: 'gone' } | { kind: 'keep' } | { kind: 'delete'; modified: boolean };
 
 /**
  * Judges one retired manifest entry by `lstat`, so a link is judged as itself. A dangling link
@@ -1326,64 +1400,4 @@ function judgeRetiredEntry(
       : sha256(readFileSync(absolutePath)) !== hash;
   if (modified && !force) return { kind: 'keep' };
   return { kind: 'delete', modified };
-}
-
-/**
- * Manifest-diff prune, used by `update`. A file the previous manifest recorded as
- * kit-owned but the current plan no longer produces is retired. Only kit-owned,
- * hash-unmodified files are deleted. A locally edited one is kept and warned about
- * unless `force`. A file already gone is just dropped from the manifest. A symlink is
- * judged as itself, see `judgeRetiredEntry`. An ejected file is never deleted, not even
- * under `force`.
- *
- * Pure computation. Only `apply()` writes, and dry-run renders exactly this.
- *
- * @returns The deletions, the retired-but-kept files, the retired ejected files, and the
- * basenames of retired hook scripts so the caller can unwire them.
- */
-export function computePrune(
-  root: string,
-  {
-    manifest,
-    plannedDests,
-    force = false,
-    ejected = new Set<string>(),
-  }: {
-    manifest?: HouseManifest | null;
-    plannedDests: Set<string>;
-    force?: boolean;
-    /** See {@link ConfigOwnership.ejected}. An ejected dest is never deleted. */
-    ejected?: ReadonlySet<string>;
-  },
-): PruneResult {
-  const deletes: PruneDelete[] = [];
-  const kept: string[] = [];
-  const keptEjected: string[] = [];
-  for (const [dest, hash] of Object.entries(manifest?.files ?? {})) {
-    if (plannedDests.has(dest)) continue; // still produced by a current module
-    // A stale manifest entry here would propose deleting the user's CLAUDE.md outright.
-    // The recorded hash is the region BODY's, so it would not even read as modified.
-    if (SHARED_HOST_FILES.has(dest)) continue;
-    const verdict = judgeRetiredEntry(join(root, dest), hash, force);
-    if (verdict.kind === 'gone') deletes.push({ dest, gone: true });
-    else if (ejected.has(dest)) keptEjected.push(dest);
-    else if (verdict.kind === 'keep') kept.push(dest);
-    else deletes.push({ dest, modified: verdict.modified });
-  }
-  // The config, not the manifest, is the record on a clone, which has no manifest until
-  // its first sync, so an ejected dest the manifest never listed is found here.
-  for (const dest of ejected) {
-    if (plannedDests.has(dest) || manifest?.files[dest] !== undefined) continue;
-    if (lstatSync(join(root, dest), { throwIfNoEntry: false }) === undefined)
-      continue;
-    keptEjected.push(dest);
-  }
-
-  // Retired scripts (that a hook might still reference). Surfaced for unwiring.
-  const removedScripts = deletes
-    .filter((d) => /^\.claude\/scripts\/.+\.mjs$/.test(d.dest))
-    .map((d) => d.dest.split('/').pop())
-    .filter((name): name is string => name !== undefined);
-
-  return { deletes, kept, ejected: keptEjected, removedScripts };
 }

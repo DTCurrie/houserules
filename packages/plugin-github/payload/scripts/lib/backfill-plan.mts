@@ -54,6 +54,18 @@ export interface BackfillPlan {
 }
 
 /**
+ * The local entry a board item resolves to, when it resolves to exactly one.
+ *
+ * By marker id when the item carries one, otherwise by exact title. Matching by title returns
+ * `'ambiguous'` rather than picking a candidate, since a wrong pick would attach every later op
+ * to the wrong decision.
+ */
+type MatchResult =
+  | { status: 'matched'; entry: LocalEntry }
+  | { status: 'unmatched' }
+  | { status: 'ambiguous' };
+
+/**
  * The writes that would bring `board` in line with `local`.
  *
  * Matching is by marker where an item has one and by exact title where it does not. That
@@ -108,17 +120,18 @@ export function planBackfill(
   return { ops, unmatched, ambiguous: Array.from(ambiguous) };
 }
 
-/**
- * The local entry a board item resolves to, when it resolves to exactly one.
- *
- * By marker id when the item carries one, otherwise by exact title. Matching by title returns
- * `'ambiguous'` rather than picking a candidate, since a wrong pick would attach every later op
- * to the wrong decision.
- */
-type MatchResult =
-  | { status: 'matched'; entry: LocalEntry }
-  | { status: 'unmatched' }
-  | { status: 'ambiguous' };
+/** One line per op, for `backfill --dry-run`. */
+export function describeBackfillOp(op: BackfillOp): string {
+  if (op.op === 'append-marker') {
+    return `append entry marker for ${op.entryId}`;
+  }
+  return `set ${op.field} for ${op.entryId}`;
+}
+
+/** Whether applying this plan would change nothing on the board. */
+export function backfillIsNoop(plan: BackfillPlan): boolean {
+  return plan.ops.length === 0;
+}
 
 function matchLocalEntry(
   item: BoardEntry,
@@ -205,17 +218,4 @@ function setFieldIfDifferent(
     field,
     value: nextValue,
   });
-}
-
-/** One line per op, for `backfill --dry-run`. */
-export function describeBackfillOp(op: BackfillOp): string {
-  if (op.op === 'append-marker') {
-    return `append entry marker for ${op.entryId}`;
-  }
-  return `set ${op.field} for ${op.entryId}`;
-}
-
-/** Whether applying this plan would change nothing on the board. */
-export function backfillIsNoop(plan: BackfillPlan): boolean {
-  return plan.ops.length === 0;
 }

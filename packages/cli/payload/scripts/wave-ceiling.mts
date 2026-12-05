@@ -23,6 +23,11 @@ import {
   shareFor,
 } from '@houserules/payload/resource-budget';
 
+const MIN_CPU_CEILING = 2;
+const MIN_LOADED_CEILING = 1;
+/** The CPU rule takes half the cores, and the load rule halves whatever base it gets. */
+const HALVING_DIVISOR = 2;
+
 type CeilingSource = 'maxWorkers' | 'cpu' | 'maxWorkers+load' | 'cpu+load';
 
 interface CeilingInput {
@@ -31,10 +36,9 @@ interface CeilingInput {
   maxWorkers?: unknown;
 }
 
-const MIN_CPU_CEILING = 2;
-const MIN_LOADED_CEILING = 1;
-/** The CPU rule takes half the cores, and the load rule halves whatever base it gets. */
-const HALVING_DIVISOR = 2;
+interface FiguresInput extends CeilingInput {
+  workers?: number | undefined;
+}
 
 /**
  * Computes the wave ceiling. An explicit `maxWorkers` is the base and is never clamped to
@@ -60,10 +64,6 @@ export function ceilingFor({ ncpu, load1, maxWorkers }: CeilingInput): {
     };
   }
   return { ceiling: base, source: baseSource };
-}
-
-interface FiguresInput extends CeilingInput {
-  workers?: number | undefined;
 }
 
 /**

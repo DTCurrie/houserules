@@ -8,6 +8,38 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const EXIT_FAILURE = 1;
+const EXIT_USAGE = 2;
+
+const args = process.argv.slice(2);
+let schemaPath = fileURLToPath(new URL('./SCHEMA.md', import.meta.url));
+const positional: string[] = [];
+
+const SESSION_RE =
+  /^\s{2}(\w{8})\s+turns (\S+)\s+in (\S+)\s+out (\S+)\s+cache_read (\S+)\s+cache_write (\S+)\s+tools (\S+)\s+weighted-in (\S+)(?:\s+wall (.+?))?\s*$/;
+const SPLIT_RE =
+  /^\s+main weighted-in (\S+) out (\S+) \| subagents weighted-in (\S+) out (\S+)\s*$/;
+const MODEL_RE = /^(\S+): weighted-in (\S+) out (\S+)$/;
+
+const MACHINE_FIELDS: Record<string, string> = {
+  'Claude Code': 'claudeCode',
+  Node: 'node',
+  OS: 'os',
+  cleanupPeriodDays: 'cleanupPeriodDays',
+  disableAllHooks: 'disableAllHooks',
+  outputStyle: 'outputStyle',
+  'Enabled plugins': 'enabledPlugins',
+  'User skills': 'userSkills',
+  'User agents': 'userAgents',
+  'User CLAUDE.md': 'userClaudeMd',
+  'houserules on PATH': 'houseRulesOnPath',
+};
+
+const ARTIFACT_EPISODE_CELL_COUNT = 11;
+const projects: Project[] = [];
+let totalSessions = 0;
+let totalTurns = 0;
+
 interface SummaryRow {
   project: string | undefined;
   kitVersion: string | undefined;
@@ -254,9 +286,6 @@ interface Project {
 
 type MachineContext = Record<string, string | null>;
 
-const EXIT_FAILURE = 1;
-const EXIT_USAGE = 2;
-
 function fail(message: string): never {
   console.error(`parse-usage-report: ${message}`);
   process.exit(EXIT_FAILURE);
@@ -265,27 +294,6 @@ function fail(message: string): never {
 function num(s: unknown): number {
   return Number(String(s).replace(/,/g, ''));
 }
-
-const args = process.argv.slice(2);
-let schemaPath = fileURLToPath(new URL('./SCHEMA.md', import.meta.url));
-const positional: string[] = [];
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === '--schema') {
-    const schemaArg = args[++i];
-    if (!schemaArg) fail('--schema needs a path');
-    schemaPath = schemaArg;
-  } else positional.push(args[i]!);
-}
-if (positional.length !== 2) {
-  console.error(
-    'usage: node parse-usage-report.ts <document> <out.json> [--schema <path>]',
-  );
-  process.exit(EXIT_USAGE);
-}
-const docPath = positional[0]!;
-const outPath = positional[1]!;
-const docText = readFileSync(docPath, 'utf8');
-const lines = docText.split('\n');
 
 /** Rows of a whitespace-aligned table: the lines after the dashes line, up to a blank line. */
 function tableRows(
@@ -415,12 +423,6 @@ function parseHeader(bullets: readonly string[]): ReportHeader {
     versionCaveat: get('Version caveat'),
   };
 }
-
-const SESSION_RE =
-  /^\s{2}(\w{8})\s+turns (\S+)\s+in (\S+)\s+out (\S+)\s+cache_read (\S+)\s+cache_write (\S+)\s+tools (\S+)\s+weighted-in (\S+)(?:\s+wall (.+?))?\s*$/;
-const SPLIT_RE =
-  /^\s+main weighted-in (\S+) out (\S+) \| subagents weighted-in (\S+) out (\S+)\s*$/;
-const MODEL_RE = /^(\S+): weighted-in (\S+) out (\S+)$/;
 
 function parseSessions(bodyLines: readonly string[]): Session[] {
   const sessions: Session[] = [];
@@ -793,8 +795,10 @@ function parseResidentMedians(sec: readonly string[]): ResidentMedian[] {
     );
     if (!m) continue;
     const scoped = /^(.+), (\d+) session\(s\)$/.exec(m[1]!);
+    let scope = scoped ? scoped[1]! : m[1]!;
+    if (m[1] === 'all sessions') scope = 'all';
     medians.push({
-      scope: m[1] === 'all sessions' ? 'all' : scoped ? scoped[1]! : m[1]!,
+      scope,
       sessions: scoped ? Number(scoped[2]) : null,
       totalBytes: num(m[2]),
       tokens: num(m[3]),
@@ -887,20 +891,6 @@ function fenced(body: readonly string[]): string[] {
   return body.slice(fenceStart + 1, fenceEnd < 0 ? body.length : fenceEnd);
 }
 
-const MACHINE_FIELDS: Record<string, string> = {
-  'Claude Code': 'claudeCode',
-  Node: 'node',
-  OS: 'os',
-  cleanupPeriodDays: 'cleanupPeriodDays',
-  disableAllHooks: 'disableAllHooks',
-  outputStyle: 'outputStyle',
-  'Enabled plugins': 'enabledPlugins',
-  'User skills': 'userSkills',
-  'User agents': 'userAgents',
-  'User CLAUDE.md': 'userClaudeMd',
-  'houserules on PATH': 'houseRulesOnPath',
-};
-
 function parseMachine(): MachineContext | null {
   const sec = docSection('Machine context');
   if (sec === null) return null;
@@ -972,8 +962,6 @@ function parseGuardReasons(): Map<string, GuardReason[]> {
   }
   return byProject;
 }
-
-const ARTIFACT_EPISODE_CELL_COUNT = 11;
 
 function parseArtifactEpisodes(sec: readonly string[]): ArtifactEpisodes {
   const text = sec.join('\n');
@@ -1126,6 +1114,52 @@ function parseProject(name: string, sectionLines: readonly string[]): Project {
   return project;
 }
 
+function readKeyList(path: string): Set<string> {
+  const text = readFileSync(path, 'utf8').split('\n');
+  const start = text.findIndex((l) => /^```keys usage\s*$/.test(l));
+  if (start < 0) fail(`${path}: no "keys usage" block`);
+  const set = new Set<string>();
+  for (let i = start + 1; i < text.length && !/^```\s*$/.test(text[i]!); i++) {
+    const t = text[i]!.trim();
+    if (t) set.add(t.split(/\s+/)[0]!);
+  }
+  return set;
+}
+
+function walk(value: unknown, path: string): void {
+  if (Array.isArray(value)) {
+    const elements: unknown[] = value;
+    for (const el of elements) walk(el, `${path}[]`);
+    return;
+  }
+  if (value === null || typeof value !== 'object') return;
+  const entries: [string, unknown][] = Object.entries(value);
+  for (const [k, v] of entries) {
+    const p = path === '' ? k : `${path}.${k}`;
+    const keyPath = Array.isArray(v) ? `${p}[]` : p;
+    if (!allowed.has(keyPath))
+      fail(`key path not in the "keys usage" block: ${keyPath}`);
+    walk(v, p);
+  }
+}
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--schema') {
+    const schemaArg = args[++i];
+    if (!schemaArg) fail('--schema needs a path');
+    schemaPath = schemaArg;
+  } else positional.push(args[i]!);
+}
+if (positional.length !== 2) {
+  console.error(
+    'usage: node parse-usage-report.ts <document> <out.json> [--schema <path>]',
+  );
+  process.exit(EXIT_USAGE);
+}
+const docPath = positional[0]!;
+const outPath = positional[1]!;
+const docText = readFileSync(docPath, 'utf8');
+const lines = docText.split('\n');
+
 const h1 = lines
   .map((l) => /^# .*?(\d{4}-\d{2}-\d{2})\s*$/.exec(l))
   .find((match) => match !== null);
@@ -1137,7 +1171,6 @@ const perProject = lines.findIndex((l) =>
   /^## Per-project reports\s*$/.test(l),
 );
 if (perProject < 0) fail('no "## Per-project reports" section');
-const projects: Project[] = [];
 {
   let name: string | null = null;
   let buf: string[] = [];
@@ -1191,41 +1224,10 @@ for (const p of projects) {
   }
 }
 
-function readKeyList(path: string): Set<string> {
-  const text = readFileSync(path, 'utf8').split('\n');
-  const start = text.findIndex((l) => /^```keys usage\s*$/.test(l));
-  if (start < 0) fail(`${path}: no "keys usage" block`);
-  const set = new Set<string>();
-  for (let i = start + 1; i < text.length && !/^```\s*$/.test(text[i]!); i++) {
-    const t = text[i]!.trim();
-    if (t) set.add(t.split(/\s+/)[0]!);
-  }
-  return set;
-}
-
 const allowed = readKeyList(schemaPath);
-
-function walk(value: unknown, path: string): void {
-  if (Array.isArray(value)) {
-    const elements: unknown[] = value;
-    for (const el of elements) walk(el, `${path}[]`);
-    return;
-  }
-  if (value === null || typeof value !== 'object') return;
-  const entries: [string, unknown][] = Object.entries(value);
-  for (const [k, v] of entries) {
-    const p = path === '' ? k : `${path}.${k}`;
-    const keyPath = Array.isArray(v) ? `${p}[]` : p;
-    if (!allowed.has(keyPath))
-      fail(`key path not in the "keys usage" block: ${keyPath}`);
-    walk(v, p);
-  }
-}
 walk(output, '');
 
 writeFileSync(outPath, `${JSON.stringify(output, null, 2)}\n`);
-let totalSessions = 0;
-let totalTurns = 0;
 for (const p of projects) {
   const turns = p.sessions.reduce((a, s) => a + s.turns, 0);
   totalSessions += p.sessions.length;

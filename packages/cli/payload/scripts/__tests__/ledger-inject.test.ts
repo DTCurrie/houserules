@@ -22,6 +22,23 @@ import type {
 
 const INJECT = '.claude/scripts/ledger-inject.mjs';
 
+interface BacklogRecord {
+  id: string;
+  action: 'add' | 'update' | 'remove';
+  title?: string;
+  file?: string;
+  content?: string;
+}
+
+interface DecisionRecord {
+  id: string;
+  action: 'decide' | 'supersede' | 'amend';
+  title?: string;
+  file?: string;
+  supersedes?: string[];
+  content?: string;
+}
+
 function ledgerEntry(overrides: Partial<LedgerEntry> = {}): LedgerEntry {
   return {
     id: 'BACKLOG-abc123',
@@ -47,23 +64,6 @@ function filledIndex(entries: LedgerEntry[]): LedgerIndex {
     projects: [7],
     entries,
   };
-}
-
-interface BacklogRecord {
-  id: string;
-  action: 'add' | 'update' | 'remove';
-  title?: string;
-  file?: string;
-  content?: string;
-}
-
-interface DecisionRecord {
-  id: string;
-  action: 'decide' | 'supersede' | 'amend';
-  title?: string;
-  file?: string;
-  supersedes?: string[];
-  content?: string;
 }
 
 function encodeBody(body: string): string {

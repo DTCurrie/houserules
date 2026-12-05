@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs';
 
 import type { Finding } from './findings.mjs';
 
+/** The rule id every checker reports an unreadable file argument under. */
+const UNREADABLE_INPUT_RULE = 'checker/unreadable-input';
+
 /** One file argument a checker read, with its full text. */
 export interface CheckerInput {
   path: string;
@@ -12,14 +15,6 @@ export interface CheckerInput {
 interface CheckerInputs {
   inputs: CheckerInput[];
   unreadable: Finding[];
-}
-
-/** The rule id every checker reports an unreadable file argument under. */
-const UNREADABLE_INPUT_RULE = 'checker/unreadable-input';
-
-function errorCodeOf(error: unknown): string {
-  if (error instanceof Error && 'code' in error) return String(error.code);
-  return 'unknown error';
 }
 
 /**
@@ -47,4 +42,9 @@ export function readCheckerInputs(paths: readonly string[]): CheckerInputs {
     }
   }
   return { inputs, unreadable };
+}
+
+function errorCodeOf(error: unknown): string {
+  if (error instanceof Error && 'code' in error) return String(error.code);
+  return 'unknown error';
 }

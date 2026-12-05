@@ -318,6 +318,158 @@ const ISE_SUFFIX = '(?:e|es|ed|ing|er|ers|ation|ations|ational|ationally|able)';
 const YSE_SUFFIX = '(?:e|ed|ing|er|ers)';
 const DOUBLED_L_SUFFIX = '(?:ed|ing|er|ers|or|ors)';
 
+const families: SpellingFamily[] = [
+  {
+    regex: wordRegex(`[a-z]*(${alternation(ISE_STEMS)})${ISE_SUFFIX}`),
+    american: (match) =>
+      swapEnding(match[0], lettersBefore('is', ISE_SUFFIX), 'iz'),
+  },
+  {
+    regex: wordRegex(`[a-z]*(${alternation(YSE_STEMS)})${YSE_SUFFIX}`),
+    american: (match) =>
+      swapEnding(match[0], lettersBefore('ys', YSE_SUFFIX), 'yz'),
+  },
+  {
+    regex: wordRegex(`[a-z]*(${alternation(OUR_STEMS)})[a-z]*`),
+    american: (match) =>
+      swap(match[0], stemIndex(match) + match[1]!.length - 3, 3, 'or'),
+  },
+  {
+    regex: wordRegex(`[a-z]*(${alternation(RE_STEMS)})s?`),
+    american: (match) =>
+      swap(match[0], stemIndex(match) + match[1]!.length - 2, 2, 'er'),
+  },
+  {
+    regex: wordRegex(
+      `[a-z]*(${alternation(DOUBLED_L_STEMS)})l${DOUBLED_L_SUFFIX}`,
+    ),
+    american: (match) =>
+      swapEnding(match[0], lettersBefore('ll', DOUBLED_L_SUFFIX), 'l'),
+  },
+  {
+    regex: wordRegex(`(${alternation(Object.keys(EXACT))})`),
+    american: (match) => keepCapital(match[0], EXACT[match[0].toLowerCase()]!),
+  },
+];
+
+/** A URL is exact content, so its path segments are never read as words. */
+const urlRe = /https?:\/\/\S+/g;
+
+const SOURCE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+
+/**
+ * One token of JavaScript or TypeScript at a time, in this order: a block comment, a line
+ * comment, a single- or double-quoted string, a template literal, a regex literal, or any one
+ * other character. A regex literal counts only after a token that cannot end an expression,
+ * so `a / b` is a division and `x = /'/` is not an open string. A string closes on its own
+ * line, so an unmatched quote costs one character and never swallows a comment below it.
+ */
+const TOKEN = new RegExp(
+  [
+    String.raw`(?<block>/\*[\s\S]*?\*/)`,
+    String.raw`(?<line>//[^\n]*)`,
+    String.raw`'(?:\\[\s\S]|[^'\\\n])*'`,
+    String.raw`"(?:\\[\s\S]|[^"\\\n])*"`,
+    '`(?:\\\\[\\s\\S]|[^`\\\\])*`',
+    String.raw`(?<=(?:^|[(,=:[!&|?{};+\-*%<>~^])[ \t]*)/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+/[a-z]*`,
+    String.raw`[\s\S]`,
+  ].join('|'),
+  'gm',
+);
+
+/** The ` * ` gutter of a block comment line, and the lone `*` of `/**` on its first line. */
+const blockGutter = /^[ \t]*\*(?!\/)[ \t]?/gm;
+
+const CSS_FILE = /\.(?:css|scss|pcss)$/;
+const SCSS_FILE = /\.scss$/;
+
+const CSS_STRINGS = [
+  String.raw`'(?:\\[\s\S]|[^'\\\n])*'`,
+  String.raw`"(?:\\[\s\S]|[^"\\\n])*"`,
+];
+
+/** A block comment, a quoted string that may hold `/*`, or any one other character. */
+const CSS_TOKEN = new RegExp(
+  [
+    String.raw`(?<block>/\*[\s\S]*?\*/)`,
+    ...CSS_STRINGS,
+    String.raw`[\s\S]`,
+  ].join('|'),
+  'g',
+);
+
+/** Adds the `//` line comment, and swallows an unquoted `url(...)` so its `//` is not one. */
+const SCSS_TOKEN = new RegExp(
+  [
+    String.raw`(?<block>/\*[\s\S]*?\*/)`,
+    String.raw`(?<line>//[^\n]*)`,
+    ...CSS_STRINGS,
+    String.raw`url\((?!\s*['"])[^)\n]*\)`,
+    String.raw`[\s\S]`,
+  ].join('|'),
+  'g',
+);
+
+export interface BritishSpelling {
+  word: string;
+  american: string;
+}
+
+interface SpellingFamily {
+  regex: RegExp;
+  /** The American form of a matched word, letters outside the swap kept byte for byte. */
+  american: (match: RegExpMatchArray) => string;
+}
+
+/** Every British spelling on one line of prose, in order, each with its American form. */
+export function findBritishSpellings(line: string): BritishSpelling[] {
+  const text = line.replace(urlRe, (url) => ' '.repeat(url.length));
+  const found: Array<BritishSpelling & { index: number }> = [];
+  for (const family of families) {
+    for (const match of text.matchAll(family.regex)) {
+      found.push({
+        word: match[0],
+        american: family.american(match),
+        index: match.index!,
+      });
+    }
+  }
+  return found
+    .sort((a, b) => a.index - b.index)
+    .map(({ word, american }) => ({ word, american }));
+}
+
+/** Whether `file` is JavaScript or TypeScript, whose prose lives only in its comments. */
+export function isSourceFile(file: string): boolean {
+  return SOURCE_FILE.test(file);
+}
+
+/**
+ * The comments of a source file, line for line, with every code character dropped so a
+ * finding's line number is the file's. Inside a block comment the ` * ` gutter is dropped, so
+ * a bare ` *` line comes out blank, which is what ends a paragraph for the em-dash count.
+ */
+export function commentsOf(source: string): string {
+  let out = '';
+  for (const match of source.matchAll(TOKEN)) {
+    const { block, line } = match.groups ?? {};
+    if (block !== undefined) out += blockCommentBody(block);
+    else if (line !== undefined) out += lineCommentBody(line);
+    else out += newlinesIn(match[0]);
+  }
+  return out;
+}
+
+/** Findings for one file, keyed to the clause rather than to this checker. */
+export function checkProse(file: string, markdown: string): Report {
+  const report = emptyReport();
+  const prose = stripToProse(proseOf(file, markdown));
+  report.findings.push(...checkSemicolons(file, prose));
+  report.findings.push(...checkEmDashes(file, prose));
+  report.findings.push(...checkSpelling(file, prose));
+  return report;
+}
+
 function alternation(items: string[]): string {
   return `(?:${items.join('|')})`;
 }
@@ -358,72 +510,6 @@ function stemIndex(match: RegExpMatchArray): number {
 
 function keepCapital(from: string, to: string): string {
   return /^[A-Z]/.test(from) ? to[0]!.toUpperCase() + to.slice(1) : to;
-}
-
-interface SpellingFamily {
-  regex: RegExp;
-  /** The American form of a matched word, letters outside the swap kept byte for byte. */
-  american: (match: RegExpMatchArray) => string;
-}
-
-const FAMILIES: SpellingFamily[] = [
-  {
-    regex: wordRegex(`[a-z]*(${alternation(ISE_STEMS)})${ISE_SUFFIX}`),
-    american: (match) =>
-      swapEnding(match[0], lettersBefore('is', ISE_SUFFIX), 'iz'),
-  },
-  {
-    regex: wordRegex(`[a-z]*(${alternation(YSE_STEMS)})${YSE_SUFFIX}`),
-    american: (match) =>
-      swapEnding(match[0], lettersBefore('ys', YSE_SUFFIX), 'yz'),
-  },
-  {
-    regex: wordRegex(`[a-z]*(${alternation(OUR_STEMS)})[a-z]*`),
-    american: (match) =>
-      swap(match[0], stemIndex(match) + match[1]!.length - 3, 3, 'or'),
-  },
-  {
-    regex: wordRegex(`[a-z]*(${alternation(RE_STEMS)})s?`),
-    american: (match) =>
-      swap(match[0], stemIndex(match) + match[1]!.length - 2, 2, 'er'),
-  },
-  {
-    regex: wordRegex(
-      `[a-z]*(${alternation(DOUBLED_L_STEMS)})l${DOUBLED_L_SUFFIX}`,
-    ),
-    american: (match) =>
-      swapEnding(match[0], lettersBefore('ll', DOUBLED_L_SUFFIX), 'l'),
-  },
-  {
-    regex: wordRegex(`(${alternation(Object.keys(EXACT))})`),
-    american: (match) => keepCapital(match[0], EXACT[match[0].toLowerCase()]!),
-  },
-];
-
-/** A URL is exact content, so its path segments are never read as words. */
-const URL_RE = /https?:\/\/\S+/g;
-
-export interface BritishSpelling {
-  word: string;
-  american: string;
-}
-
-/** Every British spelling on one line of prose, in order, each with its American form. */
-export function findBritishSpellings(line: string): BritishSpelling[] {
-  const text = line.replace(URL_RE, (url) => ' '.repeat(url.length));
-  const found: Array<BritishSpelling & { index: number }> = [];
-  for (const family of FAMILIES) {
-    for (const match of text.matchAll(family.regex)) {
-      found.push({
-        word: match[0],
-        american: family.american(match),
-        index: match.index!,
-      });
-    }
-  }
-  return found
-    .sort((a, b) => a.index - b.index)
-    .map(({ word, american }) => ({ word, american }));
 }
 
 function checkSpelling(file: string, prose: string): Finding[] {
@@ -504,38 +590,8 @@ function checkSemicolons(file: string, prose: string): Finding[] {
   return findings;
 }
 
-const SOURCE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
-
-/** Whether `file` is JavaScript or TypeScript, whose prose lives only in its comments. */
-export function isSourceFile(file: string): boolean {
-  return SOURCE_FILE.test(file);
-}
-
-/**
- * One token of JavaScript or TypeScript at a time, in this order: a block comment, a line
- * comment, a single- or double-quoted string, a template literal, a regex literal, or any one
- * other character. A regex literal counts only after a token that cannot end an expression,
- * so `a / b` is a division and `x = /'/` is not an open string. A string closes on its own
- * line, so an unmatched quote costs one character and never swallows a comment below it.
- */
-const TOKEN = new RegExp(
-  [
-    String.raw`(?<block>/\*[\s\S]*?\*/)`,
-    String.raw`(?<line>//[^\n]*)`,
-    String.raw`'(?:\\[\s\S]|[^'\\\n])*'`,
-    String.raw`"(?:\\[\s\S]|[^"\\\n])*"`,
-    '`(?:\\\\[\\s\\S]|[^`\\\\])*`',
-    String.raw`(?<=(?:^|[(,=:[!&|?{};+\-*%<>~^])[ \t]*)/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+/[a-z]*`,
-    String.raw`[\s\S]`,
-  ].join('|'),
-  'gm',
-);
-
-/** The ` * ` gutter of a block comment line, and the lone `*` of `/**` on its first line. */
-const BLOCK_GUTTER = /^[ \t]*\*(?!\/)[ \t]?/gm;
-
 function blockCommentBody(text: string): string {
-  return text.slice(2, -2).replace(BLOCK_GUTTER, '');
+  return text.slice(2, -2).replace(blockGutter, '');
 }
 
 function lineCommentBody(text: string): string {
@@ -546,56 +602,10 @@ function newlinesIn(text: string): string {
   return '\n'.repeat(text.split('\n').length - 1);
 }
 
-/**
- * The comments of a source file, line for line, with every code character dropped so a
- * finding's line number is the file's. Inside a block comment the ` * ` gutter is dropped, so
- * a bare ` *` line comes out blank, which is what ends a paragraph for the em-dash count.
- */
-export function commentsOf(source: string): string {
-  let out = '';
-  for (const match of source.matchAll(TOKEN)) {
-    const { block, line } = match.groups ?? {};
-    if (block !== undefined) out += blockCommentBody(block);
-    else if (line !== undefined) out += lineCommentBody(line);
-    else out += newlinesIn(match[0]);
-  }
-  return out;
-}
-
-const CSS_FILE = /\.(?:css|scss|pcss)$/;
-const SCSS_FILE = /\.scss$/;
-
 /** Whether `file` is a stylesheet, whose prose lives only in its comments. */
 function isCssFile(file: string): boolean {
   return CSS_FILE.test(file);
 }
-
-const CSS_STRINGS = [
-  String.raw`'(?:\\[\s\S]|[^'\\\n])*'`,
-  String.raw`"(?:\\[\s\S]|[^"\\\n])*"`,
-];
-
-/** A block comment, a quoted string that may hold `/*`, or any one other character. */
-const CSS_TOKEN = new RegExp(
-  [
-    String.raw`(?<block>/\*[\s\S]*?\*/)`,
-    ...CSS_STRINGS,
-    String.raw`[\s\S]`,
-  ].join('|'),
-  'g',
-);
-
-/** Adds the `//` line comment, and swallows an unquoted `url(...)` so its `//` is not one. */
-const SCSS_TOKEN = new RegExp(
-  [
-    String.raw`(?<block>/\*[\s\S]*?\*/)`,
-    String.raw`(?<line>//[^\n]*)`,
-    ...CSS_STRINGS,
-    String.raw`url\((?!\s*['"])[^)\n]*\)`,
-    String.raw`[\s\S]`,
-  ].join('|'),
-  'g',
-);
 
 /**
  * The comments of a stylesheet, line for line, with every declaration dropped. Plain CSS and
@@ -619,16 +629,6 @@ function proseOf(file: string, text: string): string {
   if (isSourceFile(file)) return commentsOf(text);
   if (isCssFile(file)) return cssCommentsOf(file, text);
   return text;
-}
-
-/** Findings for one file, keyed to the clause rather than to this checker. */
-export function checkProse(file: string, markdown: string): Report {
-  const report = emptyReport();
-  const prose = stripToProse(proseOf(file, markdown));
-  report.findings.push(...checkSemicolons(file, prose));
-  report.findings.push(...checkEmDashes(file, prose));
-  report.findings.push(...checkSpelling(file, prose));
-  return report;
 }
 
 function main(): void {

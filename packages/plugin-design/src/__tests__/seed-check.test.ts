@@ -18,6 +18,8 @@ import { renderTokenSeed } from '../tokens-seed.js';
 
 import type { Ctx } from '@houserules/api';
 
+const CHMOD_ENFORCES_UNREADABLE = chmodMakesFileUnreadable();
+
 function tempRoot(): string {
   return mkdtempSync(join(tmpdir(), 'plugin-design-'));
 }
@@ -38,8 +40,6 @@ function chmodMakesFileUnreadable(): boolean {
     return true;
   }
 }
-
-const CHMOD_ENFORCES_UNREADABLE = chmodMakesFileUnreadable();
 
 describe('checkDesignTokens', () => {
   it('warns when the token file is missing', () => {

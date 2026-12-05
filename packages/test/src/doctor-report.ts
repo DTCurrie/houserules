@@ -7,18 +7,18 @@ import { runCli } from './run.js';
 export interface JsonReport {
   ok: boolean;
   exitCode: number;
+  drift: { path: string; status: string; yours?: boolean; diff?: string }[];
+  counts: {
+    drifted: number;
+    blocking: number;
+    errors?: number;
+    warnings?: number;
+  };
   root?: string;
   configBlocked?: boolean;
   configProblems?: string[];
   findings?: { level: string; msg: string }[];
   readouts?: string[];
-  drift: { path: string; status: string; yours?: boolean; diff?: string }[];
-  counts: {
-    errors?: number;
-    warnings?: number;
-    drifted: number;
-    blocking: number;
-  };
 }
 
 export function runDoctorJson(root: string, ...extra: string[]): JsonReport {

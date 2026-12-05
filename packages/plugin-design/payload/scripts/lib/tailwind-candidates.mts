@@ -35,30 +35,6 @@ interface OxideModule {
   }) => ScannerInstance;
 }
 
-function hasScanner(value: unknown): value is OxideModule {
-  return isRecord(value) && typeof value.Scanner === 'function';
-}
-
-/**
- * Converts `position` to a 1-based line and column.
- *
- * `position` reads as a byte offset elsewhere, but measured against an accented character, an
- * emoji, CJK text, and a CRLF line ending, alone and combined, it is a plain UTF-16 code unit
- * index: `contents.slice(0, position).length` equals `position` every time, and
- * `Buffer.byteLength` does not. `\r\n` is not normalized away either, since a CRLF's `\r`
- * counts as an ordinary code unit like any other. So `contents` is indexed the same way
- * JavaScript already indexes a string, with no byte re-encoding and no line-ending rewrite.
- */
-function positionToLineAndColumn(
-  contents: string,
-  position: number,
-): { line: number; column: number } {
-  const lines = contents.slice(0, position).split('\n');
-  // String.split always returns at least one element, so the last line is never undefined.
-  const lastLine = lines[lines.length - 1]!;
-  return { line: lines.length, column: lastLine.length + 1 };
-}
-
 /**
  * Scans `filePath` for Tailwind class candidates through `@tailwindcss/oxide`'s `Scanner`.
  *
@@ -136,4 +112,28 @@ export async function scanCandidates(
       ...positionToLineAndColumn(contents, position),
     })),
   };
+}
+
+function hasScanner(value: unknown): value is OxideModule {
+  return isRecord(value) && typeof value.Scanner === 'function';
+}
+
+/**
+ * Converts `position` to a 1-based line and column.
+ *
+ * `position` reads as a byte offset elsewhere, but measured against an accented character, an
+ * emoji, CJK text, and a CRLF line ending, alone and combined, it is a plain UTF-16 code unit
+ * index: `contents.slice(0, position).length` equals `position` every time, and
+ * `Buffer.byteLength` does not. `\r\n` is not normalized away either, since a CRLF's `\r`
+ * counts as an ordinary code unit like any other. So `contents` is indexed the same way
+ * JavaScript already indexes a string, with no byte re-encoding and no line-ending rewrite.
+ */
+function positionToLineAndColumn(
+  contents: string,
+  position: number,
+): { line: number; column: number } {
+  const lines = contents.slice(0, position).split('\n');
+  // String.split always returns at least one element, so the last line is never undefined.
+  const lastLine = lines[lines.length - 1]!;
+  return { line: lines.length, column: lastLine.length + 1 };
 }

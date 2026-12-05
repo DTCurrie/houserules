@@ -62,6 +62,39 @@ function corpusFromLines(lines: string[]): Corpus {
   return corpus;
 }
 
+function indexEntry(
+  id: string,
+  date: string,
+  chat: string | null,
+): LedgerEntry {
+  return {
+    id,
+    itemId: '',
+    issue: null,
+    title: id,
+    body: '',
+    surface: 'cli',
+    date,
+    chat,
+    status: null,
+    scope: [],
+    under: null,
+    supersedes: [],
+    supersededBy: null,
+  };
+}
+
+function writeIndex(root: string, entries: LedgerEntry[]): void {
+  writeFile(
+    root,
+    '.claude/ledgers/backlog.index.json',
+    serializeIndex({
+      ...emptyIndex('backlog', '2026-01-01T00:00:00.000Z'),
+      entries,
+    }),
+  );
+}
+
 describe('computeChangesetOutcome', () => {
   it('matches a fire against a changeset record entry with the same chat id', () => {
     const root = tempRoot();
@@ -215,39 +248,6 @@ describe('computeChangesetOutcome', () => {
     });
   });
 });
-
-function indexEntry(
-  id: string,
-  date: string,
-  chat: string | null,
-): LedgerEntry {
-  return {
-    id,
-    itemId: '',
-    issue: null,
-    title: id,
-    body: '',
-    surface: 'cli',
-    date,
-    chat,
-    status: null,
-    scope: [],
-    under: null,
-    supersedes: [],
-    supersededBy: null,
-  };
-}
-
-function writeIndex(root: string, entries: LedgerEntry[]): void {
-  writeFile(
-    root,
-    '.claude/ledgers/backlog.index.json',
-    serializeIndex({
-      ...emptyIndex('backlog', '2026-01-01T00:00:00.000Z'),
-      entries,
-    }),
-  );
-}
 
 describe('computeLedgerOutcome', () => {
   it('matches an add entry to a fire from the same session', () => {

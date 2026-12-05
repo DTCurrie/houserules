@@ -27,6 +27,30 @@ import { PROJECTS_ENABLE_TOKEN } from '@houserules/payload/entry-ledger';
 import type { RepoPermissions } from './gh.mjs';
 import { ghPermissions, ghRepo } from './gh.mjs';
 
+/** Where the enable token lives, relative to the ledger directory. */
+export const ENABLE_TOKEN_BASENAME = PROJECTS_ENABLE_TOKEN;
+
+const NO_TOKEN_MESSAGE =
+  'No local sync token. Run the `bootstrap` command once as a maintainer to enable it. Your ' +
+  'local ledger keeps recording either way.';
+
+const AUTO_SYNC_DISABLED_MESSAGE =
+  'projects.autoSync is set to false in houserules.config.json. A maintainer turned sync off for this ' +
+  'repo. Your local ledger keeps recording either way.';
+
+const PERMISSION_UNKNOWN_MESSAGE =
+  'Could not read your permissions on this repository, so sync stayed off rather than guess. ' +
+  'Your local ledger keeps recording either way.';
+
+const INSUFFICIENT_PERMISSION_MESSAGE =
+  'Your local ledger still works. Syncing to the project board needs maintain or admin access ' +
+  'on this repository, which this account does not have. Open an issue on the issues tab ' +
+  'instead, or ask a maintainer to run /backlog-adopt on it once it lands.';
+
+const READ_INSUFFICIENT_PERMISSION_MESSAGE =
+  'Could not read the project board. This account has no read access on this repository, so ' +
+  'there is nothing to compare the local ledger against.';
+
 /** Everything the decision depends on, gathered so the decision itself stays pure. */
 export interface GateInputs {
   /** Whether `.claude/ledgers/.projects.json` exists locally. */
@@ -50,27 +74,6 @@ export type GateVerdict =
   | { allowed: false; reason: 'auto-sync-disabled'; message: string }
   | { allowed: false; reason: 'insufficient-permission'; message: string }
   | { allowed: false; reason: 'permission-unknown'; message: string };
-
-const NO_TOKEN_MESSAGE =
-  'No local sync token. Run the `bootstrap` command once as a maintainer to enable it. Your ' +
-  'local ledger keeps recording either way.';
-
-const AUTO_SYNC_DISABLED_MESSAGE =
-  'projects.autoSync is set to false in houserules.config.json. A maintainer turned sync off for this ' +
-  'repo. Your local ledger keeps recording either way.';
-
-const PERMISSION_UNKNOWN_MESSAGE =
-  'Could not read your permissions on this repository, so sync stayed off rather than guess. ' +
-  'Your local ledger keeps recording either way.';
-
-const INSUFFICIENT_PERMISSION_MESSAGE =
-  'Your local ledger still works. Syncing to the project board needs maintain or admin access ' +
-  'on this repository, which this account does not have. Open an issue on the issues tab ' +
-  'instead, or ask a maintainer to run /backlog-adopt on it once it lands.';
-
-const READ_INSUFFICIENT_PERMISSION_MESSAGE =
-  'Could not read the project board. This account has no read access on this repository, so ' +
-  'there is nothing to compare the local ledger against.';
 
 /**
  * The WRITE gate decision, from data alone. See {@link evaluateReadGate} for the weaker gate
@@ -180,6 +183,3 @@ export function readGateInputs(
 
   return { hasEnableToken, autoSync, permissions };
 }
-
-/** Where the enable token lives, relative to the ledger directory. */
-export const ENABLE_TOKEN_BASENAME = PROJECTS_ENABLE_TOKEN;

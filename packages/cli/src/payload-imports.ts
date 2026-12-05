@@ -29,10 +29,6 @@ export interface PayloadImports {
   libs: Record<string, string[]>;
 }
 
-function emptyPayloadImports(): PayloadImports {
-  return { version: 1, libs: {} };
-}
-
 /**
  * The sidecar in `payloadRoot`, or an empty one when it is absent or unreadable.
  *
@@ -52,14 +48,19 @@ export function readPayloadImports(payloadRoot: string): PayloadImports {
   }
 }
 
+function emptyPayloadImports(): PayloadImports {
+  return { version: 1, libs: {} };
+}
+
 function isPayloadImports(value: unknown): value is PayloadImports {
   if (typeof value !== 'object' || value === null) return false;
   const candidate = value as { version?: unknown; libs?: unknown };
   if (candidate.version !== 1) return false;
   if (typeof candidate.libs !== 'object' || candidate.libs === null)
     return false;
-  return Object.values(candidate.libs).every(
-    (names) =>
-      Array.isArray(names) && names.every((name) => typeof name === 'string'),
-  );
+  for (const names of Object.values(candidate.libs)) {
+    if (!Array.isArray(names)) return false;
+    if (!names.every((name) => typeof name === 'string')) return false;
+  }
+  return true;
 }

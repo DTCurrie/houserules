@@ -30,13 +30,16 @@ function bodyAfterFrontmatter(source: string): {
 }
 
 function shippedSkillFiles(): string[] {
-  return readdirSync(PACKAGES_DIR).flatMap((pkg) => {
+  const files: string[] = [];
+  for (const pkg of readdirSync(PACKAGES_DIR)) {
     const skillsDir = join(PACKAGES_DIR, pkg, 'payload', 'skills');
-    if (!existsSync(skillsDir)) return [];
-    return readdirSync(skillsDir)
-      .map((skill) => join(skillsDir, skill, 'SKILL.md'))
-      .filter((file) => existsSync(file));
-  });
+    if (!existsSync(skillsDir)) continue;
+    for (const skill of readdirSync(skillsDir)) {
+      const file = join(skillsDir, skill, 'SKILL.md');
+      if (existsSync(file)) files.push(file);
+    }
+  }
+  return files;
 }
 
 describe('unescapedPositionalRefs', () => {
@@ -50,14 +53,15 @@ describe('shipped skill bodies', () => {
   it('carry no unescaped positional argument reference', () => {
     const files = shippedSkillFiles();
 
-    const offenders = files.flatMap((file) => {
+    const offenders: string[] = [];
+    for (const file of files) {
       const { body, offset } = bodyAfterFrontmatter(readFileSync(file, 'utf8'));
-      return unescapedPositionalRefs(body).map((hit) => {
+      for (const hit of unescapedPositionalRefs(body)) {
         const [position, ref] = hit.split(' ');
         const [line, column] = position!.split(':').map(Number);
-        return `${file}:${line! + offset}:${column} ${ref}`;
-      });
-    });
+        offenders.push(`${file}:${line! + offset}:${column} ${ref}`);
+      }
+    }
 
     expect(files.length).toBeGreaterThanOrEqual(MIN_SKILL_FILES);
     expect(offenders, offenders.join('\n')).toEqual([]);

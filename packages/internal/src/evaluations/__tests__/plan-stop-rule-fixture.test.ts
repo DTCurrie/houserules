@@ -26,23 +26,6 @@ const FIXTURE = join(
 );
 const SKILL = join('skills', 'plan-project', 'SKILL.md');
 const MILESTONE = join('skills', 'plan-project', 'references', 'milestone.md');
-interface ArmSpec {
-  prompt: string;
-  overlay: string;
-  settings?: string;
-}
-
-interface ToolCall {
-  id: string;
-  name: string;
-  input: Record<string, unknown>;
-}
-
-interface SampleFiles {
-  stream: object[];
-  run: object;
-  tree: string[];
-}
 
 const ARMS: Record<string, ArmSpec> = {
   'before-p1': { prompt: 'prompts/p1.txt', overlay: 'overlays/before' },
@@ -101,6 +84,30 @@ const SHA256: Record<string, string> = {
     '0eb83044c3ec5b388f562dad4e5adf6dbc62486c5a3d501c69d78b987f426eef',
 };
 const temps: string[] = [];
+
+const reminderOutput = `${JSON.stringify({
+  hookSpecificOutput: {
+    hookEventName: 'PostToolUse',
+    additionalContext: REMINDER,
+  },
+})}\n`;
+interface ArmSpec {
+  prompt: string;
+  overlay: string;
+  settings?: string;
+}
+
+interface ToolCall {
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+}
+
+interface SampleFiles {
+  stream: object[];
+  run: object;
+  tree: string[];
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -278,13 +285,6 @@ function runHook(records: string[], call: ToolCall): string {
   assert.equal(result.status, 0, result.stderr);
   return result.stdout;
 }
-
-const reminderOutput = `${JSON.stringify({
-  hookSpecificOutput: {
-    hookEventName: 'PostToolUse',
-    additionalContext: REMINDER,
-  },
-})}\n`;
 
 describe('plan-stop-rule fixture', () => {
   after(() => {

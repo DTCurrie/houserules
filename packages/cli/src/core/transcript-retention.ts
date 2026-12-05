@@ -16,20 +16,6 @@ interface Retention {
   source: string | null;
 }
 
-function readCleanupDays(file: string): number | undefined {
-  if (!existsSync(file)) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    if (typeof parsed !== 'object' || parsed === null) return undefined;
-    const days = (parsed as Record<string, unknown>).cleanupPeriodDays;
-    return typeof days === 'number' && Number.isInteger(days) && days >= 1
-      ? days
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Resolves `cleanupPeriodDays` the way Claude Code's settings precedence orders the files
  * houserules can see: project local, then shared project, then user. The user file lives in
@@ -113,4 +99,18 @@ export function windowWarnings(
   if (ageDays >= windowStart && ageDays <= retention.days)
     return [`(warning: the oldest transcript is ${oldest}. ${sentence})`];
   return [];
+}
+
+function readCleanupDays(file: string): number | undefined {
+  if (!existsSync(file)) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (typeof parsed !== 'object' || parsed === null) return undefined;
+    const days = (parsed as Record<string, unknown>).cleanupPeriodDays;
+    return typeof days === 'number' && Number.isInteger(days) && days >= 1
+      ? days
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }

@@ -12,20 +12,6 @@ import { emptyCorpus, ingestTranscript } from '../transcript-events.js';
 
 const NO_REPO = join(tmpdir(), 'no-such-repo-for-render-compare');
 
-function assistantTurns(count: number): string {
-  return Array.from({ length: count }, () =>
-    JSON.stringify({
-      type: 'assistant',
-      sessionId: 's1',
-      message: {
-        role: 'assistant',
-        model: 'claude-3-opus',
-        usage: { input_tokens: 10, output_tokens: 5 },
-      },
-    }),
-  ).join('\n');
-}
-
 const hookFire = JSON.stringify({
   type: 'attachment',
   sessionId: 's1',
@@ -48,6 +34,20 @@ const skillUse = JSON.stringify({
   },
 });
 
+function assistantTurns(count: number): string {
+  return Array.from({ length: count }, () =>
+    JSON.stringify({
+      type: 'assistant',
+      sessionId: 's1',
+      message: {
+        role: 'assistant',
+        model: 'claude-3-opus',
+        usage: { input_tokens: 10, output_tokens: 5 },
+      },
+    }),
+  ).join('\n');
+}
+
 function documentFor(label: string, transcript: string) {
   const corpus = emptyCorpus(['slug']);
   ingestTranscript(corpus, 'sess-abcdef12.jsonl', transcript);
@@ -58,6 +58,52 @@ function cells(lines: string[], metric: string): string[] {
   const found = lines.find((l) => l.trim().startsWith(metric));
   if (!found) throw new Error(`no row starting with ${metric}`);
   return found.trim().split(/\s{2,}/);
+}
+
+function family(name: string, seconds: number, calls: number) {
+  return {
+    family: name,
+    calls,
+    subagentCalls: 0,
+    unscopedCalls: 0,
+    seconds,
+    medianSeconds: 1,
+    p90Seconds: 1,
+  };
+}
+
+function wall(families: ReturnType<typeof family>[]) {
+  return {
+    calls: 10,
+    timed: 8,
+    background: 1,
+    unanswered: 1,
+    includesSubagents: false,
+    families,
+    slowest: [],
+  };
+}
+
+function kitRows(
+  rows: [string, string | undefined, 'banner' | 'recorded' | 'unknown'][],
+) {
+  return {
+    rows: rows.map(([sessionId, version, source]) => ({
+      sessionId,
+      ...(version === undefined ? {} : { version }),
+      source,
+    })),
+  };
+}
+
+function withRunLog(
+  label: string,
+  runLog: NonNullable<ReportDocument['hooks']['runLog']> | undefined,
+): ReportDocument {
+  const base = documentFor(label, assistantTurns(1));
+  const { runLog: dropped, ...hooks } = base.hooks;
+  void dropped;
+  return { ...base, hooks: runLog ? { ...hooks, runLog } : hooks };
 }
 
 describe('renderComparison', () => {
@@ -122,39 +168,6 @@ describe('renderComparison', () => {
 });
 
 describe('renderComparison bash wall and kit versions', () => {
-  function family(name: string, seconds: number, calls: number) {
-    return {
-      family: name,
-      calls,
-      subagentCalls: 0,
-      unscopedCalls: 0,
-      seconds,
-      medianSeconds: 1,
-      p90Seconds: 1,
-    };
-  }
-  function wall(families: ReturnType<typeof family>[]) {
-    return {
-      calls: 10,
-      timed: 8,
-      background: 1,
-      unanswered: 1,
-      includesSubagents: false,
-      families,
-      slowest: [],
-    };
-  }
-  function kitRows(
-    rows: [string, string | undefined, 'banner' | 'recorded' | 'unknown'][],
-  ) {
-    return {
-      rows: rows.map(([sessionId, version, source]) => ({
-        sessionId,
-        ...(version === undefined ? {} : { version }),
-        source,
-      })),
-    };
-  }
   const first: ReportDocument = {
     ...documentFor('before', assistantTurns(1)),
     bashWall: wall([family('pnpm', 30.5, 4), family('git', 2, 3)]),
@@ -390,16 +403,6 @@ describe('renderComparison on an old document beside a new one', () => {
 });
 
 describe('renderComparison hook run log rows', () => {
-  function withRunLog(
-    label: string,
-    runLog: NonNullable<ReportDocument['hooks']['runLog']> | undefined,
-  ): ReportDocument {
-    const base = documentFor(label, assistantTurns(1));
-    const { runLog: dropped, ...hooks } = base.hooks;
-    void dropped;
-    return { ...base, hooks: runLog ? { ...hooks, runLog } : hooks };
-  }
-
   const before = withRunLog('before', {
     stopPaths: [
       {

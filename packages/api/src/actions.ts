@@ -1,19 +1,14 @@
 import type { RegionSpec } from './regions.js';
 import type { SettingsFragment } from './merge-settings.js';
 
-interface ActionBase {
-  /** id of the module that declared it, for reporting and manifest attribution. */
-  module: string;
-}
-
 export interface CopyAction extends ActionBase {
   kind: 'copy';
   /** Absolute path under payload/. */
   src: string;
   /** Repo-relative destination. */
   dest: string;
-  mode?: number;
   reason: string;
+  mode?: number;
   /**
    * Text appended below the payload bytes, composed from the user's selections. Folded into
    * the recorded content hash, so a changed selection refreshes the file on update. Only
@@ -26,8 +21,8 @@ export interface WriteAction extends ActionBase {
   kind: 'write';
   dest: string;
   content: string;
-  mode?: number;
   reason: string;
+  mode?: number;
 }
 
 /**
@@ -129,3 +124,8 @@ export type Action =
 /** The actions that name a destination path. Everything except advise/settings. */
 export type FileAction =
   CopyAction | WriteAction | SeedAction | RegionAction | BodyAction;
+
+interface ActionBase {
+  /** id of the module that declared it, for reporting and manifest attribution. */
+  module: string;
+}

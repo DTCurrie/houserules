@@ -9,18 +9,18 @@ import {
   validateHouseConfig,
 } from '@houserules/api/internal';
 
+const minimalConfig = {
+  version: 2,
+  packageManager: 'pnpm',
+  targets: [],
+};
+
 function repoFile(relativePath: string): string {
   return readFileSync(
     fileURLToPath(new URL(relativePath, import.meta.url)),
     'utf8',
   );
 }
-
-const minimalConfig = {
-  version: 2,
-  packageManager: 'pnpm',
-  targets: [],
-};
 
 describe('buildJsonSchema', () => {
   it('matches the committed JSON Schema', () => {

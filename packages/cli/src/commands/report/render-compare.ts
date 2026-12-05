@@ -8,15 +8,52 @@ import {
   formatTailShare,
 } from './hook-health.js';
 import type { ReportDocument } from './report-document.js';
+import type { UsageSlice } from './transcript-events.js';
 import { renderTable } from './render-table.js';
 import { weightedInput } from './token-usage.js';
 
 // Dollars print to the cent.
 const CENTS_DIGITS = 2;
 
+const MISSING = '-';
+
+// Families compared per document, slowest first.
+const TOP_FAMILIES = 5;
+const SECONDS_DIGITS = 2;
+
 type Row = [metric: string, ...values: (string | number)[]];
 
-const MISSING = '-';
+/** Renders the documents as one table per section, one value column per `meta.label`. */
+export function renderComparison(documents: ReportDocument[]): string[] {
+  const headers = ['metric', ...documents.map((doc) => doc.meta.label)];
+  const sections: [title: string, rows: Row[]][] = [
+    ['tokens', tokenRows(documents)],
+    ['hook health', hookRows(documents)],
+    ['guard efficacy', [row('blocks', documents, (doc) => doc.guard.length)]],
+    ['skill adoption', skillRows(documents)],
+    ['skill outcomes', outcomeRows(documents)],
+    ['friction', frictionRows(documents)],
+    ['resident context', residentRows(documents)],
+    ['bash wall', bashWallRows(documents)],
+    ['kit versions', kitVersionRows(documents)],
+    [
+      'artifact episodes',
+      [
+        optionalRow(
+          'episodes',
+          documents,
+          (doc) => doc.artifacts?.episodes.length,
+        ),
+      ],
+    ],
+  ];
+  return sections.flatMap(([title, rows]) => [
+    `-- ${title} --`,
+    '',
+    ...renderTable(headers, rows),
+    '',
+  ]);
+}
 
 function formatCount(value: number) {
   return value.toLocaleString('en-US');
@@ -53,22 +90,22 @@ function stopTotal(doc: ReportDocument) {
   return doc.hooks.stopHooks?.find((stop) => stop.hook === STOP_TOTAL_LABEL);
 }
 
+function formatListPrice(doc: ReportDocument): string {
+  const slices: [string, UsageSlice][] = [];
+  for (const file of doc.tokens.files) {
+    slices.push(...Object.entries(file.byModel));
+  }
+  const price = computeListPrice(slices, weightedInput);
+  const models = new Set(slices.map(([model]) => model));
+  if (price.unpriced.length === models.size) return MISSING;
+  return price.total.toLocaleString('en-US', {
+    minimumFractionDigits: CENTS_DIGITS,
+    maximumFractionDigits: CENTS_DIGITS,
+  });
+}
+
 function listPriceRow(documents: ReportDocument[]): Row {
-  return [
-    'list price ($)',
-    ...documents.map((doc) => {
-      const slices = doc.tokens.files.flatMap((file) =>
-        Object.entries(file.byModel),
-      );
-      const price = computeListPrice(slices, weightedInput);
-      const models = new Set(slices.map(([model]) => model));
-      if (price.unpriced.length === models.size) return MISSING;
-      return price.total.toLocaleString('en-US', {
-        minimumFractionDigits: CENTS_DIGITS,
-        maximumFractionDigits: CENTS_DIGITS,
-      });
-    }),
-  ];
+  return ['list price ($)', ...documents.map(formatListPrice)];
 }
 
 /** One row per name in the union across documents, `-` where a document never saw the name. */
@@ -81,13 +118,16 @@ function unionRows(
   const all = [
     ...new Set(perDocument.flatMap((map) => [...map.keys()])),
   ].sort();
-  return all.map((name) => [
-    metric(name),
-    ...perDocument.map((map) => {
+  const rows: Row[] = [];
+  for (const name of all) {
+    const cells: string[] = [];
+    for (const map of perDocument) {
       const found = map.get(name);
-      return found === undefined ? MISSING : formatCount(found);
-    }),
-  ]);
+      cells.push(found === undefined ? MISSING : formatCount(found));
+    }
+    rows.push([metric(name), ...cells]);
+  }
+  return rows;
 }
 
 function tokenRows(documents: ReportDocument[]): Row[] {
@@ -297,10 +337,6 @@ function residentRows(documents: ReportDocument[]): Row[] {
   ];
 }
 
-// Families compared per document, slowest first.
-const TOP_FAMILIES = 5;
-const SECONDS_DIGITS = 2;
-
 function formatSeconds(value: number) {
   return value.toFixed(SECONDS_DIGITS);
 }
@@ -309,31 +345,31 @@ function topFamilies(doc: ReportDocument) {
   return (doc.bashWall?.families ?? []).slice(0, TOP_FAMILIES);
 }
 
+function collectFamilySeconds(doc: ReportDocument): Map<string, number> {
+  const seconds = new Map<string, number>();
+  for (const wall of topFamilies(doc)) seconds.set(wall.family, wall.seconds);
+  return seconds;
+}
+
+function formatListedFamilySeconds(doc: ReportDocument): string {
+  if (!doc.bashWall) return MISSING;
+  return formatSeconds(sum(doc.bashWall.families.map((wall) => wall.seconds)));
+}
+
 function bashWallRows(documents: ReportDocument[]): Row[] {
-  const perDocument = documents.map(
-    (doc) =>
-      new Map(topFamilies(doc).map((wall) => [wall.family, wall.seconds])),
-  );
+  const perDocument = documents.map(collectFamilySeconds);
   const names = [...new Set(perDocument.flatMap((map) => [...map.keys()]))];
   return [
     optionalRow('timed calls', documents, (doc) => doc.bashWall?.timed),
-    [
-      'seconds (listed families)',
-      ...documents.map((doc) =>
-        doc.bashWall
-          ? formatSeconds(
-              sum(doc.bashWall.families.map((wall) => wall.seconds)),
-            )
-          : MISSING,
-      ),
-    ],
-    ...names.sort().map((name): Row => [
-      `seconds: ${name}`,
-      ...perDocument.map((map) => {
+    ['seconds (listed families)', ...documents.map(formatListedFamilySeconds)],
+    ...names.sort().map((name): Row => {
+      const cells: string[] = [];
+      for (const map of perDocument) {
         const found = map.get(name);
-        return found === undefined ? MISSING : formatSeconds(found);
-      }),
-    ]),
+        cells.push(found === undefined ? MISSING : formatSeconds(found));
+      }
+      return [`seconds: ${name}`, ...cells];
+    }),
   ];
 }
 
@@ -350,36 +386,4 @@ function kitVersionRows(documents: ReportDocument[]): Row[] {
     },
     (label) => `version ${label}`,
   );
-}
-
-/** Renders the documents as one table per section, one value column per `meta.label`. */
-export function renderComparison(documents: ReportDocument[]): string[] {
-  const headers = ['metric', ...documents.map((doc) => doc.meta.label)];
-  const sections: [title: string, rows: Row[]][] = [
-    ['tokens', tokenRows(documents)],
-    ['hook health', hookRows(documents)],
-    ['guard efficacy', [row('blocks', documents, (doc) => doc.guard.length)]],
-    ['skill adoption', skillRows(documents)],
-    ['skill outcomes', outcomeRows(documents)],
-    ['friction', frictionRows(documents)],
-    ['resident context', residentRows(documents)],
-    ['bash wall', bashWallRows(documents)],
-    ['kit versions', kitVersionRows(documents)],
-    [
-      'artifact episodes',
-      [
-        optionalRow(
-          'episodes',
-          documents,
-          (doc) => doc.artifacts?.episodes.length,
-        ),
-      ],
-    ],
-  ];
-  return sections.flatMap(([title, rows]) => [
-    `-- ${title} --`,
-    '',
-    ...renderTable(headers, rows),
-    '',
-  ]);
 }

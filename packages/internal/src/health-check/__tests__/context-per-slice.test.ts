@@ -10,6 +10,63 @@ const SCRIPT = fileURLToPath(
   new URL('../gather/context-per-slice.ts', import.meta.url),
 );
 
+const PLAN = 'demo-plan';
+
+const PHASE_ONE = [
+  '# Phase 1',
+  '',
+  '## Slices',
+  '',
+  '| id | owns | depends | wave | status |',
+  '| --- | ---- | ------- | ---- | ------ |',
+  '| 1a | `a.ts` | none | 1 | DONE |',
+  '| 1b | `b.ts` | none | 1 | DONE |',
+  '| tidy-1 | none | 1a,1b | 1 | DONE |',
+  '| 2a | `c.ts` | 1a | 2 | DONE |',
+  '',
+  '## Notes',
+  '',
+  '| 9z | `ignored.ts` | none | 1 | DONE |',
+].join('\n');
+const PHASE_TWO = [
+  '## Slices',
+  '| id | owns | depends | wave | status |',
+  '| --- | ---- | ------- | ---- | ------ |',
+  '| 1a | `d.ts` | none | 1 | DONE |',
+  '| 1b | `e.ts` | none | 1 | DONE |',
+].join('\n');
+
+const NESTED_SESSION = [
+  assistant('m1', '2026-11-23T10:00:00.000Z', usage(10, 80, 10), [
+    agentCall('t1', 'phase-orchestrator', phasePrompt(1)),
+  ]),
+  assistant('m1', '2026-11-23T10:00:01.000Z', usage(10, 80, 10), [
+    agentCall('t2', 'phase-orchestrator', phasePrompt(2)),
+  ]),
+  assistant('m1', '2026-11-23T10:00:02.000Z', usage(10, 80, 10), [
+    agentCall('t9', 'phase-orchestrator', phasePrompt(1, 'other-plan')),
+  ]),
+  launched('t1', 'A1'),
+  launched('t2', 'A2'),
+  assistant('m2', '2026-11-23T10:01:00.000Z', null, []),
+  assistant('m3', '2026-11-23T10:02:00.000Z', usage(5, 120), [
+    agentCall('t3', 'task-worker', 'do a thing'),
+  ]),
+  handback('A1'),
+  assistant('m4', '2026-11-23T10:03:00.000Z', usage(0, 150, 50)),
+  assistant('m5', '2026-11-23T10:04:00.000Z', usage(10, 190, 10), [
+    sendMessage('t4', 'A1'),
+  ]),
+  handback('A1'),
+  assistant('m6', '2026-11-23T10:05:00.000Z', usage(10, 200, 50)),
+  handback('A2'),
+  assistant('m7', '2026-11-23T10:06:00.000Z', usage(10, 160, 20)),
+  assistant('m8', '2026-11-23T10:07:00.000Z', usage(10, 160, 20), [
+    agentCall('t5', 'phase-orchestrator', phasePrompt(3)),
+  ]),
+  launched('t5', 'A3'),
+];
+
 type FixtureRecord = Record<string, unknown>;
 
 interface Fixture {
@@ -44,8 +101,6 @@ interface SliceOutput {
   max: { context: number; timestamp: string | null; openPhases: string[] };
   gate: unknown;
 }
-
-const PLAN = 'demo-plan';
 
 function usage(input: number, read: number, creation?: number): FixtureRecord {
   return {
@@ -115,30 +170,6 @@ function phasePrompt(phase: number, plan: string = PLAN): string {
   return `Plan: ${plan}\nPhase: ${phase}\nMode: auto`;
 }
 
-const PHASE_ONE = [
-  '# Phase 1',
-  '',
-  '## Slices',
-  '',
-  '| id | owns | depends | wave | status |',
-  '| --- | ---- | ------- | ---- | ------ |',
-  '| 1a | `a.ts` | none | 1 | DONE |',
-  '| 1b | `b.ts` | none | 1 | DONE |',
-  '| tidy-1 | none | 1a,1b | 1 | DONE |',
-  '| 2a | `c.ts` | 1a | 2 | DONE |',
-  '',
-  '## Notes',
-  '',
-  '| 9z | `ignored.ts` | none | 1 | DONE |',
-].join('\n');
-const PHASE_TWO = [
-  '## Slices',
-  '| id | owns | depends | wave | status |',
-  '| --- | ---- | ------- | ---- | ------ |',
-  '| 1a | `d.ts` | none | 1 | DONE |',
-  '| 1b | `e.ts` | none | 1 | DONE |',
-].join('\n');
-
 function writeFixture(
   records: FixtureRecord[],
   { planFiles = true }: { planFiles?: boolean } = {},
@@ -166,37 +197,6 @@ function run({ root, mainPath, out }: Fixture) {
   const json: SliceOutput = JSON.parse(readFileSync(out, 'utf8'));
   return { stdout: result.stdout, json };
 }
-
-const NESTED_SESSION = [
-  assistant('m1', '2026-11-23T10:00:00.000Z', usage(10, 80, 10), [
-    agentCall('t1', 'phase-orchestrator', phasePrompt(1)),
-  ]),
-  assistant('m1', '2026-11-23T10:00:01.000Z', usage(10, 80, 10), [
-    agentCall('t2', 'phase-orchestrator', phasePrompt(2)),
-  ]),
-  assistant('m1', '2026-11-23T10:00:02.000Z', usage(10, 80, 10), [
-    agentCall('t9', 'phase-orchestrator', phasePrompt(1, 'other-plan')),
-  ]),
-  launched('t1', 'A1'),
-  launched('t2', 'A2'),
-  assistant('m2', '2026-11-23T10:01:00.000Z', null, []),
-  assistant('m3', '2026-11-23T10:02:00.000Z', usage(5, 120), [
-    agentCall('t3', 'task-worker', 'do a thing'),
-  ]),
-  handback('A1'),
-  assistant('m4', '2026-11-23T10:03:00.000Z', usage(0, 150, 50)),
-  assistant('m5', '2026-11-23T10:04:00.000Z', usage(10, 190, 10), [
-    sendMessage('t4', 'A1'),
-  ]),
-  handback('A1'),
-  assistant('m6', '2026-11-23T10:05:00.000Z', usage(10, 200, 50)),
-  handback('A2'),
-  assistant('m7', '2026-11-23T10:06:00.000Z', usage(10, 160, 20)),
-  assistant('m8', '2026-11-23T10:07:00.000Z', usage(10, 160, 20), [
-    agentCall('t5', 'phase-orchestrator', phasePrompt(3)),
-  ]),
-  launched('t5', 'A3'),
-];
 
 describe('context-per-slice', () => {
   it('sums spawn and resume growth per phase and divides by slice rows that own files', () => {

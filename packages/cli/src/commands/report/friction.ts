@@ -22,6 +22,20 @@ const LONG_CHAIN_MIN_TURNS = 50;
 const BULK_TOP_N = 10;
 const RETRY_TOP_N = 5;
 
+export interface FrictionReport {
+  compactedSessions: string[];
+  bulkByTool: ToolBulk[];
+  retryRuns: RetryRun[];
+  denials: { tool: string; command: string }[];
+  interrupts: number;
+  /** Absent in a document exported before result sizes were read, and rendered as absent, not zero. */
+  toolResultSizes?: ToolResultSizes;
+  /** Absent in an export from before long-chain flags existed, and rendered as nothing. */
+  longChainSessions?: LongChainSession[];
+  /** Absent in an export from before zsh errors were counted, and rendered as absent, not zero. */
+  zshErrors?: ZshErrorCount[];
+}
+
 interface RetryRun {
   session: string;
   length: number;
@@ -71,70 +85,9 @@ interface ZshErrorCount {
   subagent: number;
 }
 
-export interface FrictionReport {
-  compactedSessions: string[];
-  bulkByTool: ToolBulk[];
-  retryRuns: RetryRun[];
-  denials: { tool: string; command: string }[];
-  interrupts: number;
-  /** Absent in a document exported before result sizes were read, and rendered as absent, not zero. */
-  toolResultSizes?: ToolResultSizes;
-  /** Absent in an export from before long-chain flags existed, and rendered as nothing. */
-  longChainSessions?: LongChainSession[];
-  /** Absent in an export from before zsh errors were counted, and rendered as absent, not zero. */
-  zshErrors?: ZshErrorCount[];
-}
-
-function bigramCounts(text: string): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (let i = 0; i < text.length - 1; i += 1) {
-    const gram = text.slice(i, i + 2);
-    counts.set(gram, (counts.get(gram) ?? 0) + 1);
-  }
-  return counts;
-}
-
-// Dice coefficient over character bigrams: cheap, order-tolerant, and good enough to
-// call two command lines "the same command again" without a real edit distance.
-function similarity(a: string, b: string): number {
-  if (a === b) return 1;
-  if (!a.length || !b.length) return 0;
-  const aCounts = bigramCounts(a);
-  const bCounts = bigramCounts(b);
-  let shared = 0;
-  let total = 0;
-  for (const [gram, count] of aCounts) {
-    total += count;
-    const bCount = bCounts.get(gram);
-    if (bCount !== undefined) shared += Math.min(count, bCount);
-  }
-  for (const count of bCounts.values()) total += count;
-  return total ? (2 * shared) / total : 1;
-}
-
 /** True for a read-only `git status` or `git diff --name-only` command, with an optional `cd <path> &&` prefix and any pipe after it. */
 export function isReadOnlyGitCheck(command: string): boolean {
   return READ_ONLY_GIT_CHECK.test(command.trim());
-}
-
-/**
- * Signals for where the session felt friction rather than flowed: compacts, bulk, retries, denials.
- * Read-only git status shapes never count as retries, because a skill prescribes them before every review, so repeating them is the procedure and not friction.
- */
-/** The session's long-chain row when enough main-chain turns ran above the cache-read line. */
-function findLongChain(
-  sessionId: string,
-  mainRequests: MainRequest[],
-): LongChainSession | undefined {
-  let turnsOver = 0;
-  let firstOverTurn = 0;
-  mainRequests.forEach((request, index) => {
-    if (request.cacheRead <= LONG_CHAIN_CACHE_READ) return;
-    turnsOver += 1;
-    if (firstOverTurn === 0) firstOverTurn = index + 1;
-  });
-  if (turnsOver < LONG_CHAIN_MIN_TURNS) return undefined;
-  return { session: sessionId.slice(0, 8), turnsOver, firstOverTurn };
 }
 
 export function computeFriction(corpus: Corpus): FrictionReport {
@@ -224,43 +177,6 @@ export function computeFriction(corpus: Corpus): FrictionReport {
   };
 }
 
-/** Adds one Bash result's zsh error signatures to the main or subagent count, once per tool-use id. */
-function tallyZshSignaturesOnce(
-  counts: Map<string, ZshErrorCount>,
-  seenIds: Set<string>,
-  result: {
-    toolUseId?: string | undefined;
-    isSubagent: boolean;
-    zshSignatures: string[];
-  },
-): void {
-  if (result.toolUseId !== undefined) {
-    if (seenIds.has(result.toolUseId)) return;
-    seenIds.add(result.toolUseId);
-  }
-  for (const signature of result.zshSignatures) {
-    const count = counts.get(signature);
-    if (count) count[result.isSubagent ? 'subagent' : 'main'] += 1;
-  }
-}
-
-/** Counts one result against its tool's tally. Tools other than `Read` and `Bash` count nowhere. */
-function tallyResultSize(
-  sizes: ToolResultSizes,
-  tool: string,
-  bytes: number,
-): void {
-  const tally =
-    tool === 'Read' ? sizes.read : tool === 'Bash' ? sizes.bash : undefined;
-  if (!tally) return;
-  tally.results += 1;
-  tally.bytes += bytes;
-  if (bytes > sizes.capBytes) {
-    tally.overCap += 1;
-    tally.excessBytes = (tally.excessBytes ?? 0) + bytes - sizes.capBytes;
-  }
-}
-
 /**
  * Whether the install at `top` records the `tool-output-trim` module.
  * Returns `undefined` when nothing is installed or the manifest cannot be read.
@@ -281,45 +197,6 @@ export function isTrimSuggested(sizes: ToolResultSizes): boolean {
     sizes.isTrimInstalled === false &&
     sizes.read.overCap + sizes.bash.overCap > 0
   );
-}
-
-function describeTally(label: string, tally: ResultSizeTally): string {
-  const average = tally.results ? Math.round(tally.bytes / tally.results) : 0;
-  return `${label} ${tally.results} results, avg ${average.toLocaleString('en-US')} bytes, ${tally.overCap} over cap`;
-}
-
-/** The result-size line, plus the trim hint when the module is absent and a result ran over. */
-function renderResultSizes(sizes: ToolResultSizes): string[] {
-  const lines = [
-    `  result size vs ${sizes.capBytes.toLocaleString('en-US')}-byte trim cap: ` +
-      `${describeTally('Read', sizes.read)}; ${describeTally('Bash', sizes.bash)}`,
-  ];
-  if (isTrimSuggested(sizes))
-    lines.push(
-      '    tool-output-trim is not installed. Enable it with `npx houserules modules`.',
-    );
-  return lines;
-}
-
-function renderLongChains(sessions: LongChainSession[]): string[] {
-  const lines = [
-    `  long main chains (>= ${LONG_CHAIN_MIN_TURNS} turns above ${LONG_CHAIN_CACHE_READ.toLocaleString('en-US')} cache read): ${sessions.length} session(s)`,
-  ];
-  for (const flagged of sessions)
-    lines.push(
-      `    ${flagged.session}  ${flagged.turnsOver} turns over, consider /clear or compaction before turn ${flagged.firstOverTurn}`,
-    );
-  return lines;
-}
-
-function renderZshErrors(counts: ZshErrorCount[]): string[] {
-  return [
-    '  zsh errors in Bash results (main / subagent):',
-    ...renderTable(
-      ['signature', 'main', 'subagent'],
-      counts.map((row) => [row.signature, row.main, row.subagent]),
-    ),
-  ];
 }
 
 export function renderFriction(report: FrictionReport): string[] {
@@ -375,4 +252,128 @@ export function renderFriction(report: FrictionReport): string[] {
       `    ${denial.tool}${denial.command ? `  ${denial.command.slice(0, 80)}` : ''}`,
     );
   return lines;
+}
+
+function bigramCounts(text: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (let i = 0; i < text.length - 1; i += 1) {
+    const gram = text.slice(i, i + 2);
+    counts.set(gram, (counts.get(gram) ?? 0) + 1);
+  }
+  return counts;
+}
+
+// Dice coefficient over character bigrams: cheap, order-tolerant, and good enough to
+// call two command lines "the same command again" without a real edit distance.
+function similarity(a: string, b: string): number {
+  if (a === b) return 1;
+  if (!a.length || !b.length) return 0;
+  const aCounts = bigramCounts(a);
+  const bCounts = bigramCounts(b);
+  let shared = 0;
+  let total = 0;
+  for (const [gram, count] of aCounts) {
+    total += count;
+    const bCount = bCounts.get(gram);
+    if (bCount !== undefined) shared += Math.min(count, bCount);
+  }
+  for (const count of bCounts.values()) total += count;
+  return total ? (2 * shared) / total : 1;
+}
+
+/**
+ * Signals for where the session felt friction rather than flowed: compacts, bulk, retries, denials.
+ * Read-only git status shapes never count as retries, because a skill prescribes them before every review, so repeating them is the procedure and not friction.
+ */
+/** The session's long-chain row when enough main-chain turns ran above the cache-read line. */
+function findLongChain(
+  sessionId: string,
+  mainRequests: MainRequest[],
+): LongChainSession | undefined {
+  let turnsOver = 0;
+  let firstOverTurn = 0;
+  mainRequests.forEach((request, index) => {
+    if (request.cacheRead <= LONG_CHAIN_CACHE_READ) return;
+    turnsOver += 1;
+    if (firstOverTurn === 0) firstOverTurn = index + 1;
+  });
+  if (turnsOver < LONG_CHAIN_MIN_TURNS) return undefined;
+  return { session: sessionId.slice(0, 8), turnsOver, firstOverTurn };
+}
+
+/** Adds one Bash result's zsh error signatures to the main or subagent count, once per tool-use id. */
+function tallyZshSignaturesOnce(
+  counts: Map<string, ZshErrorCount>,
+  seenIds: Set<string>,
+  result: {
+    isSubagent: boolean;
+    zshSignatures: string[];
+    toolUseId?: string | undefined;
+  },
+): void {
+  if (result.toolUseId !== undefined) {
+    if (seenIds.has(result.toolUseId)) return;
+    seenIds.add(result.toolUseId);
+  }
+  for (const signature of result.zshSignatures) {
+    const count = counts.get(signature);
+    if (count) count[result.isSubagent ? 'subagent' : 'main'] += 1;
+  }
+}
+
+/** Counts one result against its tool's tally. Tools other than `Read` and `Bash` count nowhere. */
+function tallyResultSize(
+  sizes: ToolResultSizes,
+  tool: string,
+  bytes: number,
+): void {
+  let tally: typeof sizes.read | undefined;
+  if (tool === 'Read') tally = sizes.read;
+  else if (tool === 'Bash') tally = sizes.bash;
+  if (!tally) return;
+  tally.results += 1;
+  tally.bytes += bytes;
+  if (bytes > sizes.capBytes) {
+    tally.overCap += 1;
+    tally.excessBytes = (tally.excessBytes ?? 0) + bytes - sizes.capBytes;
+  }
+}
+
+function describeTally(label: string, tally: ResultSizeTally): string {
+  const average = tally.results ? Math.round(tally.bytes / tally.results) : 0;
+  return `${label} ${tally.results} results, avg ${average.toLocaleString('en-US')} bytes, ${tally.overCap} over cap`;
+}
+
+/** The result-size line, plus the trim hint when the module is absent and a result ran over. */
+function renderResultSizes(sizes: ToolResultSizes): string[] {
+  const lines = [
+    `  result size vs ${sizes.capBytes.toLocaleString('en-US')}-byte trim cap: ` +
+      `${describeTally('Read', sizes.read)}; ${describeTally('Bash', sizes.bash)}`,
+  ];
+  if (isTrimSuggested(sizes))
+    lines.push(
+      '    tool-output-trim is not installed. Enable it with `npx houserules modules`.',
+    );
+  return lines;
+}
+
+function renderLongChains(sessions: LongChainSession[]): string[] {
+  const lines = [
+    `  long main chains (>= ${LONG_CHAIN_MIN_TURNS} turns above ${LONG_CHAIN_CACHE_READ.toLocaleString('en-US')} cache read): ${sessions.length} session(s)`,
+  ];
+  for (const flagged of sessions)
+    lines.push(
+      `    ${flagged.session}  ${flagged.turnsOver} turns over, consider /clear or compaction before turn ${flagged.firstOverTurn}`,
+    );
+  return lines;
+}
+
+function renderZshErrors(counts: ZshErrorCount[]): string[] {
+  return [
+    '  zsh errors in Bash results (main / subagent):',
+    ...renderTable(
+      ['signature', 'main', 'subagent'],
+      counts.map((row) => [row.signature, row.main, row.subagent]),
+    ),
+  ];
 }

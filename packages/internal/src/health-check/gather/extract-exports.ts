@@ -10,6 +10,9 @@ const EXIT_BAD_INPUT = 1;
 const EXIT_BAD_USAGE = 2;
 
 const [doc, machine, outDir] = process.argv.slice(2);
+let repo: string | null = null;
+let fence: string[] | null = null;
+let count = 0;
 if (!doc || !machine || !outDir) {
   console.error(
     'usage: node extract-exports.ts <document> <machine> <out-dir>',
@@ -23,9 +26,6 @@ if (start < 0) {
   process.exit(EXIT_BAD_INPUT);
 }
 mkdirSync(outDir, { recursive: true });
-let repo: string | null = null;
-let fence: string[] | null = null;
-let count = 0;
 for (let i = start + 1; i < lines.length; i++) {
   const line = lines[i]!;
   if (fence === null) {

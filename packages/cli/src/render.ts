@@ -10,13 +10,6 @@ import { passPathsDefault } from './path-taking-scripts.js';
 import type { Ctx, PackageManagerInfo, Target } from './detect.js';
 import type { Answers } from '@houserules/api';
 
-interface FixDefaults {
-  runner: string;
-  filterFlag: string;
-  runScriptPrefix: string[];
-  commands: string[];
-}
-
 const DEFAULT_LINTABLE = [
   'ts',
   'tsx',
@@ -32,6 +25,26 @@ const DEFAULT_LINTABLE = [
   'css',
   'html',
 ];
+
+const INTERESTING_SCRIPTS = [
+  'dev',
+  'build',
+  'check',
+  'typecheck',
+  'lint',
+  'test',
+  'verify',
+  'fix',
+  'format',
+  'change',
+];
+
+interface FixDefaults {
+  runner: string;
+  filterFlag: string;
+  runScriptPrefix: string[];
+  commands: string[];
+}
 
 export function fixDefaultsFor(
   pm: PackageManagerInfo | null | undefined,
@@ -121,7 +134,6 @@ export function renderHouseConfig(ctx: Ctx, answers: Answers): string {
     version: number;
     packageManager: string;
     fix: FixDefaults & { onSubagentStop: boolean; passPaths?: true };
-    verify?: FixDefaults;
     lintableExtensions: string[];
     generatedFilePattern: string;
     guard: {
@@ -135,7 +147,6 @@ export function renderHouseConfig(ctx: Ctx, answers: Answers): string {
     changesets: { enabled: boolean; stopCheck: boolean; baseBranch: string };
     ledger: { enabled: boolean };
     modules: string[];
-    moduleOptions?: Record<string, string[]>;
     targets: (Pick<
       Target,
       'name' | 'prefix' | 'packageName' | 'pathPrefix' | 'sourcePath' | 'label'
@@ -145,6 +156,8 @@ export function renderHouseConfig(ctx: Ctx, answers: Answers): string {
       changelogPath?: string;
       logPath?: string;
     })[];
+    verify?: FixDefaults;
+    moduleOptions?: Record<string, string[]>;
   } = {
     $schema: schemaRefFor(ctx),
     version: 2,
@@ -215,95 +228,6 @@ export function renderHouseConfig(ctx: Ctx, answers: Answers): string {
   return `${JSON.stringify(config, null, 2)}\n`;
 }
 
-const INTERESTING_SCRIPTS = [
-  'dev',
-  'build',
-  'check',
-  'typecheck',
-  'lint',
-  'test',
-  'verify',
-  'fix',
-  'format',
-  'change',
-];
-
-function scriptLines(ctx: Ctx): string[] {
-  const scripts = ctx.rootPkg?.scripts ?? {};
-  const run =
-    ctx.packageManager?.name === 'npm'
-      ? 'npm run'
-      : (ctx.packageManager?.name ?? 'npm run');
-  return INTERESTING_SCRIPTS.filter((s) => scripts[s]).map(
-    (s) => `- \`${run} ${s}\``,
-  );
-}
-
-/**
- * One resident bullet per installed skill-shipping module, imperative-shaped. What each
- * skill does and when to run it lives in that skill's `description:` frontmatter, which
- * Claude Code keeps in the system prompt every turn, so this section carries only what a
- * description cannot: the prohibitions an agent can violate without ever invoking a skill.
- */
-function skillTriggersSection(answers: Answers): string[] {
-  function has(id: string) {
-    return hasModule(answers.moduleIds, id);
-  }
-  const bullets: string[] = [];
-  if (has('changesets'))
-    bullets.push(
-      '- After a meaningful change to a package lands, meaning an edit the user kept: record a',
-      '  changeset with `/changeset`, **before the commit**. Never for an edit the user rejected.',
-    );
-  if (has('backlog'))
-    bullets.push(
-      '- Discovered a real issue outside the current scope? **Do not fix it inline.** Log it with',
-      '  `/backlog-add`.',
-    );
-  if (has('decisions'))
-    bullets.push(
-      '- Settled a design question the code does not explain on its own? Record it with `/decide`.',
-      '  When the decision is about a change, record it after the user kept that change. Never for an',
-      '  edit the user rejected.',
-    );
-  if (has('plans') && has('orchestrate'))
-    bullets.push(
-      '- Too big to hold in one plan: scaffold with `/plan-project`, then execute each phase with',
-      '  `/orchestrate`.',
-    );
-  else if (has('plans'))
-    bullets.push(
-      '- For an implementation too big to hold in one plan, scaffold it with `/plan-project`.',
-    );
-  else if (has('orchestrate'))
-    bullets.push(
-      '- To implement a phase from `.claude/plans/<slug>/`, run `/orchestrate`.',
-    );
-  if (has('backlog') || has('decisions'))
-    bullets.push(
-      '- Ledger ids stay in the ledger, never in code, docs, changesets, commit messages, or issues.',
-    );
-  bullets.push(...(answers.contributedSkillTriggers ?? []));
-  if (!bullets.length) return [];
-  return ['### Skill triggers', '', ...bullets, ''];
-}
-
-// /orchestrate is the one sanctioned exception to "no implementation subagents". A
-// planned phase's slices are the parallel, bounded work that clause carves out for.
-function subagentExceptionLine(
-  answers: Answers,
-  { bold = true }: { bold?: boolean } = {},
-): string[] {
-  if (!hasModule(answers.moduleIds, 'orchestrate')) return [];
-  const lead = bold
-    ? '- **Exception, a planned phase under `/orchestrate`**:'
-    : '- Exception, a planned phase under `/orchestrate`:';
-  return [
-    `${lead} dispatch as that skill says. Never pull a`,
-    '  worker’s diff into the main context.',
-  ];
-}
-
 /**
  * The body the managed region carries: the one import line for CLAUDE.md, the full sections
  * for any instructions file that cannot resolve `@` imports.
@@ -346,42 +270,6 @@ export function renderClaudeMd(ctx: Ctx, answers: Answers): string {
   );
   lines.push(block.trimEnd(), '');
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n')}`;
-}
-
-/** The Conventions bullet naming the git actions the guard blocks. Absent config counts as on. */
-function userHandlesLine(ctx: Ctx): string[] {
-  const guard = ctx.claude.houseConfig?.guard;
-  function isEnabled(flag: boolean | undefined): boolean {
-    return flag !== false;
-  }
-  const commit = isEnabled(guard?.gitCommit);
-  const push = isEnabled(guard?.gitPush);
-  const prCreate = isEnabled(guard?.prCreate);
-  if (commit && push && prCreate) {
-    return [
-      '- **The user always handles `git commit` / `push` / PR-create.** Describe what is ready and stop.',
-    ];
-  }
-  const labels = [
-    commit ? '`git commit`' : null,
-    push ? '`git push`' : null,
-    prCreate ? 'PR-create' : null,
-  ].filter((label): label is string => label !== null);
-  if (labels.length === 0) return [];
-  return [
-    `- **The user always handles ${labels.join(' / ')}.** Describe what is ready and stop.`,
-  ];
-}
-
-/**
- * The sentence that says who owns what. The import target has no markers of its own, so it
- * names the instructions file's markers as the boundary. A full region names its own.
- */
-function ownershipLine(ctx: Ctx): string {
-  const { instructionsFile } = ctx.claude;
-  return regionImportsSections(instructionsFile)
-    ? `Maintained by \`npx houserules update\`, which rewrites this whole file. \`${instructionsFile}\` imports it between the houserules markers, and text outside those markers is yours and never touched.`
-    : 'Maintained by `npx houserules update`. Text outside the markers is yours and never touched.';
 }
 
 /**
@@ -558,4 +446,116 @@ export function renderPrepareScriptPlan(
       return unreachable;
     }
   }
+}
+
+function scriptLines(ctx: Ctx): string[] {
+  const scripts = ctx.rootPkg?.scripts ?? {};
+  const run =
+    ctx.packageManager?.name === 'npm'
+      ? 'npm run'
+      : (ctx.packageManager?.name ?? 'npm run');
+  return INTERESTING_SCRIPTS.filter((s) => scripts[s]).map(
+    (s) => `- \`${run} ${s}\``,
+  );
+}
+
+/**
+ * One resident bullet per installed skill-shipping module, imperative-shaped. What each
+ * skill does and when to run it lives in that skill's `description:` frontmatter, which
+ * Claude Code keeps in the system prompt every turn, so this section carries only what a
+ * description cannot: the prohibitions an agent can violate without ever invoking a skill.
+ */
+function skillTriggersSection(answers: Answers): string[] {
+  function has(id: string) {
+    return hasModule(answers.moduleIds, id);
+  }
+  const bullets: string[] = [];
+  if (has('changesets'))
+    bullets.push(
+      '- After a meaningful change to a package lands, meaning an edit the user kept: record a',
+      '  changeset with `/changeset`, **before the commit**. Never for an edit the user rejected.',
+    );
+  if (has('backlog'))
+    bullets.push(
+      '- Discovered a real issue outside the current scope? **Do not fix it inline.** Log it with',
+      '  `/backlog-add`.',
+    );
+  if (has('decisions'))
+    bullets.push(
+      '- Settled a design question the code does not explain on its own? Record it with `/decide`.',
+      '  When the decision is about a change, record it after the user kept that change. Never for an',
+      '  edit the user rejected.',
+    );
+  if (has('plans') && has('orchestrate'))
+    bullets.push(
+      '- Too big to hold in one plan: scaffold with `/plan-project`, then execute each phase with',
+      '  `/orchestrate`.',
+    );
+  else if (has('plans'))
+    bullets.push(
+      '- For an implementation too big to hold in one plan, scaffold it with `/plan-project`.',
+    );
+  else if (has('orchestrate'))
+    bullets.push(
+      '- To implement a phase from `.claude/plans/<slug>/`, run `/orchestrate`.',
+    );
+  if (has('backlog') || has('decisions'))
+    bullets.push(
+      '- Ledger ids stay in the ledger, never in code, docs, changesets, commit messages, or issues.',
+    );
+  bullets.push(...(answers.contributedSkillTriggers ?? []));
+  if (!bullets.length) return [];
+  return ['### Skill triggers', '', ...bullets, ''];
+}
+
+// /orchestrate is the one sanctioned exception to "no implementation subagents". A
+// planned phase's slices are the parallel, bounded work that clause carves out for.
+function subagentExceptionLine(
+  answers: Answers,
+  { bold = true }: { bold?: boolean } = {},
+): string[] {
+  if (!hasModule(answers.moduleIds, 'orchestrate')) return [];
+  const lead = bold
+    ? '- **Exception, a planned phase under `/orchestrate`**:'
+    : '- Exception, a planned phase under `/orchestrate`:';
+  return [
+    `${lead} dispatch as that skill says. Never pull a`,
+    '  worker’s diff into the main context.',
+  ];
+}
+
+/** The Conventions bullet naming the git actions the guard blocks. Absent config counts as on. */
+function userHandlesLine(ctx: Ctx): string[] {
+  const guard = ctx.claude.houseConfig?.guard;
+  function isEnabled(flag: boolean | undefined): boolean {
+    return flag !== false;
+  }
+  const commit = isEnabled(guard?.gitCommit);
+  const push = isEnabled(guard?.gitPush);
+  const prCreate = isEnabled(guard?.prCreate);
+  if (commit && push && prCreate) {
+    return [
+      '- **The user always handles `git commit` / `push` / PR-create.** Describe what is ready and stop.',
+    ];
+  }
+  const labels = [
+    commit ? '`git commit`' : null,
+    push ? '`git push`' : null,
+    prCreate ? 'PR-create' : null,
+  ].filter((label): label is string => label !== null);
+  if (labels.length === 0) return [];
+  return [
+    `- **The user always handles ${labels.join(' / ')}.** Describe what is ready and stop.`,
+  ];
+}
+
+/**
+ * The sentence that says who owns what. The import target has no markers of its own, so it
+ * names the instructions file's markers as the boundary. A full region names its own.
+ */
+function ownershipLine(ctx: Ctx): string {
+  const { instructionsFile } = ctx.claude;
+  return regionImportsSections(instructionsFile)
+    ? `Maintained by \`npx houserules update\`, which rewrites this whole file. \`${instructionsFile}\` imports it between the houserules markers, and text outside those markers is yours and never touched.`
+    : 'Maintained by `npx houserules update`. Text outside the markers is yours and never touched.';
 }

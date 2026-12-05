@@ -32,6 +32,16 @@ const KIT_FRAGMENT: SettingsFragment = {
   },
 };
 
+function collectHookCommands(
+  groups: readonly { hooks: readonly { command: string }[] }[],
+): string[] {
+  const commands: string[] = [];
+  for (const group of groups) {
+    for (const hook of group.hooks) commands.push(hook.command);
+  }
+  return commands;
+}
+
 describe('mergeSettings', () => {
   const existing: Settings = {
     permissions: { allow: ['Bash(echo hi)'] },
@@ -107,9 +117,7 @@ describe('mergeSettings', () => {
 
     it('dedupes by script identity, keeping only one hook entry', () => {
       const { merged } = mergeSettings(editedExisting, KIT_FRAGMENT);
-      const stopCommands = merged.hooks!.Stop!.flatMap((g) =>
-        g.hooks.map((h) => h.command),
-      );
+      const stopCommands = collectHookCommands(merged.hooks!.Stop!);
       expect(
         stopCommands.filter((c) => c.includes('lint-format-fix.mjs')),
       ).toHaveLength(1);
@@ -117,9 +125,7 @@ describe('mergeSettings', () => {
 
     it("keeps the user's edited variant rather tha houserules' stock command", () => {
       const { merged } = mergeSettings(editedExisting, KIT_FRAGMENT);
-      const stopCommands = merged.hooks!.Stop!.flatMap((g) =>
-        g.hooks.map((h) => h.command),
-      );
+      const stopCommands = collectHookCommands(merged.hooks!.Stop!);
       expect(stopCommands[0]).toContain('--my-extra-flag');
     });
 
@@ -183,9 +189,7 @@ describe('mergeSettings', () => {
 
     it('replaces its own unedited stock command with the new guarded variant, without duplicating the entry', () => {
       const { merged } = mergeSettings(unedited, GUARDED_FRAGMENT);
-      const commands = merged.hooks!.PreToolUse!.flatMap((g) =>
-        g.hooks.map((h) => h.command),
-      );
+      const commands = collectHookCommands(merged.hooks!.PreToolUse!);
       expect(commands).toHaveLength(1);
       expect(commands[0]).toMatch(/^\[ -f /);
     });
@@ -207,9 +211,7 @@ describe('mergeSettings', () => {
 
     it('leaves a user-edited variant of the same basename unchanged, without upgrading it', () => {
       const { merged } = mergeSettings(edited, GUARDED_FRAGMENT);
-      const commands = merged.hooks!.PreToolUse!.flatMap((g) =>
-        g.hooks.map((h) => h.command),
-      );
+      const commands = collectHookCommands(merged.hooks!.PreToolUse!);
       expect(commands).toHaveLength(1);
       expect(commands[0]).toContain('--extra');
     });
@@ -240,9 +242,7 @@ describe('mergeSettings', () => {
         },
       };
       const { merged } = mergeSettings(withUnrelatedHook, GUARDED_FRAGMENT);
-      const commands = merged.hooks!.PreToolUse!.flatMap((g) =>
-        g.hooks.map((h) => h.command),
-      );
+      const commands = collectHookCommands(merged.hooks!.PreToolUse!);
       expect(commands).toContain('node ./my-own-hook.js');
     });
   });

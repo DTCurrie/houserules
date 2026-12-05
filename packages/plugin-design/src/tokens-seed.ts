@@ -1,13 +1,3 @@
-/** An sRGB color's components, in the 0 to 1 range the spec requires. */
-function srgb(red: number, green: number, blue: number) {
-  return { colorSpace: 'srgb', components: [red, green, blue] };
-}
-
-/** A dimension in `rem`, the unit every scale in this seed uses. */
-function rem(value: number) {
-  return { value, unit: 'rem' };
-}
-
 const SEED_TOKENS = {
   color: {
     $type: 'color',
@@ -121,4 +111,14 @@ export function renderTokenSeed(): string {
  */
 export function isUntouchedSeed(contents: string): boolean {
   return contents.trimEnd() === renderTokenSeed().trimEnd();
+}
+
+/** An sRGB color's components, in the 0 to 1 range the spec requires. */
+function srgb(red: number, green: number, blue: number) {
+  return { colorSpace: 'srgb', components: [red, green, blue] };
+}
+
+/** A dimension in `rem`, the unit every scale in this seed uses. */
+function rem(value: number) {
+  return { value, unit: 'rem' };
 }

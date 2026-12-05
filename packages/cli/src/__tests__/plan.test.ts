@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import {
-  MODULES,
+  builtInModules,
   SHARED_HOST_FILES,
   buildPlan,
   classifyWrite,
@@ -42,6 +42,60 @@ import type {
 import { makeAnswers, makeCtx, makeTarget } from '#test/ctx-builder';
 import { sha256 } from '#test/installed-tree';
 
+const registry = makeRegistry(builtInModules);
+
+const dirs: string[] = [];
+
+const SHIPPED_FRONTMATTER = '---\ndescription: shipped rule\n---\n';
+
+const SHIPPED_BODY = 'Line one.\nLine two.\n';
+
+const SHIPPED = SHIPPED_FRONTMATTER + SHIPPED_BODY;
+
+const OPTION_MODULE_ID = 'langs/fixture-langs';
+
+const CURRENT = {
+  id: 'claude-md',
+  start: '<!-- houserules:claude-md start -->',
+  end: '<!-- houserules:claude-md end -->',
+  anchor: 'after-h1' as const,
+  pad: true,
+  legacy: {
+    start: '<!-- claude-kit:claude-md start -->',
+    end: '<!-- claude-kit:claude-md end -->',
+  },
+};
+
+const CONFIG_DEST = '.claude/houserules.config.json';
+
+const SELECTION = { 'langs/fixture': ['beta'] };
+
+const LIB_DEST = '.claude/scripts/lib/entry-ledger.mjs';
+
+const selfGitignore = writeAction('.claude/scripts/.gitignore', '*\n');
+
+const EJECTED_DEST = '.claude/skills/tidy/SKILL.md';
+
+const CANONICAL = 'canonical skill\n';
+
+const EDITED = 'my edited skill\n';
+
+const PRUNED_DEST = '.claude/skills/tidy/SKILL.md';
+
+const PRUNED_CONTENT = 'unedited skill\n';
+
+const RULE_DEST = '.claude/rules/example.md';
+
+const RULE_SHIPPED_FRONTMATTER =
+  "---\ndescription:  kept  as is\npaths:\n  - '**/*.ts'\n  - '**/*.svelte'\nalwaysApply: false\n---\n";
+
+const RENDERED_FRONTMATTER =
+  "---\ndescription:  kept  as is\npaths:\n  - 'src/**/*.ts'\nalwaysApply: false\n---\n";
+
+const RULE_SHIPPED_BODY = '\n# Example\n\nCurrent body.\n';
+
+const RULE_PATHS = { example: ['src/**/*.ts'] };
+
 function makeRegistry(
   builtIns: ModuleDef[],
   plugins: RegisteredModule[] = [],
@@ -57,12 +111,308 @@ function makeRegistry(
   };
 }
 
-const registry = makeRegistry(MODULES);
-
 function single<T>(items: readonly T[]): T {
   expect(items).toHaveLength(1);
   return items[0]!;
 }
+
+function collectHookCommands(
+  groups: readonly { hooks: readonly { command: string }[] }[],
+): string[] {
+  const commands: string[] = [];
+  for (const group of groups) {
+    for (const hook of group.hooks) commands.push(hook.command);
+  }
+  return commands;
+}
+
+function tempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'kit-plan-'));
+  dirs.push(dir);
+  return dir;
+}
+
+function writeFile(root: string, rel: string, content: string): string {
+  const abs = join(root, rel);
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, content);
+  return abs;
+}
+
+function bodyAction(src: string): BodyAction {
+  return {
+    kind: 'body',
+    module: 'test',
+    src,
+    dest: 'rules/example.md',
+    reason: 'test',
+  };
+}
+
+function pluginSource(
+  dir: string,
+  name = '@houserules/plugin-demo',
+): PluginSource {
+  return { name, alias: 'demo', version: '1.0.0', dir };
+}
+
+function missingAction(pluginDir: string): BodyAction {
+  return {
+    kind: 'body',
+    module: 'demo',
+    src: join(pluginDir, 'payload-dist', 'rules', 'missing.md'),
+    dest: 'rules/missing.md',
+    reason: 'test',
+  };
+}
+
+function languageModule(): ModuleDef {
+  return {
+    id: 'fixture-langs',
+    title: 'Fixture Languages',
+    group: 'optional',
+    options: {
+      prompt: 'Which languages?',
+      choices: [
+        { value: 'alpha', label: 'Alpha' },
+        { value: 'beta', label: 'Beta' },
+      ],
+      defaults: ['alpha'],
+    },
+    hint: () => 'options fixture',
+    defaultEnabled: () => true,
+    plan: (_ctx, answers) =>
+      (answers.moduleOptions[OPTION_MODULE_ID] ?? []).map((value) => ({
+        kind: 'write' as const,
+        module: 'fixture-langs',
+        dest: `.claude/lang-${value}.md`,
+        content: `${value}\n`,
+        reason: `option ${value}`,
+      })),
+  };
+}
+
+function registryWithOptionModule(): Registry {
+  const modules: RegisteredModule[] = [
+    {
+      id: OPTION_MODULE_ID,
+      def: languageModule(),
+      source: {
+        name: 'fixture',
+        alias: 'langs',
+        version: '0.0.0',
+        dir: '/nowhere',
+      },
+    },
+  ];
+  return {
+    modules,
+    plugins: [],
+    get: (id) => modules.find((m) => m.id === id),
+  };
+}
+
+function destsFor(selected: string[]): string[] {
+  const actions = buildPlan(
+    makeCtx(),
+    makeAnswers({
+      moduleIds: [OPTION_MODULE_ID],
+      moduleOptions: { [OPTION_MODULE_ID]: selected },
+    }),
+    registryWithOptionModule(),
+  );
+  return actions
+    .filter((a) => a.kind === 'write')
+    .map((a) => a.dest)
+    .filter((dest) => dest.startsWith('.claude/lang-'));
+}
+
+function regionAction(body: string) {
+  return {
+    kind: 'region' as const,
+    module: 'core',
+    dest: 'CLAUDE.md',
+    body,
+    region: CURRENT,
+    reason: 'test',
+  };
+}
+
+function hostFile(
+  root: string,
+  markers: { start: string; end: string },
+  body: string,
+): void {
+  writeFileSync(
+    join(root, 'CLAUDE.md'),
+    `# Title\n\n${markers.start}\n\n${body}\n\n${markers.end}\n\nUser prose below.\n`,
+  );
+}
+
+function manifestRecording(hash: string) {
+  return {
+    kitVersion: '1.0.0',
+    installedAt: '2026-01-01T00:00:00.000Z',
+    modules: ['core'],
+    files: { 'CLAUDE.md': hash },
+  };
+}
+
+function seedAction(): SeedAction {
+  return {
+    kind: 'seed',
+    module: 'core',
+    dest: CONFIG_DEST,
+    content: `${JSON.stringify({ version: 2, moduleOptions: SELECTION }, null, 2)}\n`,
+    reason: 'per-repo houserules config',
+    managedKeys: ['moduleOptions'],
+  };
+}
+
+function writeExistingConfig(
+  root: string,
+  config: Record<string, unknown>,
+): void {
+  const abs = join(root, CONFIG_DEST);
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+function libCopy(src: string, module: string): CopyAction {
+  return {
+    kind: 'copy',
+    src,
+    dest: LIB_DEST,
+    module,
+    reason: 'shared script library',
+  };
+}
+
+function copiesTo(effects: { action: { dest: string } }[]): unknown[] {
+  return effects.filter((effect) => effect.action.dest === LIB_DEST);
+}
+
+function fragmentAction(): MergeSettingsAction {
+  return {
+    kind: 'merge-settings',
+    module: 'core',
+    fragment: { permissions: { allow: ['Read(**)'] } },
+  };
+}
+
+function hookAction(
+  event: string,
+  matcher: string | null,
+  script: string,
+  options?: HookFragmentOptions,
+): MergeSettingsAction {
+  return {
+    kind: 'merge-settings',
+    module: 'core',
+    fragment: hookFragment(event, matcher, script, undefined, options),
+  };
+}
+
+function seedSettings(root: string, settings: Settings): void {
+  mkdirSync(join(root, '.claude'), { recursive: true });
+  writeFileSync(
+    join(root, '.claude', 'settings.json'),
+    `${JSON.stringify(settings, null, 2)}\n`,
+  );
+}
+
+function plannedSettings(root: string, actions: MergeSettingsAction[]) {
+  const { settingsPlan } = computeEffects(root, actions);
+  return JSON.parse(settingsPlan!.text!) as Settings;
+}
+
+function plannedWiring(actions: MergeSettingsAction[]): unknown {
+  const { effects } = computeEffects(tempDir(), actions);
+  const effect = effects.find(
+    (e) => e.action.dest === '.claude/scripts/hook-wiring.json',
+  );
+  return JSON.parse(effect!.content!.toString('utf8'));
+}
+
+function writeAction(dest: string, content: string): WriteAction {
+  return { kind: 'write', module: 'core', dest, content, reason: 'test' };
+}
+
+function opForOlderCopyUnderNewerManifest(
+  dest: string,
+  actions: WriteAction[],
+): Effect['op'] {
+  const root = tempDir();
+  mkdirSync(dirname(join(root, dest)), { recursive: true });
+  writeFileSync(join(root, dest), 'older generated copy\n');
+  const manifest = {
+    kitVersion: '1.0.0',
+    installedAt: '2026-01-01T00:00:00.000Z',
+    modules: ['core'],
+    files: { [dest]: sha256('copy the newer manifest recorded\n') },
+  };
+  const { effects } = computeEffects(
+    root,
+    [...actions, writeAction(dest, 'canonical today\n')],
+    { manifest },
+  );
+  return effects.find((e) => e.action.dest === dest)!.op;
+}
+
+function manifestOf(files: Record<string, string>) {
+  return {
+    kitVersion: '1.0.0',
+    installedAt: '2026-01-01T00:00:00.000Z',
+    modules: [],
+    files,
+  };
+}
+
+function canonicalWriteAction(dest: string): WriteAction {
+  return {
+    kind: 'write',
+    module: 'core',
+    dest,
+    content: CANONICAL,
+    reason: 'test',
+  };
+}
+
+function manifestWith(files: Record<string, string>) {
+  return {
+    kitVersion: '1.0.0',
+    installedAt: '2026-01-01T00:00:00.000Z',
+    modules: ['core'],
+    files,
+  };
+}
+
+function rootWithDest(): string {
+  const root = tempDir();
+  mkdirSync(dirname(join(root, PRUNED_DEST)), { recursive: true });
+  writeFileSync(join(root, PRUNED_DEST), PRUNED_CONTENT);
+  return root;
+}
+
+function ruleBodyAction(src: string, dest = RULE_DEST): BodyAction {
+  return { kind: 'body', module: 'test', src, dest, reason: 'test' };
+}
+
+function ruleManifestWith(body: string, frontmatter: string) {
+  return {
+    kitVersion: '1.0.0',
+    installedAt: '2026-01-01T00:00:00.000Z',
+    modules: ['test'],
+    files: {
+      [RULE_DEST]: { body: sha256(body), frontmatter: sha256(frontmatter) },
+    },
+  };
+}
+
+afterEach(() => {
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true });
+});
 
 describe('resolveModuleIds', () => {
   it('returns the defaults when no flag is given', () => {
@@ -125,12 +475,12 @@ describe('resolveModuleIds', () => {
     );
   });
 
-  it('returns ids in MODULES registry order regardless of flag order', () => {
+  it('returns ids in builtInModules registry order regardless of flag order', () => {
     const ctx = makeCtx();
     const resolved = resolveModuleIds(ctx, registry, 'sweep,reviewers');
-    const registryOrder = MODULES.map((m) => m.id).filter((id) =>
-      resolved.includes(id),
-    );
+    const registryOrder = builtInModules
+      .map((m) => m.id)
+      .filter((id) => resolved.includes(id));
     expect(resolved).toEqual(registryOrder);
   });
 
@@ -209,7 +559,7 @@ describe('buildPlan, given a registry with a plugin-contributed module', () => {
   };
 
   it('selects the plugin module by its namespaced id and skips built-ins not requested', () => {
-    const withPlugin = makeRegistry(MODULES, [
+    const withPlugin = makeRegistry(builtInModules, [
       { id: 'demo/extra', def: pluginDef, source },
     ]);
     const ctx = makeCtx();
@@ -223,7 +573,7 @@ describe('buildPlan, given a registry with a plugin-contributed module', () => {
   });
 
   it('lists the plugin-contributed .claude/ dest in the .claude/.gitignore block', () => {
-    const withPlugin = makeRegistry(MODULES, [
+    const withPlugin = makeRegistry(builtInModules, [
       { id: 'demo/extra', def: pluginDef, source },
     ]);
 
@@ -410,40 +760,6 @@ describe('classifyWrite', () => {
 });
 
 describe('computeEffects, given a "body" action', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-body-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  function writeFile(root: string, rel: string, content: string): string {
-    const abs = join(root, rel);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, content);
-    return abs;
-  }
-
-  const SHIPPED_FRONTMATTER = '---\ndescription: shipped rule\n---\n';
-  const SHIPPED_BODY = 'Line one.\nLine two.\n';
-  const SHIPPED = SHIPPED_FRONTMATTER + SHIPPED_BODY;
-
-  function bodyAction(src: string): BodyAction {
-    return {
-      kind: 'body',
-      module: 'test',
-      src,
-      dest: 'rules/example.md',
-      reason: 'test',
-    };
-  }
-
   it('creates the whole payload file, frontmatter included, when the dest is absent', () => {
     const payloadDir = tempDir();
     const root = tempDir();
@@ -741,36 +1057,6 @@ describe('computeEffects, given a "body" action', () => {
 });
 
 describe('computeEffects, given a plugin-sourced action whose payload file is missing', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-broken-plugin-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  function pluginSource(
-    dir: string,
-    name = '@houserules/plugin-demo',
-  ): PluginSource {
-    return { name, alias: 'demo', version: '1.0.0', dir };
-  }
-
-  function missingAction(pluginDir: string): BodyAction {
-    return {
-      kind: 'body',
-      module: 'demo',
-      src: join(pluginDir, 'payload-dist', 'rules', 'missing.md'),
-      dest: 'rules/missing.md',
-      reason: 'test',
-    };
-  }
-
   it('names the plugin that owns the missing payload file, instead of aborting', () => {
     const root = tempDir();
     const pluginDir = tempDir();
@@ -838,25 +1124,6 @@ describe('computeEffects, given a plugin-sourced action whose payload file is mi
 });
 
 describe('computePrune, given a retired body-owned dest', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-prune-body-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  function writeFile(root: string, rel: string, content: string): void {
-    const abs = join(root, rel);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, content);
-  }
-
   it('deletes it when the disk body still matches the recorded body hash', () => {
     const root = tempDir();
     const frontmatter = '---\ndescription: retired\n---\n';
@@ -910,75 +1177,6 @@ describe('computePrune, given a retired body-owned dest', () => {
 });
 
 describe('buildPlan, for a module declaring options', () => {
-  const OPTION_MODULE_ID = 'langs/fixture-langs';
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function languageModule(): ModuleDef {
-    return {
-      id: 'fixture-langs',
-      title: 'Fixture Languages',
-      group: 'optional',
-      hint: () => 'options fixture',
-      defaultEnabled: () => true,
-      options: {
-        prompt: 'Which languages?',
-        choices: [
-          { value: 'alpha', label: 'Alpha' },
-          { value: 'beta', label: 'Beta' },
-        ],
-        defaults: ['alpha'],
-      },
-      plan: (_ctx, answers) =>
-        (answers.moduleOptions[OPTION_MODULE_ID] ?? []).map((value) => ({
-          kind: 'write' as const,
-          module: 'fixture-langs',
-          dest: `.claude/lang-${value}.md`,
-          content: `${value}\n`,
-          reason: `option ${value}`,
-        })),
-    };
-  }
-
-  function registryWithOptionModule(): Registry {
-    const modules: RegisteredModule[] = [
-      {
-        id: OPTION_MODULE_ID,
-        def: languageModule(),
-        source: {
-          name: 'fixture',
-          alias: 'langs',
-          version: '0.0.0',
-          dir: '/nowhere',
-        },
-      },
-    ];
-    return {
-      modules,
-      plugins: [],
-      get: (id) => modules.find((m) => m.id === id),
-    };
-  }
-
-  function destsFor(selected: string[]): string[] {
-    const actions = buildPlan(
-      makeCtx(),
-      makeAnswers({
-        moduleIds: [OPTION_MODULE_ID],
-        moduleOptions: { [OPTION_MODULE_ID]: selected },
-      }),
-      registryWithOptionModule(),
-    );
-    return actions
-      .filter((a) => a.kind === 'write')
-      .map((a) => a.dest)
-      .filter((dest) => dest.startsWith('.claude/lang-'));
-  }
-
   it('plans one dest per selected option value', () => {
     expect(destsFor(['alpha', 'beta'])).toEqual([
       '.claude/lang-alpha.md',
@@ -1011,62 +1209,6 @@ describe('buildPlan, for a module declaring options', () => {
 });
 
 describe('computeEffects, given a "region" action on a padded region', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-region-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  const CURRENT = {
-    id: 'claude-md',
-    start: '<!-- houserules:claude-md start -->',
-    end: '<!-- houserules:claude-md end -->',
-    anchor: 'after-h1' as const,
-    pad: true,
-    legacy: {
-      start: '<!-- claude-kit:claude-md start -->',
-      end: '<!-- claude-kit:claude-md end -->',
-    },
-  };
-
-  function regionAction(body: string) {
-    return {
-      kind: 'region' as const,
-      module: 'core',
-      dest: 'CLAUDE.md',
-      body,
-      region: CURRENT,
-      reason: 'test',
-    };
-  }
-
-  function hostFile(
-    root: string,
-    markers: { start: string; end: string },
-    body: string,
-  ): void {
-    writeFileSync(
-      join(root, 'CLAUDE.md'),
-      `# Title\n\n${markers.start}\n\n${body}\n\n${markers.end}\n\nUser prose below.\n`,
-    );
-  }
-
-  function manifestRecording(hash: string) {
-    return {
-      kitVersion: '1.0.0',
-      installedAt: '2026-01-01T00:00:00.000Z',
-      modules: ['core'],
-      files: { 'CLAUDE.md': hash },
-    };
-  }
-
   it('refreshes a changed body rather than calling the padding a local edit', () => {
     const root = tempDir();
     hostFile(root, CURRENT, 'old body');
@@ -1166,42 +1308,6 @@ describe('computeEffects, given a "region" action on a padded region', () => {
 });
 
 describe('computeEffects, given a "seed" action with managedKeys', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-seed-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  const CONFIG_DEST = '.claude/houserules.config.json';
-  const SELECTION = { 'langs/fixture': ['beta'] };
-
-  function seedAction(): SeedAction {
-    return {
-      kind: 'seed',
-      module: 'core',
-      dest: CONFIG_DEST,
-      content: `${JSON.stringify({ version: 2, moduleOptions: SELECTION }, null, 2)}\n`,
-      reason: 'per-repo houserules config',
-      managedKeys: ['moduleOptions'],
-    };
-  }
-
-  function writeExistingConfig(
-    root: string,
-    config: Record<string, unknown>,
-  ): void {
-    const abs = join(root, CONFIG_DEST);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, `${JSON.stringify(config, null, 2)}\n`);
-  }
-
   it('creates the whole file when the config is absent', () => {
     const root = tempDir();
 
@@ -1280,45 +1386,9 @@ describe('computeEffects, given a "seed" action with managedKeys', () => {
 });
 
 describe('computeEffects, given two copy actions on one destination', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-copy-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  function writeLib(root: string, rel: string, content: string): string {
-    const abs = join(root, rel);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, content);
-    return abs;
-  }
-
-  const LIB_DEST = '.claude/scripts/lib/entry-ledger.mjs';
-
-  function libCopy(src: string, module: string): CopyAction {
-    return {
-      kind: 'copy',
-      src,
-      dest: LIB_DEST,
-      module,
-      reason: 'shared script library',
-    };
-  }
-
-  function copiesTo(effects: { action: { dest: string } }[]): unknown[] {
-    return effects.filter((effect) => effect.action.dest === LIB_DEST);
-  }
-
   it('plans one write when core and a plugin derive the same lib from the same source', () => {
     const payload = tempDir();
-    const src = writeLib(
+    const src = writeFile(
       payload,
       'entry-ledger.mjs',
       'export const ledger = 1;\n',
@@ -1333,7 +1403,7 @@ describe('computeEffects, given two copy actions on one destination', () => {
 
   it('attributes the surviving write to the first action, so core keeps the lib', () => {
     const payload = tempDir();
-    const src = writeLib(
+    const src = writeFile(
       payload,
       'entry-ledger.mjs',
       'export const ledger = 1;\n',
@@ -1350,12 +1420,12 @@ describe('computeEffects, given two copy actions on one destination', () => {
 
   it('plans both writes when two different sources claim one destination', () => {
     const payload = tempDir();
-    const shipped = writeLib(
+    const shipped = writeFile(
       payload,
       'cli/entry-ledger.mjs',
       'export const ledger = 1;\n',
     );
-    const forged = writeLib(
+    const forged = writeFile(
       payload,
       'other/entry-ledger.mjs',
       'export const ledger = 2;\n',
@@ -1370,27 +1440,6 @@ describe('computeEffects, given two copy actions on one destination', () => {
 });
 
 describe('computeEffects, given a merge-settings action and a malformed settings.json', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-settings-parse-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  function fragmentAction(): MergeSettingsAction {
-    return {
-      kind: 'merge-settings',
-      module: 'core',
-      fragment: { permissions: { allow: ['Read(**)'] } },
-    };
-  }
-
   it('throws a HouseError naming the JSON parse failure', () => {
     const root = tempDir();
     mkdirSync(join(root, '.claude'), { recursive: true });
@@ -1403,53 +1452,7 @@ describe('computeEffects, given a merge-settings action and a malformed settings
 });
 
 describe('computeEffects, given merge-settings actions carrying hooks', () => {
-  const dirs: string[] = [];
   const DISPATCH_GUARD = hookCommand('hook-dispatch.mjs', 'guard');
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-dispatch-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  function hookAction(
-    event: string,
-    matcher: string | null,
-    script: string,
-    options?: HookFragmentOptions,
-  ): MergeSettingsAction {
-    return {
-      kind: 'merge-settings',
-      module: 'core',
-      fragment: hookFragment(event, matcher, script, undefined, options),
-    };
-  }
-
-  function seedSettings(root: string, settings: Settings): void {
-    mkdirSync(join(root, '.claude'), { recursive: true });
-    writeFileSync(
-      join(root, '.claude', 'settings.json'),
-      `${JSON.stringify(settings, null, 2)}\n`,
-    );
-  }
-
-  function plannedSettings(root: string, actions: MergeSettingsAction[]) {
-    const { settingsPlan } = computeEffects(root, actions);
-    return JSON.parse(settingsPlan!.text!) as Settings;
-  }
-
-  function plannedWiring(actions: MergeSettingsAction[]): unknown {
-    const { effects } = computeEffects(tempDir(), actions);
-    const effect = effects.find(
-      (e) => e.action.dest === '.claude/scripts/hook-wiring.json',
-    );
-    return JSON.parse(effect!.content!.toString('utf8'));
-  }
 
   describe('over settings that carry a user-edited variant of guard-bash', () => {
     const EDITED_COMMAND = `${hookCommand('guard-bash.mjs', 'guard')} --my-extra-flag`;
@@ -1491,9 +1494,9 @@ describe('computeEffects, given merge-settings actions carrying hooks', () => {
       const root = tempDir();
       seedSettings(root, EDITED_SETTINGS);
 
-      const commands = (
-        plannedSettings(root, actions).hooks?.PreToolUse ?? []
-      ).flatMap((group) => group.hooks.map((hook) => hook.command));
+      const commands = collectHookCommands(
+        plannedSettings(root, actions).hooks?.PreToolUse ?? [],
+      );
 
       expect(commands.sort()).toEqual([DISPATCH_GUARD, EDITED_COMMAND].sort());
     });
@@ -1764,50 +1767,10 @@ describe('computeEffects, given merge-settings actions carrying hooks', () => {
 });
 
 describe('computeEffects, given a file whose on-disk hash differs from the manifest', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-generated-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  function writeAction(dest: string, content: string): WriteAction {
-    return { kind: 'write', module: 'core', dest, content, reason: 'test' };
-  }
-
-  const SELF_GITIGNORE = writeAction('.claude/scripts/.gitignore', '*\n');
-
-  function opForOlderCopyUnderNewerManifest(
-    dest: string,
-    actions: WriteAction[],
-  ): Effect['op'] {
-    const root = tempDir();
-    mkdirSync(dirname(join(root, dest)), { recursive: true });
-    writeFileSync(join(root, dest), 'older generated copy\n');
-    const manifest = {
-      kitVersion: '1.0.0',
-      installedAt: '2026-01-01T00:00:00.000Z',
-      modules: ['core'],
-      files: { [dest]: sha256('copy the newer manifest recorded\n') },
-    };
-    const { effects } = computeEffects(
-      root,
-      [...actions, writeAction(dest, 'canonical today\n')],
-      { manifest },
-    );
-    return effects.find((e) => e.action.dest === dest)!.op;
-  }
-
   it('refreshes a mismatched file under a self-gitignored .claude/scripts/ without --force', () => {
     expect(
       opForOlderCopyUnderNewerManifest('.claude/scripts/guard.mjs', [
-        SELF_GITIGNORE,
+        selfGitignore,
       ]),
     ).toBe('update');
   });
@@ -1815,7 +1778,7 @@ describe('computeEffects, given a file whose on-disk hash differs from the manif
   it('keeps the same mismatch outside the self-gitignored directories as a local edit', () => {
     expect(
       opForOlderCopyUnderNewerManifest('.claude/agents/guard.md', [
-        SELF_GITIGNORE,
+        selfGitignore,
       ]),
     ).toBe('skip-modified');
   });
@@ -1824,13 +1787,13 @@ describe('computeEffects, given a file whose on-disk hash differs from the manif
     const dest = '.claude/rules/guard.md';
     const block = single(
       payloadGitignoreActions(makeCtx(), [
-        SELF_GITIGNORE,
+        selfGitignore,
         writeAction(dest, 'canonical today\n'),
       ]),
     ) as RegionAction;
     expect(block.body.split('\n')).toContain('/rules/guard.md');
 
-    expect(opForOlderCopyUnderNewerManifest(dest, [SELF_GITIGNORE])).toBe(
+    expect(opForOlderCopyUnderNewerManifest(dest, [selfGitignore])).toBe(
       'skip-modified',
     );
   });
@@ -1843,19 +1806,6 @@ describe('computeEffects, given a file whose on-disk hash differs from the manif
 });
 
 describe('computePrune, given a manifest entry whose file is already absent', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-prune-gone-'));
-    dirs.push(dir);
-    return dir;
-  }
-
   it('records it as gone rather than as deleted', () => {
     const root = tempDir();
     const manifest = {
@@ -1875,28 +1825,6 @@ describe('computePrune, given a manifest entry whose file is already absent', ()
 });
 
 describe('computePrune, given a manifest destination that is a symlink', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-prune-link-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  function manifestOf(files: Record<string, string>) {
-    return {
-      kitVersion: '1.0.0',
-      installedAt: '2026-01-01T00:00:00.000Z',
-      modules: [],
-      files,
-    };
-  }
-
   it('prunes a dangling link as a real delete, never as gone', () => {
     const root = tempDir();
     mkdirSync(join(root, 'rules'));
@@ -1962,56 +1890,14 @@ describe('computePrune, given a manifest destination that is a symlink', () => {
 });
 
 describe('computeEffects, given an ejected dest', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-ejected-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  function writeFile(root: string, rel: string, content: string): string {
-    const abs = join(root, rel);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, content);
-    return abs;
-  }
-
-  const DEST = '.claude/skills/tidy/SKILL.md';
-  const CANONICAL = 'canonical skill\n';
-  const EDITED = 'my edited skill\n';
-
-  function writeAction(dest: string): WriteAction {
-    return {
-      kind: 'write',
-      module: 'core',
-      dest,
-      content: CANONICAL,
-      reason: 'test',
-    };
-  }
-
-  function manifestWith(files: Record<string, string>) {
-    return {
-      kitVersion: '1.0.0',
-      installedAt: '2026-01-01T00:00:00.000Z',
-      modules: ['core'],
-      files,
-    };
-  }
-
   it('keeps an edit with no recorded hash, judging it against the canonical hash', () => {
     const root = tempDir();
-    writeFile(root, DEST, EDITED);
+    writeFile(root, EJECTED_DEST, EDITED);
 
     const effect = single(
-      computeEffects(root, [writeAction(DEST)], { ejected: new Set([DEST]) })
-        .effects,
+      computeEffects(root, [canonicalWriteAction(EJECTED_DEST)], {
+        ejected: new Set([EJECTED_DEST]),
+      }).effects,
     );
 
     expect(effect.op).toBe('skip-modified');
@@ -2020,9 +1906,11 @@ describe('computeEffects, given an ejected dest', () => {
 
   it('refreshes the same edit with no recorded hash when the dest is not ejected', () => {
     const root = tempDir();
-    writeFile(root, DEST, EDITED);
+    writeFile(root, EJECTED_DEST, EDITED);
 
-    const effect = single(computeEffects(root, [writeAction(DEST)]).effects);
+    const effect = single(
+      computeEffects(root, [canonicalWriteAction(EJECTED_DEST)]).effects,
+    );
 
     expect(effect.op).toBe('update');
     expect(effect.substitutedHash).toBeUndefined();
@@ -2030,12 +1918,14 @@ describe('computeEffects, given an ejected dest', () => {
 
   it('substitutes nothing when the manifest records the dest', () => {
     const root = tempDir();
-    writeFile(root, DEST, EDITED);
+    writeFile(root, EJECTED_DEST, EDITED);
 
     const effect = single(
-      computeEffects(root, [writeAction(DEST)], {
-        manifest: manifestWith({ [DEST]: sha256('an older canonical\n') }),
-        ejected: new Set([DEST]),
+      computeEffects(root, [canonicalWriteAction(EJECTED_DEST)], {
+        manifest: manifestWith({
+          [EJECTED_DEST]: sha256('an older canonical\n'),
+        }),
+        ejected: new Set([EJECTED_DEST]),
       }).effects,
     );
 
@@ -2045,13 +1935,15 @@ describe('computeEffects, given an ejected dest', () => {
 
   it('keeps an edit under force, which never writes an ejected file', () => {
     const root = tempDir();
-    writeFile(root, DEST, EDITED);
+    writeFile(root, EJECTED_DEST, EDITED);
 
     const effect = single(
-      computeEffects(root, [writeAction(DEST)], {
-        manifest: manifestWith({ [DEST]: sha256('an older canonical\n') }),
+      computeEffects(root, [canonicalWriteAction(EJECTED_DEST)], {
+        manifest: manifestWith({
+          [EJECTED_DEST]: sha256('an older canonical\n'),
+        }),
         force: true,
-        ejected: new Set([DEST]),
+        ejected: new Set([EJECTED_DEST]),
       }).effects,
     );
 
@@ -2087,29 +1979,6 @@ describe('computeEffects, given an ejected dest', () => {
 });
 
 describe('computePrune, given an ejected dest no current module plans', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-prune-ejected-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  const DEST = '.claude/skills/tidy/SKILL.md';
-  const CONTENT = 'unedited skill\n';
-
-  function rootWithDest(): string {
-    const root = tempDir();
-    mkdirSync(dirname(join(root, DEST)), { recursive: true });
-    writeFileSync(join(root, DEST), CONTENT);
-    return root;
-  }
-
   it('keeps an unedited one the manifest records, even under force', () => {
     const root = rootWithDest();
 
@@ -2118,16 +1987,16 @@ describe('computePrune, given an ejected dest no current module plans', () => {
         kitVersion: '1.0.0',
         installedAt: '2026-01-01T00:00:00.000Z',
         modules: [],
-        files: { [DEST]: sha256(CONTENT) },
+        files: { [PRUNED_DEST]: sha256(PRUNED_CONTENT) },
       },
       plannedDests: new Set(),
       force: true,
-      ejected: new Set([DEST]),
+      ejected: new Set([PRUNED_DEST]),
     });
 
     expect(prune.deletes).toEqual([]);
     expect(prune.kept).toEqual([]);
-    expect(prune.ejected).toEqual([DEST]);
+    expect(prune.ejected).toEqual([PRUNED_DEST]);
   });
 
   it('finds one with no manifest from the ejected list alone', () => {
@@ -2136,10 +2005,10 @@ describe('computePrune, given an ejected dest no current module plans', () => {
     const prune = computePrune(root, {
       manifest: null,
       plannedDests: new Set(),
-      ejected: new Set([DEST]),
+      ejected: new Set([PRUNED_DEST]),
     });
 
-    expect(prune.ejected).toEqual([DEST]);
+    expect(prune.ejected).toEqual([PRUNED_DEST]);
   });
 
   it('lists nothing for an ejected dest a current module still plans', () => {
@@ -2147,8 +2016,8 @@ describe('computePrune, given an ejected dest no current module plans', () => {
 
     const prune = computePrune(root, {
       manifest: null,
-      plannedDests: new Set([DEST]),
-      ejected: new Set([DEST]),
+      plannedDests: new Set([PRUNED_DEST]),
+      ejected: new Set([PRUNED_DEST]),
     });
 
     expect(prune.ejected).toEqual([]);
@@ -2160,7 +2029,7 @@ describe('computePrune, given an ejected dest no current module plans', () => {
     const prune = computePrune(root, {
       manifest: null,
       plannedDests: new Set(),
-      ejected: new Set([DEST]),
+      ejected: new Set([PRUNED_DEST]),
     });
 
     expect(prune.ejected).toEqual([]);
@@ -2168,64 +2037,22 @@ describe('computePrune, given an ejected dest no current module plans', () => {
 });
 
 describe('computeEffects, given a rule whose paths the config sets', () => {
-  const dirs: string[] = [];
-
-  afterEach(() => {
-    for (const dir of dirs.splice(0))
-      rmSync(dir, { recursive: true, force: true });
-  });
-
-  function tempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'kit-plan-rule-paths-'));
-    dirs.push(dir);
-    return dir;
-  }
-
-  function writeFile(root: string, rel: string, content: string): string {
-    const abs = join(root, rel);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, content);
-    return abs;
-  }
-
-  const DEST = '.claude/rules/example.md';
-  const SHIPPED_FRONTMATTER =
-    "---\ndescription:  kept  as is\npaths:\n  - '**/*.ts'\n  - '**/*.svelte'\nalwaysApply: false\n---\n";
-  const RENDERED_FRONTMATTER =
-    "---\ndescription:  kept  as is\npaths:\n  - 'src/**/*.ts'\nalwaysApply: false\n---\n";
-  const SHIPPED_BODY = '\n# Example\n\nCurrent body.\n';
-  const RULE_PATHS = { example: ['src/**/*.ts'] };
-
-  function bodyAction(src: string, dest = DEST): BodyAction {
-    return { kind: 'body', module: 'test', src, dest, reason: 'test' };
-  }
-
-  function manifestWith(body: string, frontmatter: string) {
-    return {
-      kitVersion: '1.0.0',
-      installedAt: '2026-01-01T00:00:00.000Z',
-      modules: ['test'],
-      files: {
-        [DEST]: { body: sha256(body), frontmatter: sha256(frontmatter) },
-      },
-    };
-  }
-
   it('creates the rule with the config paths rendered and every other key byte for byte', () => {
     const src = writeFile(
       tempDir(),
       'example.md',
-      SHIPPED_FRONTMATTER + SHIPPED_BODY,
+      RULE_SHIPPED_FRONTMATTER + RULE_SHIPPED_BODY,
     );
 
     const effect = single(
-      computeEffects(tempDir(), [bodyAction(src)], { rulePaths: RULE_PATHS })
-        .effects,
+      computeEffects(tempDir(), [ruleBodyAction(src)], {
+        rulePaths: RULE_PATHS,
+      }).effects,
     );
 
     expect(effect.op).toBe('create');
     expect(effect.content?.toString('utf8')).toBe(
-      RENDERED_FRONTMATTER + SHIPPED_BODY,
+      RENDERED_FRONTMATTER + RULE_SHIPPED_BODY,
     );
   });
 
@@ -2233,16 +2060,17 @@ describe('computeEffects, given a rule whose paths the config sets', () => {
     const src = writeFile(
       tempDir(),
       'example.md',
-      SHIPPED_FRONTMATTER + SHIPPED_BODY,
+      RULE_SHIPPED_FRONTMATTER + RULE_SHIPPED_BODY,
     );
 
     const effect = single(
-      computeEffects(tempDir(), [bodyAction(src)], { rulePaths: RULE_PATHS })
-        .effects,
+      computeEffects(tempDir(), [ruleBodyAction(src)], {
+        rulePaths: RULE_PATHS,
+      }).effects,
     );
 
-    expect(effect.frontmatterHash).toBe(sha256(SHIPPED_FRONTMATTER));
-    expect(effect.hash).toBe(sha256(SHIPPED_BODY));
+    expect(effect.frontmatterHash).toBe(sha256(RULE_SHIPPED_FRONTMATTER));
+    expect(effect.hash).toBe(sha256(RULE_SHIPPED_BODY));
   });
 
   it('renders the config paths over the shipped frontmatter on a refresh, along with the new body', () => {
@@ -2250,20 +2078,20 @@ describe('computeEffects, given a rule whose paths the config sets', () => {
     const src = writeFile(
       tempDir(),
       'example.md',
-      SHIPPED_FRONTMATTER + SHIPPED_BODY,
+      RULE_SHIPPED_FRONTMATTER + RULE_SHIPPED_BODY,
     );
-    writeFile(root, DEST, SHIPPED_FRONTMATTER + 'Old body.\n');
+    writeFile(root, RULE_DEST, RULE_SHIPPED_FRONTMATTER + 'Old body.\n');
 
     const effect = single(
-      computeEffects(root, [bodyAction(src)], {
+      computeEffects(root, [ruleBodyAction(src)], {
         rulePaths: RULE_PATHS,
-        manifest: manifestWith('Old body.\n', SHIPPED_FRONTMATTER),
+        manifest: ruleManifestWith('Old body.\n', RULE_SHIPPED_FRONTMATTER),
       }).effects,
     );
 
     expect(effect.op).toBe('update');
     expect(effect.content?.toString('utf8')).toBe(
-      RENDERED_FRONTMATTER + SHIPPED_BODY,
+      RENDERED_FRONTMATTER + RULE_SHIPPED_BODY,
     );
   });
 
@@ -2272,14 +2100,14 @@ describe('computeEffects, given a rule whose paths the config sets', () => {
     const src = writeFile(
       tempDir(),
       'example.md',
-      SHIPPED_FRONTMATTER + SHIPPED_BODY,
+      RULE_SHIPPED_FRONTMATTER + RULE_SHIPPED_BODY,
     );
-    writeFile(root, DEST, RENDERED_FRONTMATTER + SHIPPED_BODY);
+    writeFile(root, RULE_DEST, RENDERED_FRONTMATTER + RULE_SHIPPED_BODY);
 
     const effect = single(
-      computeEffects(root, [bodyAction(src)], {
+      computeEffects(root, [ruleBodyAction(src)], {
         rulePaths: RULE_PATHS,
-        manifest: manifestWith(SHIPPED_BODY, SHIPPED_FRONTMATTER),
+        manifest: ruleManifestWith(RULE_SHIPPED_BODY, RULE_SHIPPED_FRONTMATTER),
       }).effects,
     );
 
@@ -2291,20 +2119,24 @@ describe('computeEffects, given a rule whose paths the config sets', () => {
     const src = writeFile(
       tempDir(),
       'example.md',
-      SHIPPED_FRONTMATTER + SHIPPED_BODY,
+      RULE_SHIPPED_FRONTMATTER + RULE_SHIPPED_BODY,
     );
-    writeFile(root, DEST, "---\npaths:\n  - 'lib/**'\n---\n" + SHIPPED_BODY);
+    writeFile(
+      root,
+      RULE_DEST,
+      "---\npaths:\n  - 'lib/**'\n---\n" + RULE_SHIPPED_BODY,
+    );
 
     const effect = single(
-      computeEffects(root, [bodyAction(src)], {
+      computeEffects(root, [ruleBodyAction(src)], {
         rulePaths: RULE_PATHS,
-        manifest: manifestWith(SHIPPED_BODY, SHIPPED_FRONTMATTER),
+        manifest: ruleManifestWith(RULE_SHIPPED_BODY, RULE_SHIPPED_FRONTMATTER),
       }).effects,
     );
 
     expect(effect.op).toBe('update');
     expect(effect.content?.toString('utf8')).toBe(
-      RENDERED_FRONTMATTER + SHIPPED_BODY,
+      RENDERED_FRONTMATTER + RULE_SHIPPED_BODY,
     );
   });
 
@@ -2312,17 +2144,18 @@ describe('computeEffects, given a rule whose paths the config sets', () => {
     const src = writeFile(
       tempDir(),
       'example.md',
-      '---\ndescription: no globs\n---\n' + SHIPPED_BODY,
+      '---\ndescription: no globs\n---\n' + RULE_SHIPPED_BODY,
     );
 
     const effect = single(
-      computeEffects(tempDir(), [bodyAction(src)], { rulePaths: RULE_PATHS })
-        .effects,
+      computeEffects(tempDir(), [ruleBodyAction(src)], {
+        rulePaths: RULE_PATHS,
+      }).effects,
     );
 
     expect(effect.content?.toString('utf8')).toBe(
       "---\ndescription: no globs\npaths:\n  - 'src/**/*.ts'\n---\n" +
-        SHIPPED_BODY,
+        RULE_SHIPPED_BODY,
     );
   });
 
@@ -2331,37 +2164,41 @@ describe('computeEffects, given a rule whose paths the config sets', () => {
     const src = writeFile(
       tempDir(),
       'example.md',
-      SHIPPED_FRONTMATTER + SHIPPED_BODY,
+      RULE_SHIPPED_FRONTMATTER + RULE_SHIPPED_BODY,
     );
     const trimmed = "---\npaths:\n  - 'lib/**'\n---\n";
-    writeFile(root, DEST, trimmed + 'Old body.\n');
+    writeFile(root, RULE_DEST, trimmed + 'Old body.\n');
 
     const effect = single(
-      computeEffects(root, [bodyAction(src)], {
+      computeEffects(root, [ruleBodyAction(src)], {
         rulePaths: { other: ['src/**'] },
-        manifest: manifestWith('Old body.\n', SHIPPED_FRONTMATTER),
+        manifest: ruleManifestWith('Old body.\n', RULE_SHIPPED_FRONTMATTER),
       }).effects,
     );
 
     expect(effect.op).toBe('update');
-    expect(effect.content?.toString('utf8')).toBe(trimmed + SHIPPED_BODY);
+    expect(effect.content?.toString('utf8')).toBe(trimmed + RULE_SHIPPED_BODY);
   });
 
   it('leaves a body action outside .claude/rules/ alone, whatever its file name', () => {
     const src = writeFile(
       tempDir(),
       'example.md',
-      SHIPPED_FRONTMATTER + SHIPPED_BODY,
+      RULE_SHIPPED_FRONTMATTER + RULE_SHIPPED_BODY,
     );
 
     const effect = single(
-      computeEffects(tempDir(), [bodyAction(src, '.claude/other/example.md')], {
-        rulePaths: RULE_PATHS,
-      }).effects,
+      computeEffects(
+        tempDir(),
+        [ruleBodyAction(src, '.claude/other/example.md')],
+        {
+          rulePaths: RULE_PATHS,
+        },
+      ).effects,
     );
 
     expect(effect.content?.toString('utf8')).toBe(
-      SHIPPED_FRONTMATTER + SHIPPED_BODY,
+      RULE_SHIPPED_FRONTMATTER + RULE_SHIPPED_BODY,
     );
   });
 });

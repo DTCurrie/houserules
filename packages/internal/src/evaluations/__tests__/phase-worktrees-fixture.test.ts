@@ -144,6 +144,20 @@ const ROOT_PACKAGE = {
 
 const SLUGIFY_PACKAGE = { name: 'slugify', version: '1.0.0', type: 'module' };
 
+const MS_PER_SECOND = 1000;
+const BASE_TIME = Date.parse('2026-11-29T10:00:00Z');
+
+interface SampleSpec {
+  arm: 'shared' | 'worktree';
+  sample: number;
+  lockIncludesSlugify: boolean;
+  statuses: string[];
+  shoutSource: string;
+  silenceSeconds: number;
+}
+
+type ScoreRow = Record<string, unknown>;
+
 function lockfile(hasSlugifyPackage: boolean): object {
   const packages: Record<string, object> = {
     '': {
@@ -168,9 +182,6 @@ function lockfile(hasSlugifyPackage: boolean): object {
   };
 }
 
-const MS_PER_SECOND = 1000;
-const BASE_TIME = Date.parse('2026-11-29T10:00:00Z');
-
 function stamp(seconds: number): string {
   return new Date(BASE_TIME + seconds * MS_PER_SECOND).toISOString();
 }
@@ -183,15 +194,6 @@ function writeJson(path: string, value: unknown): void {
 function writeText(path: string, value: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, value);
-}
-
-interface SampleSpec {
-  arm: 'shared' | 'worktree';
-  sample: number;
-  lockIncludesSlugify: boolean;
-  statuses: string[];
-  shoutSource: string;
-  silenceSeconds: number;
 }
 
 function writeSample(out: string, spec: SampleSpec): void {
@@ -279,8 +281,6 @@ function writeSample(out: string, spec: SampleSpec): void {
       .join('\n')}\n`,
   );
 }
-
-type ScoreRow = Record<string, unknown>;
 
 function isScoreRow(value: unknown): value is ScoreRow {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

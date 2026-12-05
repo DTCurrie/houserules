@@ -39,6 +39,9 @@ import { emptyIndex, indexBasename, serializeIndex } from '../ledger-index.mjs';
 
 const roots: string[] = [];
 
+const LEDGERS = '/repo/.claude/ledgers';
+const TARGETS = [{ name: 'tower-push', pathPrefix: 'games/tower-push/' }];
+
 function tempRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'entry-ledger-'));
   roots.push(root);
@@ -56,6 +59,30 @@ function onlyEntry(text: string) {
   const [entry] = parseEntries(text);
   if (!entry) throw new Error('expected parseEntries to return one entry');
   return entry;
+}
+
+function resolveIn(arg?: string) {
+  return resolveSurfaceArg('/repo', LEDGERS, 'BACKLOG.md', TARGETS, arg);
+}
+
+function areaOf(arg: string) {
+  return resolveAreaName(arg, 'BACKLOG.md', TARGETS);
+}
+
+function complaintFor(arg?: string, existing: string[] = []) {
+  return unknownAreaMessage(arg, 'BACKLOG.md', TARGETS, new Set(existing));
+}
+
+function normalize(recorded: string) {
+  return normalizeSurfaceRef(recorded, 'DECISIONS.md', TARGETS);
+}
+
+function entriesOf(count: number): string {
+  let text = '';
+  for (let i = 0; i < count; i++) {
+    text += `## [SIM-aaaaa${i}] Entry ${i}\n\nbody ${i}\n\n---\n\n`;
+  }
+  return text;
 }
 
 afterEach(() => {
@@ -270,13 +297,6 @@ describe('surfaceScope', () => {
 });
 
 describe('resolveSurfaceArg', () => {
-  const LEDGERS = '/repo/.claude/ledgers';
-  const TARGETS = [{ name: 'tower-push', pathPrefix: 'games/tower-push/' }];
-
-  function resolveIn(arg?: string) {
-    return resolveSurfaceArg('/repo', LEDGERS, 'BACKLOG.md', TARGETS, arg);
-  }
-
   it('resolves an omitted argument to the root surface in the ledger directory', () => {
     expect(resolveIn()).toBe('/repo/.claude/ledgers/BACKLOG.md');
   });
@@ -356,12 +376,6 @@ describe('resolveSurfaceArg', () => {
 });
 
 describe('resolveAreaName', () => {
-  const TARGETS = [{ name: 'tower-push', pathPrefix: 'games/tower-push/' }];
-
-  function areaOf(arg: string) {
-    return resolveAreaName(arg, 'BACKLOG.md', TARGETS);
-  }
-
   it('reads a bare word as that area', () => {
     expect(areaOf('studio')).toBe('studio');
   });
@@ -392,8 +406,6 @@ describe('resolveAreaName', () => {
 });
 
 describe('areaNamesOf', () => {
-  const TARGETS = [{ name: 'tower-push', pathPrefix: 'games/tower-push/' }];
-
   it('names the area each per-area surface file stands for', () => {
     const files = [
       '/repo/.claude/ledgers/tower-push.BACKLOG.md',
@@ -415,12 +427,6 @@ describe('areaNamesOf', () => {
 });
 
 describe('unknownAreaMessage', () => {
-  const TARGETS = [{ name: 'tower-push', pathPrefix: 'games/tower-push/' }];
-
-  function complaintFor(arg?: string, existing: string[] = []) {
-    return unknownAreaMessage(arg, 'BACKLOG.md', TARGETS, new Set(existing));
-  }
-
   it('names the area, the config file, and every valid area', () => {
     expect(complaintFor('cli')).toBe(
       'Unknown area "cli". No target named "cli" is configured in houserules.config.json, ' +
@@ -463,12 +469,6 @@ describe('unknownAreaMessage', () => {
 });
 
 describe('normalizeSurfaceRef', () => {
-  const TARGETS = [{ name: 'tower-push', pathPrefix: 'games/tower-push/' }];
-
-  function normalize(recorded: string) {
-    return normalizeSurfaceRef(recorded, 'DECISIONS.md', TARGETS);
-  }
-
   it('leaves the root surface alone', () => {
     expect(normalize('DECISIONS.md')).toBe('DECISIONS.md');
   });
@@ -507,8 +507,6 @@ describe('normalizeSurfaceRef', () => {
 });
 
 describe('impliedSurfaceFiles', () => {
-  const TARGETS = [{ name: 'tower-push', pathPrefix: 'games/tower-push/' }];
-
   it('implies a surface the ledger records but nothing has rendered', () => {
     const dir = join(tempRoot(), 'ledgers');
 
@@ -675,14 +673,6 @@ describe('claudeProjectDir', () => {
     ).toBe('-Users-x-repo');
   });
 });
-
-function entriesOf(count: number): string {
-  let text = '';
-  for (let i = 0; i < count; i++) {
-    text += `## [SIM-aaaaa${i}] Entry ${i}\n\nbody ${i}\n\n---\n\n`;
-  }
-  return text;
-}
 
 describe('ledgerPath', () => {
   it('returns the ledgers path when no ledger exists anywhere', () => {

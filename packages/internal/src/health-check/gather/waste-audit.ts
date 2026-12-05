@@ -47,8 +47,153 @@ import { lookupModelPrice } from '../../../../cli/dist/commands/report/model-pri
 import { isCompactionRecord } from './compaction.ts';
 import { isKeepaliveCommand } from './keepalive.ts';
 
-type JsonObject = Record<string, unknown>;
+/** The correction rules `--ablate` turns off one at a time. */
+export const RULE_IDS = [
+  'compaction-ask',
+  'span-clock',
+  'terminal-handback',
+  'reread-reset',
+  'rerun-classifier-blocked',
+  'rerun-keepalive',
+  'acceptance-claims',
+];
+
+const SCHEMA_VERSION = 'waste-audit@4';
+
+const CACHE_WRITE_5M_MULTIPLE = 1.25;
+const CACHE_WRITE_1H_MULTIPLE = 2;
+const TOKENS_PER_MILLION = 1_000_000;
+const COST_DECIMALS = 6;
+const WALL_DECIMALS = 3;
+
+/** A request-to-act gap shorter than this many calls is ordinary exploration. */
+const ASK_TO_ACT_MIN_CALLS = 8;
+/** Calls after a wireit skip line in which a log read counts as a re-check. */
+const WIREIT_FOLLOW_WINDOW = 3;
+/** A subagent transcript with fewer tool calls than this was not worth a spawn. */
+const SMALL_AGENT_MAX_CALLS = 5;
+/** Non-writing calls between the plan-project fire and the first plan write that count as waste. */
+const PLAN_READ_MIN_CALLS = 10;
+/** Bash calls after an empty recursive grep in which a same-pattern grep with matches counts as a retry. */
+const EMPTY_GREP_RETRY_WINDOW = 5;
+const EXIT_OK = 0;
+const EXIT_NO_INPUT = 2;
+/** A command shorter than this is too generic to match verbatim inside a report. */
+const MIN_VERBATIM_COMMAND_LENGTH = 12;
+const MILLISECONDS_PER_SECOND = 1000;
+const READ_KEY_SEPARATOR = '\u0000';
+
+const WRITE_TOOLS: ReadonlySet<string> = new Set([
+  'Write',
+  'Edit',
+  'NotebookEdit',
+]);
+const REPORT_TOOLS: ReadonlySet<string> = new Set([
+  'Agent',
+  'Task',
+  'SendMessage',
+]);
+const SPAWN_TOOLS: ReadonlySet<string> = new Set(['Agent', 'Task']);
+/** A subagent's last call when it is one of these hands its result back and is not work. */
+const TERMINAL_TOOLS: ReadonlySet<string> = new Set([
+  'SubagentHandback',
+  'StructuredOutput',
+]);
+/** The stable opening of the auto mode classifier's result for a Bash call it never ran. */
+const CLASSIFIER_NO_VERDICT =
+  'The server-side auto mode classifier gave no verdict';
+const HANDBACK_MARKER = '[Subagent hand-back]';
+/** A single `|` between pipeline stages, not the `||` of an or-list. */
+const PIPE = /(?<!\|)\|(?!\|)/;
+/** The diagnosis counter's test for a failing run's output. */
+const FAILED_RESULT =
+  /ℹ fail [1-9]|✖|^\s*not ok|\bFAIL\b|\b[1-9]\d* failed\b|error TS\d+|Exit code [1-9]|AssertionError/m;
+/** A line that names the failing test, so a rerun is not needed to find it. */
+const NAMED_FAILURE = /^\s*not ok|✖|\bFAIL\b/m;
+/** A Bash result with nothing in it, or Claude Code's placeholder for that. */
+const EMPTY_OUTPUT = /^\s*(?:\(Bash completed with no output\))?\s*$/;
+const grepToken = /"[^"]*"|'[^']*'|\S+/g;
+const WIREIT_SKIP = /Already fresh|Restored from cache/;
+const LOG_READ_COMMAND = /\b(?:grep|rg|tail|cat|head)\b/;
+const LOG_TARGET = /\.log\b|\/tmp\//;
+/** A background task's output file, rewritten as the task runs, so reading it is not a re-check. */
+const TASK_OUTPUT_TARGET = /\.output\b|\/tasks\//;
+/** A command whose result can hold a wireit skip line. */
+const WIREIT_RUN_COMMAND =
+  /\bpnpm\b[^|;&\n]*\b(?:check|test|build|lint)\b|\bnpm run\b|\bwireit\b|verify-changed/;
+/** A Bash command that writes a file: in-place sed or perl, a redirect, tee, mv, cp, or a python or node heredoc that writes. */
+const BASH_EDIT =
+  /\bsed\s+(?:\S+\s+)*?-\S*i|\bperl\s+-\S*i|(?<![0-9&>])>>?\s*(?!&|\/dev\/null)[^\s>&]|\btee\b|(?:^|[\s;&|(])(?:mv|cp)\s+\S|\b(?:python3?|node)\b[^\n]*<<-?\s*['"]?\w+['"]?[\s\S]*(?:\.write|write_text|writeFile|appendFile|open\([^)]*['"][wa]\+?['"])/;
+const CHECK_COMMAND =
+  /(?:^|[\s&;|(])(?:pnpm|npx|vitest|tsc|eslint|prettier)(?:\s|$)|\bnpm run\b|\bnode --test\b|plan-lint|prose-lint/;
+const MUTATING_BASH =
+  /\bgit\s+(?:commit|push)\b|\bgh\s+(?:pr|issue)\s+(?:create|edit|comment)\b/;
+const ASK_PATTERN =
+  /\b(?:commit|push|edit|write|add|fix|implement|update|rename|delete|remove|rewrite|change|create|make|record|scaffold|apply)\b/i;
+const NOT_A_REQUEST_PREFIX =
+  /^\s*(?:<command-name>|<local-command|<task-notification>|<system-reminder>|\[Request interrupted)/;
+const PLAN_COMMAND = /<command-name>\/plan-project<\/command-name>/;
+const PLANS_PATH = '.claude/plans/';
+const SUBAGENT_PATH = /[\\/]subagents[\\/]/;
+const TASK_OUTPUT_PATH = /\/tasks\/[^/]+\.output$/;
+
+const KIND_RULES = {
+  'rerun-unchanged':
+    "A Bash check command whose normalized text equals an earlier one in the same transcript, with no Write, Edit, or NotebookEdit call and no non-check Bash call that edits a file (sed -i, perl -i, a > or >> redirect, tee, mv, cp, or a python3 or node heredoc that writes) between them. A call whose result opens with the auto mode classifier's no-verdict text never ran and counts as neither run, and a keepalive launched with run_in_background never counts.",
+  'reread-unchanged':
+    'A Read of a file_path already Read with the same offset and limit, with no Write, Edit, or NotebookEdit to that path between them. A compaction boundary clears the Read history, and a path matching /tasks/*.output never counts, since a background task rewrites it.',
+  'ask-to-act-gap': `In a main transcript, the calls between a user text message that asks for a change and the first Write, Edit, git commit or push, or gh pr or issue create, edit, or comment after it, when there are at least ${ASK_TO_ACT_MIN_CALLS} of them and no other user text message or compaction arrives first. A compaction summary or continuation message is not an ask.`,
+  'acceptance-rerun-after-report': `A Bash command whose text before its first pipe is at least ${MIN_VERBATIM_COMMAND_LENGTH} characters and appears verbatim in the last worker report, run after the report arrived and before the next Agent dispatch. A worker report is an Agent, Task, or SendMessage result, a task notification, or a ${HANDBACK_MARKER} message. Also a rerun of a check command, compared on its text before its first pipe, with no Write, Edit, or NotebookEdit since a failing run of it whose output held no not ok, ✖, or FAIL line.`,
+  'grep-after-wireit-skip': `A Bash grep, rg, tail, cat, or head over a log path within ${WIREIT_FOLLOW_WINDOW} calls after the result of a check command (pnpm check, test, build, or lint, npm run, wireit, verify-changed) that held a wireit skip line. A read of a path holding .output or /tasks/ never counts.`,
+  'small-agent': `A subagent transcript that made fewer than ${SMALL_AGENT_MAX_CALLS} tool calls, not counting a final SubagentHandback or StructuredOutput call. Each episode carries the agentType from the .meta.json beside the transcript, or null.`,
+  'plan-read-before-write': `In a transcript where plan-project hasPlanProjectFired, the non-writing calls between that fire and the first Write or Edit under ${PLANS_PATH}, when there are at least ${PLAN_READ_MIN_CALLS} of them.`,
+  'empty-grep-retry': `A recursive Bash grep, or any rg, whose output was empty, followed within ${EMPTY_GREP_RETRY_WINDOW} Bash calls by a grep or rg for the same pattern that returned output. Claude Code's grep honors ignore files and returns nothing when the search starts at or above a gitignored directory. The call counted is the empty one.`,
+};
 type KindName = keyof typeof KIND_RULES;
+
+// Object.keys types as string[], and KIND_RULES is the one place the kind names are declared.
+export const KIND_NAMES = Object.keys(KIND_RULES) as KindName[];
+const ALL_RULES = 'all';
+/** The `ablation` entries in print order: each rule alone, then every rule at once. */
+export const ABLATION_IDS = [...RULE_IDS, ALL_RULES];
+const NO_RULES_OFF: ReadonlySet<string> = new Set<string>();
+
+const CLAIM_ORDER: KindName[] = [
+  'acceptance-rerun-after-report',
+  'grep-after-wireit-skip',
+  'rerun-unchanged',
+  'reread-unchanged',
+  'plan-read-before-write',
+  'empty-grep-retry',
+  'ask-to-act-gap',
+];
+
+const finders: Record<KindName, (context: FindContext) => Episode[]> = {
+  'rerun-unchanged': findRerunUnchanged,
+  'reread-unchanged': findRereadUnchanged,
+  'ask-to-act-gap': findAskToActGap,
+  'acceptance-rerun-after-report': findAcceptanceRerun,
+  'grep-after-wireit-skip': findGrepAfterWireitSkip,
+  'small-agent': findSmallAgent,
+  'plan-read-before-write': findPlanReadBeforeWrite,
+  'empty-grep-retry': findEmptyGrepRetry,
+};
+
+const USAGE =
+  'Usage: node waste-audit.ts [--ablate] [--sessions <sessions.txt>] [<transcript.jsonl> ...]';
+
+/** The `waste-audit@4` document. */
+export interface WasteAuditDocument {
+  schema: string;
+  sessions: number;
+  totals: Totals;
+  unpricedModels: string[];
+  bashWall: BashWallReport;
+  kinds: KindSummary[];
+  ablation?: AblationEntry[];
+}
+
+type JsonObject = Record<string, unknown>;
 type NumericField = 'wallSeconds' | 'inputTokens' | 'outputTokens' | 'cost';
 
 /** One request's token counts, read from a record's `message.usage`. */
@@ -226,15 +371,103 @@ interface AblationEntry {
   kinds: AblatedKind[];
 }
 
-/** The `waste-audit@4` document. */
-export interface WasteAuditDocument {
-  schema: string;
-  sessions: number;
-  totals: Totals;
-  unpricedModels: string[];
-  bashWall: BashWallReport;
-  kinds: KindSummary[];
-  ablation?: AblationEntry[];
+/**
+ * Classifies one transcript.
+ *
+ * @param text The transcript's JSONL text.
+ * @param fileName The path as it should appear in pointers. A path with a `subagents`
+ * segment marks a subagent transcript.
+ * @param agentType The subagent's type, as `readAgentType` returns it. Each `small-agent`
+ * episode carries it as `agentType`.
+ * @param disabledRules The `RULE_IDS` to turn off, or `all` for every one. Empty runs every rule.
+ * @returns Per-file totals and, per kind, the episodes with their attributed cost.
+ */
+export function classify(
+  text: string,
+  fileName: string,
+  agentType: string | null = null,
+  disabledRules: ReadonlySet<string> = NO_RULES_OFF,
+): FileResult {
+  const off: ReadonlySet<string> = disabledRules.has(ALL_RULES)
+    ? new Set(RULE_IDS)
+    : disabledRules;
+  const unpriced = new Set<string>();
+  const isSubagent = SUBAGENT_PATH.test(fileName);
+  const bashCollector = createBashCallCollector({ isSubagent });
+  const parsed = parseTranscript(text, off, bashCollector);
+  const session = parentSessionId(fileName, isSubagent);
+  const bashCalls = bashCollector
+    .finish()
+    .map((bashCall) => ({ ...bashCall, session }));
+  attribute(parsed, unpriced);
+  const found = findKinds({ parsed, fileName, agentType, off });
+  const kinds = byKind((kind) =>
+    found[kind].map((episode) => episodeFigures(kind, episode, fileName)),
+  );
+  return {
+    fileName,
+    totals: sumTotals(parsed.calls),
+    kinds,
+    unpriced: [...unpriced],
+    bashCalls,
+  };
+}
+
+/**
+ * Folds per-file classifications into the `waste-audit@4` document. The `small-agent` kind
+ * entry, and no other, carries `agentTypes`, one `{ agentType, count, calls, wallSeconds,
+ * costUsd }` per distinct agent type with `null` as its own element, sorted by cost descending.
+ */
+export function summarize(
+  fileResults: readonly FileResult[],
+): WasteAuditDocument {
+  const totals: Totals = { calls: 0, wallSeconds: 0, costUsd: 0 };
+  const unpriced = new Set<string>();
+  const accumulators = byKind(emptyAccumulator);
+  for (const result of fileResults) {
+    totals.calls += result.totals.calls;
+    totals.wallSeconds += result.totals.wallSeconds;
+    totals.costUsd += result.totals.costUsd;
+    for (const model of result.unpriced) unpriced.add(model);
+    for (const kind of KIND_NAMES)
+      addEpisodes(accumulators[kind], result, result.kinds[kind]);
+  }
+  return {
+    schema: SCHEMA_VERSION,
+    sessions: fileResults.length,
+    totals: {
+      calls: totals.calls,
+      wallSeconds: round(totals.wallSeconds, WALL_DECIMALS),
+      costUsd: round(totals.costUsd, COST_DECIMALS),
+    },
+    unpricedModels: [...unpriced].sort(),
+    bashWall: summarizeBashWall(
+      fileResults.flatMap((result) => result.bashCalls),
+    ),
+    kinds: KIND_NAMES.map((kind) => kindEntry(kind, accumulators[kind])),
+  };
+}
+
+/**
+ * Reads a subagent's type from the `.meta.json` Claude Code writes beside its transcript, so
+ * `agent-<id>.jsonl` reads `agent-<id>.meta.json`. Never throws.
+ *
+ * @param transcriptPath A subagent transcript's path, ending in `.jsonl`.
+ * @returns The `agentType` string, or `null` when the file is missing, does not parse, or has
+ * no string `agentType` field.
+ */
+export function readAgentType(transcriptPath: string): string | null {
+  if (!transcriptPath.endsWith('.jsonl')) return null;
+  try {
+    const meta: unknown = JSON.parse(
+      readFileSync(transcriptPath.replace(/\.jsonl$/, '.meta.json'), 'utf8'),
+    );
+    return isObject(meta) && typeof meta.agentType === 'string'
+      ? meta.agentType
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 function isObject(value: unknown): value is JsonObject {
@@ -245,90 +478,6 @@ function asArray(value: unknown): readonly unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
-const SCHEMA_VERSION = 'waste-audit@4';
-
-const CACHE_WRITE_5M_MULTIPLE = 1.25;
-const CACHE_WRITE_1H_MULTIPLE = 2;
-const TOKENS_PER_MILLION = 1_000_000;
-const COST_DECIMALS = 6;
-const WALL_DECIMALS = 3;
-
-/** A request-to-act gap shorter than this many calls is ordinary exploration. */
-const ASK_TO_ACT_MIN_CALLS = 8;
-/** Calls after a wireit skip line in which a log read counts as a re-check. */
-const WIREIT_FOLLOW_WINDOW = 3;
-/** A subagent transcript with fewer tool calls than this was not worth a spawn. */
-const SMALL_AGENT_MAX_CALLS = 5;
-/** Non-writing calls between the plan-project fire and the first plan write that count as waste. */
-const PLAN_READ_MIN_CALLS = 10;
-/** Bash calls after an empty recursive grep in which a same-pattern grep with matches counts as a retry. */
-const EMPTY_GREP_RETRY_WINDOW = 5;
-const EXIT_OK = 0;
-const EXIT_NO_INPUT = 2;
-/** A command shorter than this is too generic to match verbatim inside a report. */
-const MIN_VERBATIM_COMMAND_LENGTH = 12;
-const MILLISECONDS_PER_SECOND = 1000;
-const READ_KEY_SEPARATOR = '\u0000';
-
-const WRITE_TOOLS = new Set(['Write', 'Edit', 'NotebookEdit']);
-const REPORT_TOOLS = new Set(['Agent', 'Task', 'SendMessage']);
-const SPAWN_TOOLS = new Set(['Agent', 'Task']);
-/** A subagent's last call when it is one of these hands its result back and is not work. */
-const TERMINAL_TOOLS = new Set(['SubagentHandback', 'StructuredOutput']);
-/** The stable opening of the auto mode classifier's result for a Bash call it never ran. */
-const CLASSIFIER_NO_VERDICT =
-  'The server-side auto mode classifier gave no verdict';
-const HANDBACK_MARKER = '[Subagent hand-back]';
-/** A single `|` between pipeline stages, not the `||` of an or-list. */
-const PIPE = /(?<!\|)\|(?!\|)/;
-/** The diagnosis counter's test for a failing run's output. */
-const FAILED_RESULT =
-  /ℹ fail [1-9]|✖|^\s*not ok|\bFAIL\b|\b[1-9]\d* failed\b|error TS\d+|Exit code [1-9]|AssertionError/m;
-/** A line that names the failing test, so a rerun is not needed to find it. */
-const NAMED_FAILURE = /^\s*not ok|✖|\bFAIL\b/m;
-/** A Bash result with nothing in it, or Claude Code's placeholder for that. */
-const EMPTY_OUTPUT = /^\s*(?:\(Bash completed with no output\))?\s*$/;
-const GREP_TOKEN = /"[^"]*"|'[^']*'|\S+/g;
-const WIREIT_SKIP = /Already fresh|Restored from cache/;
-const LOG_READ_COMMAND = /\b(?:grep|rg|tail|cat|head)\b/;
-const LOG_TARGET = /\.log\b|\/tmp\//;
-/** A background task's output file, rewritten as the task runs, so reading it is not a re-check. */
-const TASK_OUTPUT_TARGET = /\.output\b|\/tasks\//;
-/** A command whose result can hold a wireit skip line. */
-const WIREIT_RUN_COMMAND =
-  /\bpnpm\b[^|;&\n]*\b(?:check|test|build|lint)\b|\bnpm run\b|\bwireit\b|verify-changed/;
-/** A Bash command that writes a file: in-place sed or perl, a redirect, tee, mv, cp, or a python or node heredoc that writes. */
-const BASH_EDIT =
-  /\bsed\s+(?:\S+\s+)*?-\S*i|\bperl\s+-\S*i|(?<![0-9&>])>>?\s*(?!&|\/dev\/null)[^\s>&]|\btee\b|(?:^|[\s;&|(])(?:mv|cp)\s+\S|\b(?:python3?|node)\b[^\n]*<<-?\s*['"]?\w+['"]?[\s\S]*(?:\.write|write_text|writeFile|appendFile|open\([^)]*['"][wa]\+?['"])/;
-const CHECK_COMMAND =
-  /(?:^|[\s&;|(])(?:pnpm|npx|vitest|tsc|eslint|prettier)(?:\s|$)|\bnpm run\b|\bnode --test\b|plan-lint|prose-lint/;
-const MUTATING_BASH =
-  /\bgit\s+(?:commit|push)\b|\bgh\s+(?:pr|issue)\s+(?:create|edit|comment)\b/;
-const ASK_PATTERN =
-  /\b(?:commit|push|edit|write|add|fix|implement|update|rename|delete|remove|rewrite|change|create|make|record|scaffold|apply)\b/i;
-const NOT_A_REQUEST_PREFIX =
-  /^\s*(?:<command-name>|<local-command|<task-notification>|<system-reminder>|\[Request interrupted)/;
-const PLAN_COMMAND = /<command-name>\/plan-project<\/command-name>/;
-const PLANS_PATH = '.claude/plans/';
-const SUBAGENT_PATH = /[\\/]subagents[\\/]/;
-const TASK_OUTPUT_PATH = /\/tasks\/[^/]+\.output$/;
-
-const KIND_RULES = {
-  'rerun-unchanged':
-    "A Bash check command whose normalized text equals an earlier one in the same transcript, with no Write, Edit, or NotebookEdit call and no non-check Bash call that edits a file (sed -i, perl -i, a > or >> redirect, tee, mv, cp, or a python3 or node heredoc that writes) between them. A call whose result opens with the auto mode classifier's no-verdict text never ran and counts as neither run, and a keepalive launched with run_in_background never counts.",
-  'reread-unchanged':
-    'A Read of a file_path already Read with the same offset and limit, with no Write, Edit, or NotebookEdit to that path between them. A compaction boundary clears the Read history, and a path matching /tasks/*.output never counts, since a background task rewrites it.',
-  'ask-to-act-gap': `In a main transcript, the calls between a user text message that asks for a change and the first Write, Edit, git commit or push, or gh pr or issue create, edit, or comment after it, when there are at least ${ASK_TO_ACT_MIN_CALLS} of them and no other user text message or compaction arrives first. A compaction summary or continuation message is not an ask.`,
-  'acceptance-rerun-after-report': `A Bash command whose text before its first pipe is at least ${MIN_VERBATIM_COMMAND_LENGTH} characters and appears verbatim in the last worker report, run after the report arrived and before the next Agent dispatch. A worker report is an Agent, Task, or SendMessage result, a task notification, or a ${HANDBACK_MARKER} message. Also a rerun of a check command, compared on its text before its first pipe, with no Write, Edit, or NotebookEdit since a failing run of it whose output held no not ok, ✖, or FAIL line.`,
-  'grep-after-wireit-skip': `A Bash grep, rg, tail, cat, or head over a log path within ${WIREIT_FOLLOW_WINDOW} calls after the result of a check command (pnpm check, test, build, or lint, npm run, wireit, verify-changed) that held a wireit skip line. A read of a path holding .output or /tasks/ never counts.`,
-  'small-agent': `A subagent transcript that made fewer than ${SMALL_AGENT_MAX_CALLS} tool calls, not counting a final SubagentHandback or StructuredOutput call. Each episode carries the agentType from the .meta.json beside the transcript, or null.`,
-  'plan-read-before-write': `In a transcript where plan-project hasPlanProjectFired, the non-writing calls between that fire and the first Write or Edit under ${PLANS_PATH}, when there are at least ${PLAN_READ_MIN_CALLS} of them.`,
-  'empty-grep-retry': `A recursive Bash grep, or any rg, whose output was empty, followed within ${EMPTY_GREP_RETRY_WINDOW} Bash calls by a grep or rg for the same pattern that returned output. Claude Code's grep honors ignore files and returns nothing when the search starts at or above a gitignored directory. The call counted is the empty one.`,
-};
-
-// Object.keys types as string[], and KIND_RULES is the one place the kind names are declared.
-export const KIND_NAMES = Object.keys(KIND_RULES) as KindName[];
-
 function byKind<TValue>(
   build: (kind: KindName) => TValue,
 ): Record<KindName, TValue> {
@@ -336,21 +485,6 @@ function byKind<TValue>(
     KIND_NAMES.map((kind) => [kind, build(kind)]),
   ) as Record<KindName, TValue>;
 }
-
-/** The correction rules `--ablate` turns off one at a time. */
-export const RULE_IDS = [
-  'compaction-ask',
-  'span-clock',
-  'terminal-handback',
-  'reread-reset',
-  'rerun-classifier-blocked',
-  'rerun-keepalive',
-  'acceptance-claims',
-];
-const ALL_RULES = 'all';
-/** The `ablation` entries in print order: each rule alone, then every rule at once. */
-export const ABLATION_IDS = [...RULE_IDS, ALL_RULES];
-const NO_RULES_OFF: ReadonlySet<string> = new Set<string>();
 
 function normalize(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
@@ -935,7 +1069,7 @@ function findGrepAfterWireitSkip({
 function parseGrepCommand(
   command: string,
 ): { pattern: string; isRecursive: boolean } | undefined {
-  const tokens = command.match(GREP_TOKEN) ?? [];
+  const tokens = command.match(grepToken) ?? [];
   const toolIndex = tokens.findIndex((token) => /^(?:grep|rg)$/.test(token));
   if (toolIndex === -1) return undefined;
   const isRipgrep = tokens[toolIndex] === 'rg';
@@ -969,10 +1103,10 @@ function findEmptyGrepRetry({
     return output !== undefined && !EMPTY_OUTPUT.test(output);
   }
   const episodes: Episode[] = [];
-  bashCalls.forEach(({ call, command }, position) => {
+  for (const [position, { call, command }] of bashCalls.entries()) {
     const grep = parseGrepCommand(command);
     if (!grep?.isRecursive || !outputOf.has(call.index) || hasOutput(call))
-      return;
+      continue;
     const followers = bashCalls.slice(
       position + 1,
       position + 1 + EMPTY_GREP_RETRY_WINDOW,
@@ -983,7 +1117,7 @@ function findEmptyGrepRetry({
         hasOutput(follower.call),
     );
     if (isRetried) episodes.push({ calls: [call], line: call.line });
-  });
+  }
   return episodes;
 }
 
@@ -1059,27 +1193,6 @@ function findPlanReadBeforeWrite({
   return [];
 }
 
-const CLAIM_ORDER: KindName[] = [
-  'acceptance-rerun-after-report',
-  'grep-after-wireit-skip',
-  'rerun-unchanged',
-  'reread-unchanged',
-  'plan-read-before-write',
-  'empty-grep-retry',
-  'ask-to-act-gap',
-];
-
-const FINDERS: Record<KindName, (context: FindContext) => Episode[]> = {
-  'rerun-unchanged': findRerunUnchanged,
-  'reread-unchanged': findRereadUnchanged,
-  'ask-to-act-gap': findAskToActGap,
-  'acceptance-rerun-after-report': findAcceptanceRerun,
-  'grep-after-wireit-skip': findGrepAfterWireitSkip,
-  'small-agent': findSmallAgent,
-  'plan-read-before-write': findPlanReadBeforeWrite,
-  'empty-grep-retry': findEmptyGrepRetry,
-};
-
 /** The session a transcript belongs to: a subagent's parent directory, else the file's own id. */
 function parentSessionId(fileName: string, isSubagent: boolean): string {
   const parts = fileName.split(/[\\/]/);
@@ -1127,7 +1240,7 @@ function findKinds(context: FindContext): Record<KindName, Episode[]> {
     ...CLAIM_ORDER,
     ...KIND_NAMES.filter((name) => !CLAIM_ORDER.includes(name)),
   ]) {
-    const episodes = FINDERS[kind](context);
+    const episodes = finders[kind](context);
     const claims = CLAIM_ORDER.includes(kind);
     found[kind] = claims ? keepUnclaimed(episodes, claimed) : episodes;
     if (claims)
@@ -1157,48 +1270,6 @@ function episodeFigures(
     outputTokens: sum('outputTokens'),
     costUsd: sum('cost'),
     ...(kind === 'small-agent' ? { agentType: episode.agentType } : {}),
-  };
-}
-
-/**
- * Classifies one transcript.
- *
- * @param text The transcript's JSONL text.
- * @param fileName The path as it should appear in pointers. A path with a `subagents`
- * segment marks a subagent transcript.
- * @param agentType The subagent's type, as `readAgentType` returns it. Each `small-agent`
- * episode carries it as `agentType`.
- * @param disabledRules The `RULE_IDS` to turn off, or `all` for every one. Empty runs every rule.
- * @returns Per-file totals and, per kind, the episodes with their attributed cost.
- */
-export function classify(
-  text: string,
-  fileName: string,
-  agentType: string | null = null,
-  disabledRules: ReadonlySet<string> = NO_RULES_OFF,
-): FileResult {
-  const off: ReadonlySet<string> = disabledRules.has(ALL_RULES)
-    ? new Set(RULE_IDS)
-    : disabledRules;
-  const unpriced = new Set<string>();
-  const isSubagent = SUBAGENT_PATH.test(fileName);
-  const bashCollector = createBashCallCollector({ isSubagent });
-  const parsed = parseTranscript(text, off, bashCollector);
-  const session = parentSessionId(fileName, isSubagent);
-  const bashCalls = bashCollector
-    .finish()
-    .map((bashCall) => ({ ...bashCall, session }));
-  attribute(parsed, unpriced);
-  const found = findKinds({ parsed, fileName, agentType, off });
-  const kinds = byKind((kind) =>
-    found[kind].map((episode) => episodeFigures(kind, episode, fileName)),
-  );
-  return {
-    fileName,
-    totals: sumTotals(parsed.calls),
-    kinds,
-    unpriced: [...unpriced],
-    bashCalls,
   };
 }
 
@@ -1288,63 +1359,6 @@ function kindEntry(kind: KindName, accumulator: Accumulator): KindSummary {
   };
 }
 
-/**
- * Folds per-file classifications into the `waste-audit@4` document. The `small-agent` kind
- * entry, and no other, carries `agentTypes`, one `{ agentType, count, calls, wallSeconds,
- * costUsd }` per distinct agent type with `null` as its own element, sorted by cost descending.
- */
-export function summarize(
-  fileResults: readonly FileResult[],
-): WasteAuditDocument {
-  const totals: Totals = { calls: 0, wallSeconds: 0, costUsd: 0 };
-  const unpriced = new Set<string>();
-  const accumulators = byKind(emptyAccumulator);
-  for (const result of fileResults) {
-    totals.calls += result.totals.calls;
-    totals.wallSeconds += result.totals.wallSeconds;
-    totals.costUsd += result.totals.costUsd;
-    for (const model of result.unpriced) unpriced.add(model);
-    for (const kind of KIND_NAMES)
-      addEpisodes(accumulators[kind], result, result.kinds[kind]);
-  }
-  return {
-    schema: SCHEMA_VERSION,
-    sessions: fileResults.length,
-    totals: {
-      calls: totals.calls,
-      wallSeconds: round(totals.wallSeconds, WALL_DECIMALS),
-      costUsd: round(totals.costUsd, COST_DECIMALS),
-    },
-    unpricedModels: [...unpriced].sort(),
-    bashWall: summarizeBashWall(
-      fileResults.flatMap((result) => result.bashCalls),
-    ),
-    kinds: KIND_NAMES.map((kind) => kindEntry(kind, accumulators[kind])),
-  };
-}
-
-/**
- * Reads a subagent's type from the `.meta.json` Claude Code writes beside its transcript, so
- * `agent-<id>.jsonl` reads `agent-<id>.meta.json`. Never throws.
- *
- * @param transcriptPath A subagent transcript's path, ending in `.jsonl`.
- * @returns The `agentType` string, or `null` when the file is missing, does not parse, or has
- * no string `agentType` field.
- */
-export function readAgentType(transcriptPath: string): string | null {
-  if (!transcriptPath.endsWith('.jsonl')) return null;
-  try {
-    const meta: unknown = JSON.parse(
-      readFileSync(transcriptPath.replace(/\.jsonl$/, '.meta.json'), 'utf8'),
-    );
-    return isObject(meta) && typeof meta.agentType === 'string'
-      ? meta.agentType
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Reads the path column of a baseline sessions list. */
 function parseSessionsList(text: string): string[] {
   return text
@@ -1367,9 +1381,6 @@ function ablatedFigures(entry: KindSummary): AblatedKind {
     pointers: entry.pointers,
   };
 }
-
-const USAGE =
-  'Usage: node waste-audit.ts [--ablate] [--sessions <sessions.txt>] [<transcript.jsonl> ...]';
 
 /** Reads the flags and the transcript paths, or undefined when `--sessions` has no file. */
 function parseArguments(

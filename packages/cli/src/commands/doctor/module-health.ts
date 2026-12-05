@@ -10,7 +10,7 @@ import type { CheckResult, Finding } from '@houserules/api';
 /**
  * Whether each installed module has what it needs to actually do its job.
  *
- * Iterates the REGISTRY, not the built-in `MODULES` array. `check` is public plugin API, so a
+ * Iterates the REGISTRY, not the built-in `builtInModules` array. `check` is public plugin API, so a
  * plugin that ships one has to be asked for it. Reading the built-ins alone silently ignored
  * every plugin's health check while the type surface advertised it.
  */

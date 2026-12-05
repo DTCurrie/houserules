@@ -20,6 +20,20 @@ import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+const USAGE = [
+  'usage: closeout.mjs checklist <workspace-dir>',
+  '       closeout.mjs closes <workspace-dir>',
+  '       closeout.mjs sources <markdown-file>',
+].join('\n');
+
+const PHASE_LINE =
+  /^- \[[ xX]\] \*\*Phase (\d+): (.+?)\*\* · Status: (.+?) · \[[^\]]*\]\(([^)]+)\)/;
+const CLOSES_LINE = /^\*\*Closes:\*\*(.*)$/;
+const CLOSES_VALUE = /^#\d+(?:\s*,\s*#\d+)*$/;
+
+const BULLET_PREFIX = '- ';
+const ACCEPTANCE_MARKER = 'Acceptance:';
+
 interface RunResult {
   status: 0 | 1 | 2;
   stdout: string;
@@ -32,17 +46,6 @@ interface RoadmapPhase {
   status: string;
   file: string;
 }
-
-const USAGE = [
-  'usage: closeout.mjs checklist <workspace-dir>',
-  '       closeout.mjs closes <workspace-dir>',
-  '       closeout.mjs sources <markdown-file>',
-].join('\n');
-
-const PHASE_LINE =
-  /^- \[[ xX]\] \*\*Phase (\d+): (.+?)\*\* · Status: (.+?) · \[[^\]]*\]\(([^)]+)\)/;
-const CLOSES_LINE = /^\*\*Closes:\*\*(.*)$/;
-const CLOSES_VALUE = /^#\d+(?:\s*,\s*#\d+)*$/;
 
 /** Reads each phase line of a ROADMAP, in order. */
 function parseRoadmap(markdown: string): RoadmapPhase[] {
@@ -101,9 +104,6 @@ function doneClause(markdown: string): string | null {
   }
   return null;
 }
-
-const BULLET_PREFIX = '- ';
-const ACCEPTANCE_MARKER = 'Acceptance:';
 
 /** The `## Steps` bullet items, each as its lines with wrapped continuations kept. */
 function stepItems(markdown: string): string[][] {

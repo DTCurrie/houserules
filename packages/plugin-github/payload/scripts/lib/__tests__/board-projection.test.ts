@@ -47,6 +47,10 @@ function issueItem(overrides: Partial<BoardItem> = {}): BoardItem {
   };
 }
 
+function contentItem(content: BoardItem['content']): BoardItem {
+  return { id: 'item-x', content, fieldValues: { nodes: [] } };
+}
+
 describe('fieldValue', () => {
   it('reads a text field by name', () => {
     const item = issueItem({
@@ -296,10 +300,6 @@ describe('fieldValue against a union member the query did not fully spread', () 
 });
 
 describe('projectBoardItems issueState', () => {
-  function contentItem(content: BoardItem['content']): BoardItem {
-    return { id: 'item-x', content, fieldValues: { nodes: [] } };
-  }
-
   it('carries OPEN for an open Issue', () => {
     const { entries } = projectBoardItems('backlog', [issueItem()]);
 

@@ -55,7 +55,12 @@ import {
   countSummaryWords,
 } from './lib/changeset-summary.mjs';
 
-const LEVELS = new Set(['none', 'patch', 'minor', 'major']);
+const LEVELS: ReadonlySet<string> = new Set([
+  'none',
+  'patch',
+  'minor',
+  'major',
+]);
 const OUTCOME_RECORD = '.claude/state/changesets.jsonl';
 const LEVEL_RANK: Record<string, number> = {
   none: 0,
@@ -79,6 +84,21 @@ interface Release {
 // Shape of the repo's own @changesets/write, resolved dynamically at runtime —
 // it is never a dependency of this package (see loadOfficialWrite).
 type ChangesetWriter = (changeset: Changeset, cwd: string) => Promise<string>;
+
+interface WriteOptions {
+  pkgArgs: string[];
+  summaryArg: string | undefined;
+  defaultLevel: string;
+  isEmpty: boolean;
+  amend: string | undefined;
+  absorb: string[];
+  chat: string | undefined;
+}
+
+interface Amendment {
+  amendTarget: string | undefined;
+  absorbTargets: string[];
+}
 
 // Falls back to @changesets/cli's own module context, because a strict layout like
 // pnpm's does not expose transitive deps at the root.
@@ -195,21 +215,6 @@ function mergeReleases(existing: Release[], incoming: Release[]): Release[] {
     if (!prior || entryRank > priorRank) byName.set(entry.name, entry);
   }
   return [...byName.values()];
-}
-
-interface WriteOptions {
-  pkgArgs: string[];
-  summaryArg: string | undefined;
-  defaultLevel: string;
-  isEmpty: boolean;
-  amend: string | undefined;
-  absorb: string[];
-  chat: string | undefined;
-}
-
-interface Amendment {
-  amendTarget: string | undefined;
-  absorbTargets: string[];
 }
 
 function parseOptions(argv: string[]): WriteOptions {

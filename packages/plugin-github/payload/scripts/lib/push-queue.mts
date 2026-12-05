@@ -19,6 +19,14 @@ import { ghErr, ghOk } from './gh.mjs';
 const CLOSED_BACKLOG_STATUS = 'Done';
 const SUPERSEDED_DECISION_STATUS = 'Superseded';
 
+/**
+ * How old a queued row written by another session must be before a session's end pushes it.
+ *
+ * A younger row may belong to a session that is still editing the entry, so it waits for that
+ * session's own end. The age is the release for a session that never ends cleanly.
+ */
+const OTHER_SESSION_ROW_RELEASE_MS = 24 * 60 * 60 * 1000;
+
 /** One line of either ledger, loosely typed because both shapes flow through this module. */
 export interface LedgerRecord {
   ts: string;
@@ -147,6 +155,241 @@ export interface BacklogState {
   closed: boolean;
   contentDirty: boolean;
   fileDirty: boolean;
+}
+
+export interface DecisionState {
+  file: string;
+  title: string;
+  content: string;
+  decided: string;
+  supersedesList: string[];
+  chat: string | null;
+  scope: string[];
+  under: string | null;
+  synced: boolean;
+  syncedItemId: string | undefined;
+  /**
+   * Whether a `mark-superseded` for this record already reached the board.
+   *
+   * Tracked separately from `synced`, which only says the item exists. A superseded decision
+   * carries two `synced` records, one for the draft that created it and one for the flip, and
+   * without telling them apart the flip is re-emitted on every push forever.
+   */
+  markedSuperseded: boolean;
+  contentDirty: boolean;
+  scopeDirty: boolean;
+  fileDirty: boolean;
+}
+
+/**
+ * Whether this entry was removed before any push ever reached the board.
+ *
+ * It has nothing on the board to close, so `backlogOpsFor` returns nothing for it and nothing can
+ * revive it, because `remove` has no inverse. It is dead weight in the ledger forever, and it is
+ * the whole of the ledger's unbounded growth: a repo that files and drops entries locally
+ * accumulates them at the rate it works.
+ *
+ * Deliberately NOT true of an entry whose close already landed, which is equally finished. That
+ * one has a board copy, so compaction defers to the index to confirm the copy exists before
+ * dropping the local record of it. An entry that never synced has no board copy to confirm, so
+ * the index can never say anything about it and waiting for confirmation keeps it forever.
+ */
+export function isRemovedBeforeSync(state: BacklogState): boolean {
+  return state.removed && !state.synced;
+}
+
+export function foldBacklog(
+  records: readonly LedgerRecord[],
+  index: readonly LedgerEntry[] = [],
+): {
+  entries: Map<string, BacklogState>;
+  order: string[];
+} {
+  const entries = new Map<string, BacklogState>();
+  const order: string[] = [];
+
+  for (const entry of index) {
+    entries.set(entry.id, backlogStateFromIndex(entry));
+    order.push(entry.id);
+  }
+
+  for (const r of records) {
+    if (r.action === 'add') {
+      entries.set(
+        r.id,
+        withBacklogSyncState(newBacklogState(r), entries.get(r.id)),
+      );
+      if (!order.includes(r.id)) order.push(r.id);
+      continue;
+    }
+    applyBacklogRecord(entries, r);
+  }
+
+  return { entries, order };
+}
+
+export function foldDecisions(
+  records: readonly LedgerRecord[],
+  index: readonly LedgerEntry[] = [],
+): {
+  entries: Map<string, DecisionState>;
+  order: string[];
+  pendingTargets: Map<string, string[]>;
+} {
+  const entries = new Map<string, DecisionState>();
+  const order: string[] = [];
+  const pendingTargets = new Map<string, string[]>();
+
+  for (const entry of index) {
+    entries.set(entry.id, decisionStateFromIndex(entry));
+    order.push(entry.id);
+  }
+
+  for (const r of records) {
+    if (r.action === 'decide' || r.action === 'supersede') {
+      entries.set(
+        r.id,
+        withDecisionSyncState(newDecisionState(r), entries.get(r.id)),
+      );
+      if (!order.includes(r.id)) order.push(r.id);
+      if (r.action === 'supersede') {
+        pendingTargets.set(r.id, r.supersedes ?? []);
+      }
+      continue;
+    }
+    applyDecisionRecord(entries, r);
+  }
+
+  return { entries, order, pendingTargets };
+}
+
+/**
+ * The operations one push should perform, in ledger order.
+ *
+ * Ledger order matters: a decision's `supersede` has to reach the board after the record it
+ * supersedes, or the `mark-superseded` op names an item that does not exist yet.
+ *
+ * @param backlog Every record from the backlog queue, in append order.
+ * @param decisions Every record from the decision queue, in append order.
+ * @param backlogIndex The board's own backlog entries, which seed state for anything already
+ *   synced. Empty means no index, which is a fresh clone and not an error.
+ * @param decisionsIndex The same for decisions.
+ */
+export function buildPushQueue(
+  backlog: readonly LedgerRecord[],
+  decisions: readonly LedgerRecord[],
+  backlogIndex: readonly LedgerEntry[] = [],
+  decisionsIndex: readonly LedgerEntry[] = [],
+): PushOp[] {
+  return [
+    ...buildBacklogQueue(backlog, backlogIndex),
+    ...buildDecisionsQueue(decisions, decisionsIndex),
+  ];
+}
+
+/**
+ * `ops` without any op for a held entry.
+ *
+ * A `mark-superseded` op is dropped when its successor is held too, since the flip names an
+ * entry the board does not have yet. Compaction reads the unfiltered queue, so a held entry
+ * still counts as pending and is never compacted away.
+ */
+export function withoutHeldEntries(
+  ops: readonly PushOp[],
+  held: ReadonlySet<string>,
+): PushOp[] {
+  return ops.filter(
+    (op) =>
+      !held.has(op.entryId) &&
+      !(op.op === 'mark-superseded' && held.has(op.successorId)),
+  );
+}
+
+/**
+ * The ids of every entry a session ending at `now` must leave queued.
+ *
+ * An entry is left queued when any row written after its last `synced` record fails
+ * {@link isPushableAtSessionEnd}. A push sends an entry's folded state, never one row, so one
+ * unpushable row holds the whole entry. A row before a `synced` record already reached the board.
+ * Feed the result to {@link withoutHeldEntries}.
+ */
+export function entriesLeftForOtherSessions(
+  records: readonly LedgerRecord[],
+  endingSession: string,
+  now: Date,
+): Set<string> {
+  const leftQueued = new Set<string>();
+  for (const record of records) {
+    if (record.action === 'synced') leftQueued.delete(record.id);
+    else if (!isPushableAtSessionEnd(record, endingSession, now))
+      leftQueued.add(record.id);
+  }
+  return leftQueued;
+}
+
+/**
+ * The board item id a `mark-superseded` op should flip, given what earlier ops in the same run
+ * have created.
+ *
+ * `op.itemId` is null when the superseded record is created earlier in this same queue, the
+ * ordinary case on a first push. `createdDraftItems` is the executor's running record of what
+ * each entry id landed as, so a null resolves against that instead of failing outright.
+ */
+export function resolveMarkSupersededItemId(
+  op: { itemId: string | null; entryId: string },
+  createdDraftItems: ReadonlyMap<string, string>,
+): GhResult<string> {
+  if (op.itemId !== null) return ghOk(op.itemId);
+  const created = createdDraftItems.get(op.entryId);
+  return created
+    ? ghOk(created)
+    : ghErr(
+        `cannot mark ${op.entryId} superseded: its item id is unknown, its create-draft failed earlier this run`,
+      );
+}
+
+/** One line per op, for `push --dry-run`. */
+export function describeOp(op: PushOp): string {
+  if (op.op === 'report-move') {
+    return op.issue === null
+      ? `report-move ${op.entryId}: decision cannot move to ${op.toSurface}`
+      : `report-move ${op.entryId}: add issue #${op.issue} to ${op.toSurface}`;
+  }
+  return `${op.op} ${op.entryId} (${op.kind}) -> ${op.surface}`;
+}
+
+/** Pending counts per ledger, without building the full queue. */
+export function summarizeQueue(ops: readonly PushOp[]): QueueSummary {
+  let backlogPending = 0;
+  let decisionsPending = 0;
+  for (const op of ops) {
+    if (op.op === 'report-move') continue;
+    if (op.kind === 'backlog') backlogPending++;
+    else decisionsPending++;
+  }
+  return { backlogPending, decisionsPending };
+}
+
+/**
+ * The `synced` record the executor appends once an operation lands.
+ *
+ * Its `action` is deliberately not one either ledger script's projection handles, so appending
+ * it changes nothing about how a surface renders. Confirm that before relying on it: both
+ * `projectBacklog` and `projectDecisions` fall through an unknown action.
+ */
+export function syncedRecord(
+  op: PushOp,
+  result: { issue?: number; itemId?: string },
+  timestamp: string,
+): Record<string, unknown> {
+  return {
+    action: 'synced',
+    id: op.entryId,
+    op: op.op,
+    ts: timestamp,
+    ...(result.issue !== undefined ? { issue: result.issue } : {}),
+    ...(result.itemId !== undefined ? { itemId: result.itemId } : {}),
+  };
 }
 
 function newBacklogState(r: LedgerRecord): BacklogState {
@@ -285,23 +528,6 @@ function backlogOpsFor(id: string, state: BacklogState): PushOp[] {
 }
 
 /**
- * Whether this entry was removed before any push ever reached the board.
- *
- * It has nothing on the board to close, so `backlogOpsFor` returns nothing for it and nothing can
- * revive it, because `remove` has no inverse. It is dead weight in the ledger forever, and it is
- * the whole of the ledger's unbounded growth: a repo that files and drops entries locally
- * accumulates them at the rate it works.
- *
- * Deliberately NOT true of an entry whose close already landed, which is equally finished. That
- * one has a board copy, so compaction defers to the index to confirm the copy exists before
- * dropping the local record of it. An entry that never synced has no board copy to confirm, so
- * the index can never say anything about it and waiting for confirmation keeps it forever.
- */
-export function isRemovedBeforeSync(state: BacklogState): boolean {
-  return state.removed && !state.synced;
-}
-
-/**
  * Every backlog entry's final state, in first-`add` order.
  *
  * Feeds `foldBacklog`, which is exported so compaction decides what to drop from the same fold
@@ -327,66 +553,12 @@ function backlogStateFromIndex(entry: LedgerEntry): BacklogState {
   };
 }
 
-export function foldBacklog(
-  records: readonly LedgerRecord[],
-  index: readonly LedgerEntry[] = [],
-): {
-  entries: Map<string, BacklogState>;
-  order: string[];
-} {
-  const entries = new Map<string, BacklogState>();
-  const order: string[] = [];
-
-  for (const entry of index) {
-    entries.set(entry.id, backlogStateFromIndex(entry));
-    order.push(entry.id);
-  }
-
-  for (const r of records) {
-    if (r.action === 'add') {
-      entries.set(
-        r.id,
-        withBacklogSyncState(newBacklogState(r), entries.get(r.id)),
-      );
-      if (!order.includes(r.id)) order.push(r.id);
-      continue;
-    }
-    applyBacklogRecord(entries, r);
-  }
-
-  return { entries, order };
-}
-
 function buildBacklogQueue(
   records: readonly LedgerRecord[],
   index: readonly LedgerEntry[],
 ): PushOp[] {
   const { entries, order } = foldBacklog(records, index);
   return order.flatMap((id) => backlogOpsFor(id, entries.get(id)!));
-}
-
-export interface DecisionState {
-  file: string;
-  title: string;
-  content: string;
-  decided: string;
-  supersedesList: string[];
-  chat: string | null;
-  scope: string[];
-  under: string | null;
-  synced: boolean;
-  syncedItemId: string | undefined;
-  /**
-   * Whether a `mark-superseded` for this record already reached the board.
-   *
-   * Tracked separately from `synced`, which only says the item exists. A superseded decision
-   * carries two `synced` records, one for the draft that created it and one for the flip, and
-   * without telling them apart the flip is re-emitted on every push forever.
-   */
-  markedSuperseded: boolean;
-  contentDirty: boolean;
-  scopeDirty: boolean;
-  fileDirty: boolean;
 }
 
 function newDecisionState(r: LedgerRecord): DecisionState {
@@ -543,41 +715,6 @@ function decisionStateFromIndex(entry: LedgerEntry): DecisionState {
   };
 }
 
-export function foldDecisions(
-  records: readonly LedgerRecord[],
-  index: readonly LedgerEntry[] = [],
-): {
-  entries: Map<string, DecisionState>;
-  order: string[];
-  pendingTargets: Map<string, string[]>;
-} {
-  const entries = new Map<string, DecisionState>();
-  const order: string[] = [];
-  const pendingTargets = new Map<string, string[]>();
-
-  for (const entry of index) {
-    entries.set(entry.id, decisionStateFromIndex(entry));
-    order.push(entry.id);
-  }
-
-  for (const r of records) {
-    if (r.action === 'decide' || r.action === 'supersede') {
-      entries.set(
-        r.id,
-        withDecisionSyncState(newDecisionState(r), entries.get(r.id)),
-      );
-      if (!order.includes(r.id)) order.push(r.id);
-      if (r.action === 'supersede') {
-        pendingTargets.set(r.id, r.supersedes ?? []);
-      }
-      continue;
-    }
-    applyDecisionRecord(entries, r);
-  }
-
-  return { entries, order, pendingTargets };
-}
-
 function buildDecisionsQueue(
   records: readonly LedgerRecord[],
   index: readonly LedgerEntry[],
@@ -589,56 +726,6 @@ function buildDecisionsQueue(
     ...markSupersededOps(entries, id, pendingTargets.get(id) ?? []),
   ]);
 }
-
-/**
- * The operations one push should perform, in ledger order.
- *
- * Ledger order matters: a decision's `supersede` has to reach the board after the record it
- * supersedes, or the `mark-superseded` op names an item that does not exist yet.
- *
- * @param backlog Every record from the backlog queue, in append order.
- * @param decisions Every record from the decision queue, in append order.
- * @param backlogIndex The board's own backlog entries, which seed state for anything already
- *   synced. Empty means no index, which is a fresh clone and not an error.
- * @param decisionsIndex The same for decisions.
- */
-export function buildPushQueue(
-  backlog: readonly LedgerRecord[],
-  decisions: readonly LedgerRecord[],
-  backlogIndex: readonly LedgerEntry[] = [],
-  decisionsIndex: readonly LedgerEntry[] = [],
-): PushOp[] {
-  return [
-    ...buildBacklogQueue(backlog, backlogIndex),
-    ...buildDecisionsQueue(decisions, decisionsIndex),
-  ];
-}
-
-/**
- * `ops` without any op for a held entry.
- *
- * A `mark-superseded` op is dropped when its successor is held too, since the flip names an
- * entry the board does not have yet. Compaction reads the unfiltered queue, so a held entry
- * still counts as pending and is never compacted away.
- */
-export function withoutHeldEntries(
-  ops: readonly PushOp[],
-  held: ReadonlySet<string>,
-): PushOp[] {
-  return ops.filter(
-    (op) =>
-      !held.has(op.entryId) &&
-      !(op.op === 'mark-superseded' && held.has(op.successorId)),
-  );
-}
-
-/**
- * How old a queued row written by another session must be before a session's end pushes it.
- *
- * A younger row may belong to a session that is still editing the entry, so it waits for that
- * session's own end. The age is the release for a session that never ends cleanly.
- */
-const OTHER_SESSION_ROW_RELEASE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Whether a session ending at `now` may push this row.
@@ -654,91 +741,4 @@ function isPushableAtSessionEnd(
 ): boolean {
   if (!record.chat || record.chat === endingSession) return true;
   return now.getTime() - Date.parse(record.ts) > OTHER_SESSION_ROW_RELEASE_MS;
-}
-
-/**
- * The ids of every entry a session ending at `now` must leave queued.
- *
- * An entry is left queued when any row written after its last `synced` record fails
- * {@link isPushableAtSessionEnd}. A push sends an entry's folded state, never one row, so one
- * unpushable row holds the whole entry. A row before a `synced` record already reached the board.
- * Feed the result to {@link withoutHeldEntries}.
- */
-export function entriesLeftForOtherSessions(
-  records: readonly LedgerRecord[],
-  endingSession: string,
-  now: Date,
-): Set<string> {
-  const leftQueued = new Set<string>();
-  for (const record of records) {
-    if (record.action === 'synced') leftQueued.delete(record.id);
-    else if (!isPushableAtSessionEnd(record, endingSession, now))
-      leftQueued.add(record.id);
-  }
-  return leftQueued;
-}
-
-/**
- * The board item id a `mark-superseded` op should flip, given what earlier ops in the same run
- * have created.
- *
- * `op.itemId` is null when the superseded record is created earlier in this same queue, the
- * ordinary case on a first push. `createdDraftItems` is the executor's running record of what
- * each entry id landed as, so a null resolves against that instead of failing outright.
- */
-export function resolveMarkSupersededItemId(
-  op: { itemId: string | null; entryId: string },
-  createdDraftItems: ReadonlyMap<string, string>,
-): GhResult<string> {
-  if (op.itemId !== null) return ghOk(op.itemId);
-  const created = createdDraftItems.get(op.entryId);
-  return created
-    ? ghOk(created)
-    : ghErr(
-        `cannot mark ${op.entryId} superseded: its item id is unknown, its create-draft failed earlier this run`,
-      );
-}
-
-/** One line per op, for `push --dry-run`. */
-export function describeOp(op: PushOp): string {
-  if (op.op === 'report-move') {
-    return op.issue === null
-      ? `report-move ${op.entryId}: decision cannot move to ${op.toSurface}`
-      : `report-move ${op.entryId}: add issue #${op.issue} to ${op.toSurface}`;
-  }
-  return `${op.op} ${op.entryId} (${op.kind}) -> ${op.surface}`;
-}
-
-/** Pending counts per ledger, without building the full queue. */
-export function summarizeQueue(ops: readonly PushOp[]): QueueSummary {
-  let backlogPending = 0;
-  let decisionsPending = 0;
-  for (const op of ops) {
-    if (op.op === 'report-move') continue;
-    if (op.kind === 'backlog') backlogPending++;
-    else decisionsPending++;
-  }
-  return { backlogPending, decisionsPending };
-}
-
-/**
- * The `synced` record the executor appends once an operation lands.
- *
- * Its `action` is deliberately not one either ledger script's projection handles, so appending
- * it changes nothing about how a surface renders. Confirm that before relying on it: both
- * `projectBacklog` and `projectDecisions` fall through an unknown action.
- */
-export function syncedRecord(
-  op: PushOp,
-  result: { issue?: number; itemId?: string },
-  timestamp: string,
-): Record<string, unknown> {
-  return {
-    action: 'synced',
-    id: op.entryId,
-    op: op.op,
-    ts: timestamp,
-    ...(result.issue !== undefined ? { issue: result.issue } : {}),
-    ...(result.itemId !== undefined ? { itemId: result.itemId } : {}),
-  };
 }

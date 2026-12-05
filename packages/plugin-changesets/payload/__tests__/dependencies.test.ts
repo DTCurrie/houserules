@@ -7,6 +7,18 @@ const EMITTED_SCRIPTS_DIR = fileURLToPath(
   new URL('../../payload-dist/scripts', import.meta.url),
 );
 
+/**
+ * No bare import is sanctioned here. Every cross-package dependency this plugin's
+ * scripts have reaches `@houserules/payload/*`, which `houserules-payload` rewrites to a
+ * relative `./lib/` specifier before emit, so none should survive as a bare name.
+ */
+const ALLOWED_BARE_IMPORTS: Record<string, string[]> = {};
+
+const allScripts = walk(EMITTED_SCRIPTS_DIR).filter((f) => f.endsWith('.mjs'));
+const topLevelScripts = readdirSync(EMITTED_SCRIPTS_DIR).filter((f) =>
+  f.endsWith('.mjs'),
+);
+
 function walk(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const full = join(dir, name);
@@ -29,18 +41,6 @@ function importAndExportSpecifiersOf(source: string): string[] {
   }
   return out;
 }
-
-/**
- * No bare import is sanctioned here. Every cross-package dependency this plugin's
- * scripts have reaches `@houserules/payload/*`, which `houserules-payload` rewrites to a
- * relative `./lib/` specifier before emit, so none should survive as a bare name.
- */
-const ALLOWED_BARE_IMPORTS: Record<string, string[]> = {};
-
-const allScripts = walk(EMITTED_SCRIPTS_DIR).filter((f) => f.endsWith('.mjs'));
-const topLevelScripts = readdirSync(EMITTED_SCRIPTS_DIR).filter((f) =>
-  f.endsWith('.mjs'),
-);
 
 describe('the emitted payload script tree', () => {
   it('has scripts to check', () => {

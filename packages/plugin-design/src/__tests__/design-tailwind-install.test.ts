@@ -36,6 +36,16 @@ function addModuleToManifest(root: string, moduleId: string): void {
   });
 }
 
+function moduleTokenFindings(root: string): string[] {
+  return runDoctorJson(root)
+    .findings!.map((finding) => finding.msg)
+    .filter(
+      (msg) =>
+        msg.startsWith('design: ') &&
+        msg.includes('.claude/design/tokens.json'),
+    );
+}
+
 describe('design-tailwind install', () => {
   it('installs the three Tailwind libs the query and audit scripts import', () => {
     const root = useInstalledRepo('pnpm-monorepo', {
@@ -136,16 +146,6 @@ describe('update after adding design-tailwind to an install with a token file', 
 });
 
 describe('doctor on a design-tailwind install', () => {
-  function moduleTokenFindings(root: string): string[] {
-    return runDoctorJson(root)
-      .findings!.map((finding) => finding.msg)
-      .filter(
-        (msg) =>
-          msg.startsWith('design: ') &&
-          msg.includes('.claude/design/tokens.json'),
-      );
-  }
-
   it('does not warn about the absent token file, since the theme is the token source', () => {
     const root = useInstalledRepo('pnpm-monorepo', {
       modules: 'design/design,design/design-tailwind',

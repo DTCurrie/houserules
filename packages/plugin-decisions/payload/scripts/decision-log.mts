@@ -71,51 +71,18 @@ import {
   unknownAreaMessage,
 } from '@houserules/payload/entry-ledger';
 
-function requireRepoRoot(): string {
-  const root = repoRootSafe();
-  if (root === null) {
-    console.error(
-      'decision-log.mjs requires a git work tree. Run it from inside a git repository.',
-    );
-    process.exit(0);
-  }
-  return root;
-}
-
 const REPO_ROOT = requireRepoRoot();
-const CONFIG = loadConfigSafe();
-const LEDGER_DIR = ledgerDir(REPO_ROOT, CONFIG.ledgers?.dir);
-const LOG_FILE = ledgerPath(REPO_ROOT, 'decisions', CONFIG.ledgers?.dir);
+const config = loadConfigSafe();
+const LEDGER_DIR = ledgerDir(REPO_ROOT, config.ledgers?.dir);
+const LOG_FILE = ledgerPath(REPO_ROOT, 'decisions', config.ledgers?.dir);
 const SURFACE = 'DECISIONS.md';
 
-function resolveSurfaceFile(fileArg?: string): string {
-  return resolveSurfaceArg(
-    REPO_ROOT,
-    LEDGER_DIR,
-    SURFACE,
-    CONFIG.targets ?? [],
-    fileArg,
-  );
-}
-
-/**
- * Rejects an `<area>` argument that names neither a configured target nor an existing surface,
- * before the caller resolves or writes anywhere.
- */
-function requireKnownArea(arg: string | undefined): void {
-  const message = unknownAreaMessage(
-    arg,
-    SURFACE,
-    CONFIG.targets ?? [],
-    areaNamesOf(allSurfaceFiles(), LEDGER_DIR, SURFACE, CONFIG.targets ?? []),
-  );
-  if (message) fail(message);
-}
-
-/** The synced entries cached locally, or none for a fresh clone that has never pulled. */
-function decisionsIndexEntries(): LedgerEntry[] {
-  return loadIndex(LEDGER_DIR, 'decisions')?.entries ?? [];
-}
+const argv = process.argv.slice(2);
+const chatFlag = takeChatFlag(argv);
+const underFlag = takeFlag(argv, 'under');
+const supersedesFlag = takeFlag(argv, 'supersedes');
+const scopeFlag = takeFlag(argv, 'scope');
+const [action, ...rest] = argv;
 
 interface DecisionRecord {
   ts: string;
@@ -145,6 +112,46 @@ interface DecisionEntry {
 interface Projection {
   entries: Map<string, DecisionEntry>;
   superseded: Set<string>;
+}
+
+function requireRepoRoot(): string {
+  const root = repoRootSafe();
+  if (root === null) {
+    console.error(
+      'decision-log.mjs requires a git work tree. Run it from inside a git repository.',
+    );
+    process.exit(0);
+  }
+  return root;
+}
+
+function resolveSurfaceFile(fileArg?: string): string {
+  return resolveSurfaceArg(
+    REPO_ROOT,
+    LEDGER_DIR,
+    SURFACE,
+    config.targets ?? [],
+    fileArg,
+  );
+}
+
+/**
+ * Rejects an `<area>` argument that names neither a configured target nor an existing surface,
+ * before the caller resolves or writes anywhere.
+ */
+function requireKnownArea(arg: string | undefined): void {
+  const message = unknownAreaMessage(
+    arg,
+    SURFACE,
+    config.targets ?? [],
+    areaNamesOf(allSurfaceFiles(), LEDGER_DIR, SURFACE, config.targets ?? []),
+  );
+  if (message) fail(message);
+}
+
+/** The synced entries cached locally, or none for a fresh clone that has never pulled. */
+function decisionsIndexEntries(): LedgerEntry[] {
+  return loadIndex(LEDGER_DIR, 'decisions')?.entries ?? [];
 }
 
 /**
@@ -306,6 +313,19 @@ function normalizeScopePath(p: string): string {
  * The reverse direction matters too: asking about a directory should surface a decision
  * scoped to one file inside it, since that decision still constrains work in that area.
  */
+function scopeOverlapsAnyQuery(
+  scope: readonly string[],
+  queries: readonly string[],
+): boolean {
+  for (const path of scope) {
+    const recorded = normalizeScopePath(path);
+    for (const query of queries) {
+      if (scopesOverlap(recorded, query)) return true;
+    }
+  }
+  return false;
+}
+
 function scopesOverlap(recorded: string, queried: string): boolean {
   if (recorded === queried) return true;
   return (
@@ -374,7 +394,7 @@ function validatePrefix(prefix: string): void {
 }
 
 function decisionHeader(file: string): string {
-  const name = surfaceScope(file, SURFACE, CONFIG.targets);
+  const name = surfaceScope(file, SURFACE, config.targets);
   return `# Decisions — ${name}\n\nAppend-only decision log. Add entries via \`.claude/scripts/decision-log.mjs\`.\n\n`;
 }
 
@@ -424,7 +444,7 @@ function projectFileEntries(file: string): {
   const relFile = normalizeSurfaceRef(
     surfaceRelFile(LEDGER_DIR, file),
     SURFACE,
-    CONFIG.targets ?? [],
+    config.targets ?? [],
   );
   const { entries: allEntries, superseded } = projectDecisions(
     decisionsIndexEntries(),
@@ -432,7 +452,7 @@ function projectFileEntries(file: string): {
   );
   const entries = [...allEntries.values()].filter(
     (entry) =>
-      normalizeSurfaceRef(entry.file, SURFACE, CONFIG.targets ?? []) ===
+      normalizeSurfaceRef(entry.file, SURFACE, config.targets ?? []) ===
       relFile,
   );
   return { entries, superseded, supersededBy: supersededByOf(allEntries) };
@@ -455,7 +475,7 @@ function allSurfaceFiles(): string[] {
     LEDGER_DIR,
     SURFACE,
     [...entries.values()].map((entry) => entry.file),
-    CONFIG.targets ?? [],
+    config.targets ?? [],
   );
 }
 
@@ -524,7 +544,7 @@ function rerenderFile(
   }
   // After the drop guard, never before it. An undeclared area losing its last entry is residue,
   // but a file on disk carrying entries the ledger cannot account for is still a refusal.
-  if (surfaceIsResidue(file, SURFACE, entries.length, CONFIG.targets ?? [])) {
+  if (surfaceIsResidue(file, SURFACE, entries.length, config.targets ?? [])) {
     rmSync(file, { force: true });
     return;
   }
@@ -563,13 +583,6 @@ function usage() {
     ].join('\n'),
   );
 }
-
-const argv = process.argv.slice(2);
-const chatFlag = takeChatFlag(argv);
-const underFlag = takeFlag(argv, 'under');
-const supersedesFlag = takeFlag(argv, 'supersedes');
-const scopeFlag = takeFlag(argv, 'scope');
-const [action, ...rest] = argv;
 
 switch (action) {
   case 'decide': {
@@ -916,11 +929,7 @@ switch (action) {
     );
     const queries = paths.map(normalizeScopePath);
     for (const entry of entries.values()) {
-      if (
-        entry.scope.some((p) =>
-          queries.some((q) => scopesOverlap(normalizeScopePath(p), q)),
-        )
-      )
+      if (scopeOverlapsAnyQuery(entry.scope, queries))
         printEntryLine(entry, superseded, 0);
     }
     const stale = staleScopes(entries, superseded);

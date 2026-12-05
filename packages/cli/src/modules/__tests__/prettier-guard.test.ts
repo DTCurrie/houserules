@@ -13,21 +13,34 @@ import { join } from 'node:path';
 
 import { useInstalledRepo, treeHash } from '#test/repo';
 import { makeAnswers, makeCtx, makeRegistry } from '#test/ctx-builder';
-import { buildPlan, MODULES } from '../../plan.js';
+import { buildPlan, builtInModules } from '../../plan.js';
 import { prettierGuardActions } from '../prettier-guard.js';
 
-describe('the .prettierignore block against the enabled module set', () => {
-  function plansTheBlock(moduleIds: string[]): boolean {
-    const actions = buildPlan(
-      makeCtx({ prettier: true }),
-      makeAnswers({ moduleIds }),
-      makeRegistry(MODULES),
-    );
-    return actions.some(
-      (a) => a.kind === 'region' && a.dest === '.prettierignore',
-    );
-  }
+const require = createRequire(import.meta.url);
+const PRETTIER_CLI = require.resolve('prettier/bin/prettier.cjs');
 
+function plansTheBlock(moduleIds: string[]): boolean {
+  const actions = buildPlan(
+    makeCtx({ prettier: true }),
+    makeAnswers({ moduleIds }),
+    makeRegistry(builtInModules),
+  );
+  return actions.some(
+    (a) => a.kind === 'region' && a.dest === '.prettierignore',
+  );
+}
+
+function adviseTexts(
+  actions: ReturnType<typeof prettierGuardActions>,
+): string[] {
+  return actions
+    .filter(
+      (a): a is Extract<typeof a, { kind: 'advise' }> => a.kind === 'advise',
+    )
+    .map((a) => a.text);
+}
+
+describe('the .prettierignore block against the enabled module set', () => {
   it('plans the block with lint-fix disabled, since a prettier repo with no fix script still needs it', () => {
     expect(plansTheBlock(['core']), '.prettierignore block planned').toBe(true);
   });
@@ -36,7 +49,7 @@ describe('the .prettierignore block against the enabled module set', () => {
     const actions = buildPlan(
       makeCtx({ prettier: true }),
       makeAnswers({ moduleIds: ['core', 'lint-fix'] }),
-      makeRegistry(MODULES),
+      makeRegistry(builtInModules),
     );
 
     const blocks = actions.filter(
@@ -45,9 +58,6 @@ describe('the .prettierignore block against the enabled module set', () => {
     expect(blocks).toHaveLength(1);
   });
 });
-
-const require = createRequire(import.meta.url);
-const PRETTIER_CLI = require.resolve('prettier/bin/prettier.cjs');
 
 describe('prettierGuardActions, .prettierignore protection', () => {
   it('plans a region action for the .prettierignore block when the repo has prettier', () => {
@@ -122,16 +132,6 @@ describe('prettierGuardActions, eslint flat config advisory', () => {
     root = mkdtempSync(join(tmpdir(), 'lint-fix-eslint-'));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   });
-
-  function adviseTexts(
-    actions: ReturnType<typeof prettierGuardActions>,
-  ): string[] {
-    return actions
-      .filter(
-        (a): a is Extract<typeof a, { kind: 'advise' }> => a.kind === 'advise',
-      )
-      .map((a) => a.text);
-  }
 
   it('advises the ignores entry to paste when an eslint flat config exists at the root', () => {
     writeFileSync(join(root, 'eslint.config.js'), 'export default [];\n');

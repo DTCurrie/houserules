@@ -21,7 +21,11 @@ export const PRETTIERIGNORE_REGION: RegionSpec = {
 // `region` (only the marker span is hashed, not the file) are deliberately excluded, which
 // is also why `.claude/settings.json` never appears: it is a `merge-settings` action, not
 // tracked by whole-file hash at all, so formatting it costs nothing.
-const HASH_TRACKED_KINDS = new Set(['copy', 'write', 'body']);
+const HASH_TRACKED_KINDS: ReadonlySet<string> = new Set([
+  'copy',
+  'write',
+  'body',
+]);
 
 const KIT_MANIFEST = '.claude/houserules.manifest.json';
 
@@ -31,6 +35,57 @@ const KIT_MANIFEST = '.claude/houserules.manifest.json';
 // inside it are the user's. A repo whose prettier config disagrees with that style would
 // otherwise get churn on every run, undone by the next write.
 const KIT_CONFIG = '.claude/houserules.config.json';
+
+// Flat config is a JavaScript module, not data, so houserules cannot safely splice an
+// `ignores` entry into it. An `advise` line is the only option, and none of these
+// filenames are distinguished, so any one existing means we hand the user the entry.
+const ESLINT_FLAT_CONFIG_FILES = [
+  'eslint.config.js',
+  'eslint.config.mjs',
+  'eslint.config.cjs',
+  'eslint.config.ts',
+];
+
+/**
+ * Keeps the host repo's formatter off the files houserules tracks by hash.
+ *
+ * `actions` must be the full plan, every enabled module's actions, not just this module's
+ * own. The block protects whatever the plan actually writes under `.claude/`, so a
+ * caller that has not yet collected every module's actions would derive an incomplete
+ * block.
+ *
+ * Part of `core` rather than of `lint-fix`, even though `lint-fix`'s Stop hook is the most
+ * common way the formatter gets dragged across `.claude/`. The fragility belongs to the
+ * install, not to that hook. A repo with prettier and no fix script still needs the block,
+ * and `lint-fix` does not even enable itself there.
+ */
+export function prettierGuardActions(ctx: Ctx, actions: Action[]): Action[] {
+  const result: Action[] = [];
+  const subtrees = protectedSubtrees(actions);
+
+  // A repo with no prettier must not gain a .prettierignore it never had.
+  if (ctx.prettier) {
+    result.push({
+      kind: 'region',
+      dest: '.prettierignore',
+      body: prettierignoreBody(subtrees),
+      region: PRETTIERIGNORE_REGION,
+      module: 'core',
+      reason:
+        'protects kit-owned files from a repo-wide `prettier --write` (content outside the markers is never touched)',
+    });
+  }
+
+  if (hasEslintFlatConfig(ctx.root)) {
+    result.push({
+      kind: 'advise',
+      text: eslintIgnoresAdvice(subtrees),
+      module: 'core',
+    });
+  }
+
+  return result;
+}
 
 /**
  * The `.claude/` subtrees the given plan actually writes and tracks by content hash, plus
@@ -78,57 +133,6 @@ function eslintIgnoresAdvice(subtrees: string[]): string {
   return `eslint flat config is JavaScript, so houserules cannot edit it for you. Add this to your config's \`ignores\`: [${globs.join(', ')}].`;
 }
 
-// Flat config is a JavaScript module, not data, so houserules cannot safely splice an
-// `ignores` entry into it. An `advise` line is the only option, and none of these
-// filenames are distinguished, so any one existing means we hand the user the entry.
-const ESLINT_FLAT_CONFIG_FILES = [
-  'eslint.config.js',
-  'eslint.config.mjs',
-  'eslint.config.cjs',
-  'eslint.config.ts',
-];
-
 function hasEslintFlatConfig(root: string): boolean {
   return ESLINT_FLAT_CONFIG_FILES.some((name) => existsSync(join(root, name)));
-}
-
-/**
- * Keeps the host repo's formatter off the files houserules tracks by hash.
- *
- * `actions` must be the full plan, every enabled module's actions, not just this module's
- * own. The block protects whatever the plan actually writes under `.claude/`, so a
- * caller that has not yet collected every module's actions would derive an incomplete
- * block.
- *
- * Part of `core` rather than of `lint-fix`, even though `lint-fix`'s Stop hook is the most
- * common way the formatter gets dragged across `.claude/`. The fragility belongs to the
- * install, not to that hook. A repo with prettier and no fix script still needs the block,
- * and `lint-fix` does not even enable itself there.
- */
-export function prettierGuardActions(ctx: Ctx, actions: Action[]): Action[] {
-  const result: Action[] = [];
-  const subtrees = protectedSubtrees(actions);
-
-  // A repo with no prettier must not gain a .prettierignore it never had.
-  if (ctx.prettier) {
-    result.push({
-      kind: 'region',
-      dest: '.prettierignore',
-      body: prettierignoreBody(subtrees),
-      region: PRETTIERIGNORE_REGION,
-      module: 'core',
-      reason:
-        'protects kit-owned files from a repo-wide `prettier --write` (content outside the markers is never touched)',
-    });
-  }
-
-  if (hasEslintFlatConfig(ctx.root)) {
-    result.push({
-      kind: 'advise',
-      text: eslintIgnoresAdvice(subtrees),
-      module: 'core',
-    });
-  }
-
-  return result;
 }

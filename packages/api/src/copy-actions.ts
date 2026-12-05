@@ -85,7 +85,7 @@ export function createPayloadBuilders(payloadRoot: string): PayloadBuilders {
   }
 
   return {
-    script(module, name, reason) {
+    script: (module, name, reason) => {
       return {
         kind: 'copy',
         src: at('scripts', name),
@@ -96,7 +96,7 @@ export function createPayloadBuilders(payloadRoot: string): PayloadBuilders {
       };
     },
 
-    lib(module, name) {
+    lib: (module, name) => {
       return {
         kind: 'copy',
         src: at('scripts', 'lib', name),
@@ -106,7 +106,7 @@ export function createPayloadBuilders(payloadRoot: string): PayloadBuilders {
       };
     },
 
-    skill(module, name, reason) {
+    skill: (module, name, reason) => {
       return {
         kind: 'copy',
         src: at('skills', name, 'SKILL.md'),
@@ -116,7 +116,7 @@ export function createPayloadBuilders(payloadRoot: string): PayloadBuilders {
       };
     },
 
-    agent(module, name, reason) {
+    agent: (module, name, reason) => {
       return {
         kind: 'copy',
         src: at('agents', `${name}.md`),
@@ -126,7 +126,7 @@ export function createPayloadBuilders(payloadRoot: string): PayloadBuilders {
       };
     },
 
-    rule(module, name, reason, appendBody) {
+    rule: (module, name, reason, appendBody) => {
       const action: BodyAction = {
         kind: 'body',
         src: at('rules', `${name}.md`),
@@ -138,7 +138,7 @@ export function createPayloadBuilders(payloadRoot: string): PayloadBuilders {
       return action;
     },
 
-    reference(module, name, reason, appendBody) {
+    reference: (module, name, reason, appendBody) => {
       const action: CopyAction = {
         kind: 'copy',
         src: at('reference', `${name}.md`),
@@ -150,7 +150,7 @@ export function createPayloadBuilders(payloadRoot: string): PayloadBuilders {
       return action;
     },
 
-    template(module, rel, reason = 'reference template') {
+    template: (module, rel, reason = 'reference template') => {
       return {
         kind: 'copy',
         src: at('templates', ...rel.split('/')),
@@ -160,7 +160,7 @@ export function createPayloadBuilders(payloadRoot: string): PayloadBuilders {
       };
     },
 
-    mcp(module, server, transport, reason) {
+    mcp: (module, server, transport, reason) => {
       return {
         kind: 'copy',
         src: at('mcp', `${server}.${transport}.json`),
@@ -170,7 +170,7 @@ export function createPayloadBuilders(payloadRoot: string): PayloadBuilders {
       };
     },
 
-    file({ module, srcRel, dest, reason, mode }) {
+    file: ({ module, srcRel, dest, reason, mode }) => {
       const action: CopyAction = {
         kind: 'copy',
         src: at(...srcRel.split('/')),

@@ -36,6 +36,25 @@ const DECLINED = [
   '"Name both the old and the new name when renaming or deprecating" — needs the diff\'s meaning',
 ];
 
+const HEADING_RE = /^(#{1,6})\s+(.*)$/;
+
+const BANNED_PHRASES = ['updated the package', 'tests pass'];
+
+const CHANGELOG_HEADING_RE = /^#{1,6}\s*(changelog|files changed)\s*$/i;
+const DIFFSTAT_LINE_RE = /\|\s*\d+\s*[+-]+\s*$/;
+const DIFFSTAT_SUMMARY_RE = /^\s*\d+ files? changed\b/i;
+
+const NON_LAYER_HEADINGS: ReadonlySet<string> = new Set([
+  'why?',
+  'why',
+  'testing',
+]);
+
+interface FenceResult {
+  body: string;
+  findings: Finding[];
+}
+
 /**
  * The repo's default branch, for `pr-description`'s "Default `<base>` to the repo's main
  * branch when the argument is absent." Prefers the remote's HEAD, then falls back to
@@ -66,11 +85,6 @@ export function resolveDefaultBase(cwd: string = process.cwd()): string {
     }
   }
   return 'main';
-}
-
-interface FenceResult {
-  body: string;
-  findings: Finding[];
 }
 
 /**
@@ -108,8 +122,6 @@ export function extractFence(output: string): FenceResult {
   }
   return { body: inner!, findings };
 }
-
-const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 
 /**
  * `## Summary`/`## Description` wrapper headings, non-`###` section headings, a Testing
@@ -188,8 +200,6 @@ export function checkStructure(body: string): Finding[] {
   return findings;
 }
 
-const BANNED_PHRASES = ['updated the package', 'tests pass'];
-
 /** "Never 'updated the package'" and "'Tests pass' is not enough", as literal phrase matches. */
 export function checkBannedPhrases(body: string): Finding[] {
   const findings: Finding[] = [];
@@ -211,10 +221,6 @@ export function checkBannedPhrases(body: string): Finding[] {
   return findings;
 }
 
-const CHANGELOG_HEADING_RE = /^#{1,6}\s*(changelog|files changed)\s*$/i;
-const DIFFSTAT_LINE_RE = /\|\s*\d+\s*[+-]+\s*$/;
-const DIFFSTAT_SUMMARY_RE = /^\s*\d+ files? changed\b/i;
-
 /** A candidate finder for "No auto-generated changelogs, file lists, or diff stats." */
 export function checkChangelogPattern(body: string): Finding[] {
   const findings: Finding[] = [];
@@ -232,17 +238,6 @@ export function checkChangelogPattern(body: string): Finding[] {
     });
   });
   return findings;
-}
-
-function testingSectionText(body: string): string | null {
-  const lines = body.split('\n');
-  const startIndex = lines.findIndex((line) =>
-    /^###\s+testing\s*$/i.test(line.trim()),
-  );
-  if (startIndex === -1) return null;
-  const rest = lines.slice(startIndex + 1);
-  const endIndex = rest.findIndex((line) => HEADING_RE.test(line));
-  return (endIndex === -1 ? rest : rest.slice(0, endIndex)).join('\n');
 }
 
 /** "Use this repo's own verify commands." Errors when Testing quotes none of them. */
@@ -265,8 +260,6 @@ export function checkVerifyCommands(
   ];
 }
 
-const NON_LAYER_HEADINGS = new Set(['why?', 'why', 'testing']);
-
 /**
  * "Use the architecture layers this repo actually has... Do not import a layer vocabulary
  * from another repo." A candidate finder: flags an `###` section heading that names none of
@@ -275,16 +268,13 @@ const NON_LAYER_HEADINGS = new Set(['why?', 'why', 'testing']);
 export function checkLayerHeadings(body: string, targets: string[]): Finding[] {
   const findings: Finding[] = [];
   const normalizedTargets = targets.map((t) => t.toLowerCase());
-  body.split('\n').forEach((line, index) => {
+  for (const [index, line] of body.split('\n').entries()) {
     const match = line.match(HEADING_RE);
-    if (!match || match[1]!.length !== 3) return;
+    if (!match || match[1]!.length !== 3) continue;
     const text = match[2]!.trim();
     const lower = text.toLowerCase();
-    if (NON_LAYER_HEADINGS.has(lower)) return;
-    const recognized = normalizedTargets.some(
-      (t) => lower.includes(t) || t.includes(lower),
-    );
-    if (recognized) return;
+    if (NON_LAYER_HEADINGS.has(lower)) continue;
+    if (namesAnyTarget(lower, normalizedTargets)) continue;
     findings.push({
       rule: 'pr-description/unrecognized-layer-heading',
       level: 'warn',
@@ -292,8 +282,26 @@ export function checkLayerHeadings(body: string, targets: string[]): Finding[] {
       line: index + 1,
       msg: `"${text}" matches none of this repo's configured targets. Confirm it names a real layer.`,
     });
-  });
+  }
   return findings;
+}
+
+function testingSectionText(body: string): string | null {
+  const lines = body.split('\n');
+  const startIndex = lines.findIndex((line) =>
+    /^###\s+testing\s*$/i.test(line.trim()),
+  );
+  if (startIndex === -1) return null;
+  const rest = lines.slice(startIndex + 1);
+  const endIndex = rest.findIndex((line) => HEADING_RE.test(line));
+  return (endIndex === -1 ? rest : rest.slice(0, endIndex)).join('\n');
+}
+
+function namesAnyTarget(heading: string, targets: readonly string[]): boolean {
+  for (const target of targets) {
+    if (heading.includes(target) || target.includes(heading)) return true;
+  }
+  return false;
 }
 
 function main(): void {

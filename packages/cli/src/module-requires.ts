@@ -21,13 +21,30 @@ export interface RequirementClosure {
 
 /** Inputs to {@link closeRequirements} beyond the registry and the selected set. */
 export interface CloseRequirementsOptions {
+  /** `ctx.packageManager?.name`, for the install command an unmet requirement prints. */
+  packageManager?: string;
   /**
    * Resolves option selections for a module set, so a selected option value's requirements
    * count. Pass `(ids) => resolveModuleOptions(registry, ids, persisted, overrides)`.
    */
   moduleOptions: (moduleIds: string[]) => Record<string, string[]>;
-  /** `ctx.packageManager?.name`, for the install command an unmet requirement prints. */
-  packageManager?: string;
+}
+
+/** What a command's module selection settles to once requirements are closed. */
+export interface ClosedSelection {
+  closure: RequirementClosure;
+  /** Option selections for every module in `closure.moduleIds`, the added ones included. */
+  moduleOptions: Record<string, string[]>;
+}
+
+/** The option sources and package manager every command closes a selection with. */
+export interface SelectionSource {
+  /** `moduleOptions` from `.claude/houserules.config.json`. */
+  persisted: Record<string, string[]> | undefined;
+  /** Selections made this run, by flag or prompt. They win over `persisted`. */
+  chosen: Record<string, string[]>;
+  /** `ctx.packageManager?.name`. */
+  packageManager: string | undefined;
 }
 
 /**
@@ -53,23 +70,6 @@ export function withdrawnModuleIds(modulesFlag: string | undefined): string[] {
     .map((token) => token.trim())
     .filter((token) => token.startsWith('-'))
     .map((token) => token.slice(1));
-}
-
-/** What a command's module selection settles to once requirements are closed. */
-export interface ClosedSelection {
-  closure: RequirementClosure;
-  /** Option selections for every module in `closure.moduleIds`, the added ones included. */
-  moduleOptions: Record<string, string[]>;
-}
-
-/** The option sources and package manager every command closes a selection with. */
-export interface SelectionSource {
-  /** `moduleOptions` from `.claude/houserules.config.json`. */
-  persisted: Record<string, string[]> | undefined;
-  /** Selections made this run, by flag or prompt. They win over `persisted`. */
-  chosen: Record<string, string[]>;
-  /** `ctx.packageManager?.name`. */
-  packageManager: string | undefined;
 }
 
 /**
@@ -150,37 +150,6 @@ export function closeRequirements(
   };
 }
 
-/** The registered module that meets `requirement`, preferring one already selected. */
-function pickSupplier(
-  registry: Registry,
-  selected: ReadonlySet<string>,
-  requirer: RegisteredModule,
-  requirement: ModuleRequirement,
-  packageManager: string | undefined,
-): RegisteredModule {
-  const matches = registry.modules.filter(
-    (module) => module.def.id === requirement.id,
-  );
-  const chosen =
-    matches.find((module) => selected.has(module.id)) ??
-    matches.find((module) => module.source === null);
-  if (chosen) return chosen;
-  if (matches.length === 0) {
-    throw new HouseError(
-      unmetRequirementMessage(requirer.id, requirement, packageManager),
-    );
-  }
-  if (matches.length > 1) {
-    throw new HouseError(
-      `Module "${requirer.id}" requires "${requirement.id}", which is supplied by more than one plugin: ` +
-        `${matches.map((module) => module.id).join(', ')}.\n` +
-        'Nothing was changed. Select one of them, or remove one of those plugins from the "plugins" array in ' +
-        '.claude/houserules.config.json.',
-    );
-  }
-  return matches[0]!;
-}
-
 /**
  * Refuses a withdrawal the closure undid: a withdrawn id that came back because a module
  * still selected requires it.
@@ -201,13 +170,6 @@ export function assertNotWithdrawn(
       `Cannot withdraw "${id}": "${requirer}" requires it. Withdraw "${requirer}" too, or keep "${id}".\nNothing was changed.`,
     );
   }
-}
-
-function installCommand(packageManager: string | undefined): string {
-  if (packageManager === 'pnpm') return 'pnpm add -D';
-  if (packageManager === 'yarn') return 'yarn add -D';
-  if (packageManager === 'bun') return 'bun add -d';
-  return 'npm install -D';
 }
 
 /**
@@ -258,4 +220,42 @@ export function requiredByNote(closure: RequirementClosure): string | null {
     .map((id) => `  ${id}, required by ${closure.requiredBy[id]}`);
   if (lines.length === 0) return null;
   return ['Added because another module requires it:', ...lines].join('\n');
+}
+
+/** The registered module that meets `requirement`, preferring one already selected. */
+function pickSupplier(
+  registry: Registry,
+  selected: ReadonlySet<string>,
+  requirer: RegisteredModule,
+  requirement: ModuleRequirement,
+  packageManager: string | undefined,
+): RegisteredModule {
+  const matches = registry.modules.filter(
+    (module) => module.def.id === requirement.id,
+  );
+  const chosen =
+    matches.find((module) => selected.has(module.id)) ??
+    matches.find((module) => module.source === null);
+  if (chosen) return chosen;
+  if (matches.length === 0) {
+    throw new HouseError(
+      unmetRequirementMessage(requirer.id, requirement, packageManager),
+    );
+  }
+  if (matches.length > 1) {
+    throw new HouseError(
+      `Module "${requirer.id}" requires "${requirement.id}", which is supplied by more than one plugin: ` +
+        `${matches.map((module) => module.id).join(', ')}.\n` +
+        'Nothing was changed. Select one of them, or remove one of those plugins from the "plugins" array in ' +
+        '.claude/houserules.config.json.',
+    );
+  }
+  return matches[0]!;
+}
+
+function installCommand(packageManager: string | undefined): string {
+  if (packageManager === 'pnpm') return 'pnpm add -D';
+  if (packageManager === 'yarn') return 'yarn add -D';
+  if (packageManager === 'bun') return 'bun add -d';
+  return 'npm install -D';
 }

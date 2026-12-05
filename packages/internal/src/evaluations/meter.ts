@@ -13,13 +13,6 @@ import type { LedgerLine, SessionKey } from './layout.ts';
 const SPEND_EPSILON = 1e-9;
 const PAID_FLAG_NAMES = ['budget', 'perRun', 'margin'] as const;
 
-/** The three flags `--paid` has no defaults for. Each may be absent before validation. */
-interface PaidFlagInput {
-  budget?: number | undefined;
-  perRun?: number | undefined;
-  margin?: number | undefined;
-}
-
 /** The three `--paid` flags once validated. */
 export interface PaidFlags {
   budget: number;
@@ -33,19 +26,11 @@ export interface StartedSession {
   resultEvent: StreamEvent | null;
 }
 
-function hasErrorCode(error: unknown, code: string): boolean {
-  return error instanceof Error && 'code' in error && error.code === code;
-}
-
-function isLedgerLine(value: unknown): value is LedgerLine {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'costUsd' in value &&
-    typeof value.costUsd === 'number' &&
-    'sessionId' in value &&
-    (typeof value.sessionId === 'string' || value.sessionId === null)
-  );
+/** The three flags `--paid` has no defaults for. Each may be absent before validation. */
+interface PaidFlagInput {
+  budget?: number | undefined;
+  perRun?: number | undefined;
+  margin?: number | undefined;
 }
 
 /**
@@ -97,26 +82,6 @@ export function chargeFor(
 ): number {
   const cost = resultEvent?.total_cost_usd;
   return typeof cost === 'number' && Number.isFinite(cost) ? cost : perRun;
-}
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return hasErrorCode(error, 'EPERM');
-  }
-}
-
-/** Whether the lock was created. */
-function tryCreateLock(lockPath: string): boolean {
-  try {
-    writeFileSync(lockPath, String(process.pid), { flag: 'wx' });
-    return true;
-  } catch (error) {
-    if (hasErrorCode(error, 'EEXIST')) return false;
-    throw error;
-  }
 }
 
 /**
@@ -180,4 +145,39 @@ export async function runMetered<TKey extends SessionKey>({
     started.push(line);
   }
   return { started, refused: null };
+}
+
+function hasErrorCode(error: unknown, code: string): boolean {
+  return error instanceof Error && 'code' in error && error.code === code;
+}
+
+function isLedgerLine(value: unknown): value is LedgerLine {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'costUsd' in value &&
+    typeof value.costUsd === 'number' &&
+    'sessionId' in value &&
+    (typeof value.sessionId === 'string' || value.sessionId === null)
+  );
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return hasErrorCode(error, 'EPERM');
+  }
+}
+
+/** Whether the lock was created. */
+function tryCreateLock(lockPath: string): boolean {
+  try {
+    writeFileSync(lockPath, String(process.pid), { flag: 'wx' });
+    return true;
+  } catch (error) {
+    if (hasErrorCode(error, 'EEXIST')) return false;
+    throw error;
+  }
 }

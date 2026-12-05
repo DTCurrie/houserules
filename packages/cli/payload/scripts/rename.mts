@@ -26,6 +26,11 @@ const args = process.argv.slice(2);
 const dryRun = args.includes('--dry-run');
 const [locArg, newName] = args.filter((a) => !a.startsWith('--'));
 
+// Lazy and probed, not a static import: a monorepo can keep `typescript` only in its
+// sub-packages, and a static bare import would then fail before usage() could speak.
+// createRequire resolves relative to a file path, and the file does not have to exist.
+const RESOLUTION_ANCHOR_FILENAME = 'noop.js';
+
 // A declaration rather than the file's usual `const` arrow on purpose. TypeScript applies
 // never-return narrowing through a hoisted declaration, and not through a module-scope const
 // assigned before its call sites, so the arrow form leaves locArg and newName widened below.
@@ -36,20 +41,6 @@ function usage(): never {
   );
   process.exit(2);
 }
-
-if (!locArg || !newName) usage();
-
-// Parse `file:line:col` from the right so posix paths (no colons) stay intact.
-const parts = locArg.split(':');
-const col = Number(parts.pop());
-const line = Number(parts.pop());
-const file = path.resolve(parts.join(':'));
-if (!Number.isFinite(line) || !Number.isFinite(col)) usage();
-
-// Lazy and probed, not a static import: a monorepo can keep `typescript` only in its
-// sub-packages, and a static bare import would then fail before usage() could speak.
-// createRequire resolves relative to a file path, and the file does not have to exist.
-const RESOLUTION_ANCHOR_FILENAME = 'noop.js';
 
 async function loadTypescript(): Promise<typeof TsTypes> {
   const anchors = [
@@ -74,8 +65,6 @@ async function loadTypescript(): Promise<typeof TsTypes> {
   process.exit(1);
 }
 
-const ts = await loadTypescript();
-
 function findTsconfig(start: string): string | undefined {
   let dir = path.dirname(start);
   for (;;) {
@@ -86,6 +75,17 @@ function findTsconfig(start: string): string | undefined {
     dir = parent;
   }
 }
+
+if (!locArg || !newName) usage();
+
+// Parse `file:line:col` from the right so posix paths (no colons) stay intact.
+const parts = locArg.split(':');
+const col = Number(parts.pop());
+const line = Number(parts.pop());
+const file = path.resolve(parts.join(':'));
+if (!Number.isFinite(line) || !Number.isFinite(col)) usage();
+
+const ts = await loadTypescript();
 
 const configPath = findTsconfig(file);
 if (!configPath) {

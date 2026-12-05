@@ -150,6 +150,32 @@ if (args[0] === 'api' && args[1] === 'graphql') {
 process.exit(1);
 `;
 
+const BACKLOG_FIELDS = [
+  'Status',
+  'Iteration',
+  'Estimate',
+  'Priority',
+  'Area',
+  'Filed',
+  'Chat',
+];
+const DECISIONS_FIELDS = [
+  'Status',
+  'Decided',
+  'Supersedes',
+  'Superseded by',
+  'Chat',
+  'Scope',
+  'Under',
+  'Area',
+];
+const BUILTIN_FIELDS = [
+  'Title',
+  'Status',
+  'Linked pull requests',
+  'Sub-issues progress',
+];
+
 interface GhProjectState {
   number: number;
   title: string;
@@ -197,32 +223,6 @@ function projectByTitle(state: GhState, title: string): GhProjectState {
   if (!found) throw new Error(`no project titled "${title}" in gh-state.json`);
   return found;
 }
-
-const BACKLOG_FIELDS = [
-  'Status',
-  'Iteration',
-  'Estimate',
-  'Priority',
-  'Area',
-  'Filed',
-  'Chat',
-];
-const DECISIONS_FIELDS = [
-  'Status',
-  'Decided',
-  'Supersedes',
-  'Superseded by',
-  'Chat',
-  'Scope',
-  'Under',
-  'Area',
-];
-const BUILTIN_FIELDS = [
-  'Title',
-  'Status',
-  'Linked pull requests',
-  'Sub-issues progress',
-];
 
 function slug(name: string): string {
   return `field-${name

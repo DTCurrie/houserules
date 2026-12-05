@@ -9,6 +9,11 @@ import type {
 
 import { checkAccessibilityLinter } from './linter-check.js';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  accessibilityModule(api),
+  accessibilityReviewModule(api),
+]);
+
 /**
  * The markup extensions the base rule claims. Every framework guide added later must draw its
  * own `paths:` from this list, never widen past it: a guide loaded on a file where the base
@@ -43,12 +48,6 @@ function accessibilityModule(api: PluginApi): ModuleDef {
     title: 'Accessibility rule (.claude/rules/accessibility.md)',
     group: 'optional',
     uses: [{ id: 'prose-voice', package: '@houserules/plugin-prose' }],
-    hint(): string {
-      return 'path-scoped rule for HTML and HTML-like markup: semantic elements, accessible names, keyboard reachability, WCAG routing';
-    },
-    defaultEnabled(): boolean {
-      return false;
-    },
     options: {
       prompt: 'Which framework guides should install alongside the base rule?',
       choices: [
@@ -61,7 +60,13 @@ function accessibilityModule(api: PluginApi): ModuleDef {
       // `defaults` is what every `--yes` run gets. A framework guide is an explicit choice.
       defaults: ['html'],
     },
-    plan(_ctx, answers): Action[] {
+    hint: (): string => {
+      return 'path-scoped rule for HTML and HTML-like markup: semantic elements, accessible names, keyboard reachability, WCAG routing';
+    },
+    defaultEnabled: (): boolean => {
+      return false;
+    },
+    plan: (_ctx, answers): Action[] => {
       const chosen = answers.moduleOptions[`${api.alias}/${id}`] ?? [];
       const guideActions = chosen.flatMap((framework): Action[] => {
         if (!FRAMEWORK_GUIDES.includes(framework)) return [];
@@ -115,7 +120,7 @@ function accessibilityModule(api: PluginApi): ModuleDef {
         },
       ];
     },
-    check(ctx: Ctx): CheckResult {
+    check: (ctx: Ctx): CheckResult => {
       return checkAccessibilityLinter(ctx);
     },
   };
@@ -134,13 +139,13 @@ function accessibilityReviewModule(api: PluginApi): ModuleDef {
     group: 'optional',
     requires: [{ id: 'accessibility' }],
     uses: [{ id: 'ready' }],
-    hint(): string {
+    hint: (): string => {
       return 'audit a markup diff against the criteria the router names, not against the whole corpus';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.skill(
           id,
@@ -161,8 +166,3 @@ function accessibilityReviewModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  accessibilityModule(api),
-  accessibilityReviewModule(api),
-]);

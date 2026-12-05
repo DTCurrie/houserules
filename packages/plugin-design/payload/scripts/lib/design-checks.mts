@@ -4,65 +4,18 @@ import {
   toMeasurableSrgb,
 } from './dtcg-normalize.mjs';
 
-/** One deterministic design-system violation, tied to the line that caused it. */
-export interface Finding {
-  line: number;
-  message: string;
-}
-
-/** The findings for one file, plus its token-coverage trend line. */
-export interface CheckResult {
-  findings: Finding[];
-  coverageSummary: string;
-  /** Chunks the declaration splitter could not parse into a selector/property/value triple. */
-  unparsedCount: number;
-  /**
-   * Declarations the splitter did read. Zero on a component file whose styling is entirely
-   * class names, which is what lets a caller tell "nothing to report here" apart from
-   * "nothing was checked here".
-   */
-  declarationCount: number;
-}
-
 /** Printed once per run. Names the plugin that owns everything `check` deliberately skips. */
 export const ACCESSIBILITY_SCOPE_NOTE =
   'Focus states, ARIA, landmarks, and every other WCAG concern beyond declared-pair contrast and declared hit-target size are owned by @houserules/plugin-accessibility, not this check.';
-
-interface CssDeclaration {
-  selector: string;
-  property: string;
-  value: string;
-  line: number;
-}
-
-interface TokenEntry {
-  path: string;
-  value: unknown;
-}
-
-/**
- * A DTCG color `$value`. Exported because `rendered-checks.mts` computes contrast against
- * colors read from a live DOM and must use this module's formula, not a second copy of it.
- */
-export interface DtcgColorValue {
-  colorSpace: string;
-  components: number[];
-  alpha?: number;
-}
-
-interface DtcgDimensionValue {
-  value: number;
-  unit: string;
-}
 
 const SPACING_PROPERTY_PATTERN =
   /^(margin|padding|gap|inset|top|right|bottom|left)(-[a-z]+)?$/i;
 const COLOR_PROPERTY_PATTERN =
   /^(color|background|background-color|border|border-color|fill|stroke)$/i;
 const CSS_VAR_PATTERN = /^var\(\s*(--[\w-]+)\s*\)$/;
-const HEX_LITERAL_PATTERN = /#[0-9a-fA-F]{3,8}\b/g;
-const RGB_LITERAL_PATTERN = /rgba?\([^)]*\)/gi;
-const OKLCH_LITERAL_PATTERN = /oklch\([^)]*\)/gi;
+const hexLiteralPattern = /#[0-9a-fA-F]{3,8}\b/g;
+const rgbLiteralPattern = /rgba?\([^)]*\)/gi;
+const oklchLiteralPattern = /oklch\([^)]*\)/gi;
 const ALIAS_PATTERN = /^\{([^{}]+)\}$/;
 
 const SRGB_LINEAR_THRESHOLD = 0.03928;
@@ -106,6 +59,209 @@ const CSS_VAR_GROUP_PREFIXES: Array<{ segments: string[]; group: string }> = [
   { segments: ['radius'], group: 'radius' },
 ];
 
+const DECLARATION_PATTERN = /^([a-zA-Z-]+)\s*:\s*(.+)$/;
+
+const styleBlockPattern = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+const STYLE_CLOSE_TAG = '</style>';
+const SINGLE_FILE_COMPONENT_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.svelte',
+  '.vue',
+]);
+
+const FONT_WEIGHT_PROPERTY = 'font-weight';
+
+/**
+ * The two names `design.mts`' own `parseFontWeight` cannot resolve, since it only reads
+ * numeric weights out of a token file. A literal in CSS is fair game to write either way,
+ * so a checker over the literal has to know both.
+ */
+const NAMED_FONT_WEIGHTS: Record<string, number> = {
+  normal: 400,
+  bold: 700,
+};
+
+/** What the coverage summary counts when the source is a file's own CSS. */
+const DECLARATION_COVERAGE_UNIT = 'declarations';
+
+/** One deterministic design-system violation, tied to the line that caused it. */
+export interface Finding {
+  line: number;
+  message: string;
+}
+
+/** The findings for one file, plus its token-coverage trend line. */
+export interface CheckResult {
+  findings: Finding[];
+  coverageSummary: string;
+  /** Chunks the declaration splitter could not parse into a selector/property/value triple. */
+  unparsedCount: number;
+  /**
+   * Declarations the splitter did read. Zero on a component file whose styling is entirely
+   * class names, which is what lets a caller tell "nothing to report here" apart from
+   * "nothing was checked here".
+   */
+  declarationCount: number;
+}
+
+/**
+ * A DTCG color `$value`. Exported because `rendered-checks.mts` computes contrast against
+ * colors read from a live DOM and must use this module's formula, not a second copy of it.
+ */
+export interface DtcgColorValue {
+  colorSpace: string;
+  components: number[];
+  alpha?: number;
+}
+
+interface CssDeclaration {
+  selector: string;
+  property: string;
+  value: string;
+  line: number;
+}
+
+interface TokenEntry {
+  path: string;
+  value: unknown;
+}
+
+interface DtcgDimensionValue {
+  value: number;
+  unit: string;
+}
+
+/** `parseDeclarations`'s result, plus a count of chunks it could not turn into a declaration. */
+interface ParsedDeclarations {
+  declarations: CssDeclaration[];
+  /** Non-empty chunks dropped because they were not a `property: value` pair inside a rule. */
+  unparsedCount: number;
+}
+
+interface HitTargetSize {
+  widthPx: number;
+  heightPx: number;
+  line: number;
+}
+
+/**
+ * For a single-file-component source (`.svelte`, `.vue`), returns only the contents of its
+ * `<style>` block(s), with everything else replaced by matching whitespace so a declaration's
+ * `line` still points at the real file line. Script and markup would otherwise reach
+ * `parseDeclarations` and get counted as unparsed CSS chunks. Any other extension is returned
+ * unchanged, since `checkDesign`'s other caller feeds it CSS it synthesized itself.
+ */
+export function extractCheckableSource(
+  source: string,
+  extension: string,
+): string {
+  if (!SINGLE_FILE_COMPONENT_EXTENSIONS.has(extension)) return source;
+
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const match of source.matchAll(styleBlockPattern)) {
+    const content = match[1] ?? '';
+    const openTagLength =
+      match[0].length - content.length - STYLE_CLOSE_TAG.length;
+    const start = (match.index ?? 0) + openTagLength;
+    ranges.push({ start, end: start + content.length });
+  }
+
+  let result = '';
+  let cursor = 0;
+  for (const range of ranges) {
+    result += blankNonNewlines(source.slice(cursor, range.start));
+    result += source.slice(range.start, range.end);
+    cursor = range.end;
+  }
+  result += blankNonNewlines(source.slice(cursor));
+  return result;
+}
+
+/** WCAG contrast ratio between two colors. Exported so the rendered tier shares one copy. */
+export function contrastRatio(a: DtcgColorValue, b: DtcgColorValue): number {
+  const luminanceA = relativeLuminance(a);
+  const luminanceB = relativeLuminance(b);
+  const lighter = Math.max(luminanceA, luminanceB);
+  const darker = Math.min(luminanceA, luminanceB);
+  return (lighter + CONTRAST_OFFSET) / (darker + CONTRAST_OFFSET);
+}
+
+/**
+ * Runs every deterministic design check against one file's CSS text.
+ *
+ * @param source The file's raw text.
+ * @param root The parsed DTCG token document, as read from `.claude/design/tokens.json`.
+ * @param coverageUnit What the coverage summary should call the things it counted. A caller that
+ * synthesized this CSS from something else, as the Tailwind class path does, has to say so, or a
+ * reader sees a count of declarations for a file that has none and trusts the number over the
+ * findings printed above it.
+ */
+export function checkDesign(
+  source: string,
+  root: Record<string, unknown>,
+  coverageUnit: string = DECLARATION_COVERAGE_UNIT,
+): CheckResult {
+  const { declarations, unparsedCount } = parseDeclarations(source);
+  const groups = groupBySelector(declarations);
+  const colorEntries = collectGroupEntries(root, 'color');
+  const spacingEntries = collectGroupEntries(root, 'spacing');
+  const fontSizeEntries = collectGroupEntries(root, 'fontSize');
+  const radiusEntries = collectGroupEntries(root, 'radius');
+  const fontWeightEntries = collectGroupEntries(root, 'fontWeight');
+
+  const findings = [
+    ...checkUntokenizedColors(declarations, colorEntries),
+    ...checkOffScaleDimension(
+      declarations,
+      isSpacingProperty,
+      spacingEntries,
+      'spacing',
+    ),
+    ...checkOffScaleDimension(
+      declarations,
+      isFontSizeProperty,
+      fontSizeEntries,
+      'font size',
+    ),
+    ...checkOffScaleDimension(
+      declarations,
+      isRadiusProperty,
+      radiusEntries,
+      'radius',
+    ),
+    ...checkOnScaleLiteralToken(
+      declarations,
+      isSpacingProperty,
+      spacingEntries,
+    ),
+    ...checkOnScaleLiteralToken(
+      declarations,
+      isFontSizeProperty,
+      fontSizeEntries,
+    ),
+    ...checkOnScaleLiteralToken(declarations, isRadiusProperty, radiusEntries),
+    ...checkUntokenizedFontWeight(declarations, fontWeightEntries),
+    ...checkTokenPairContrast(root, groups),
+    ...checkHitTarget(groups),
+  ].sort((a, b) => a.line - b.line);
+
+  const coverageSummary = checkTokenCoverage(
+    root,
+    declarations,
+    colorEntries,
+    spacingEntries,
+    fontSizeEntries,
+    radiusEntries,
+    coverageUnit,
+  );
+
+  return {
+    findings,
+    coverageSummary,
+    unparsedCount,
+    declarationCount: declarations.length,
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -148,15 +304,6 @@ function dimensionsEqual(a: DtcgDimensionValue, b: unknown): boolean {
 
 function formatDimensionValue(value: number, unit: string): string {
   return `${value}${unit}`;
-}
-
-const DECLARATION_PATTERN = /^([a-zA-Z-]+)\s*:\s*(.+)$/;
-
-/** `parseDeclarations`'s result, plus a count of chunks it could not turn into a declaration. */
-interface ParsedDeclarations {
-  declarations: CssDeclaration[];
-  /** Non-empty chunks dropped because they were not a `property: value` pair inside a rule. */
-  unparsedCount: number;
 }
 
 /**
@@ -225,45 +372,8 @@ function parseDeclarations(source: string): ParsedDeclarations {
   return { declarations, unparsedCount };
 }
 
-const STYLE_BLOCK_PATTERN = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
-const STYLE_CLOSE_TAG = '</style>';
-const SINGLE_FILE_COMPONENT_EXTENSIONS = new Set(['.svelte', '.vue']);
-
 function blankNonNewlines(text: string): string {
   return text.replace(/[^\n]/g, ' ');
-}
-
-/**
- * For a single-file-component source (`.svelte`, `.vue`), returns only the contents of its
- * `<style>` block(s), with everything else replaced by matching whitespace so a declaration's
- * `line` still points at the real file line. Script and markup would otherwise reach
- * `parseDeclarations` and get counted as unparsed CSS chunks. Any other extension is returned
- * unchanged, since `checkDesign`'s other caller feeds it CSS it synthesized itself.
- */
-export function extractCheckableSource(
-  source: string,
-  extension: string,
-): string {
-  if (!SINGLE_FILE_COMPONENT_EXTENSIONS.has(extension)) return source;
-
-  const ranges: Array<{ start: number; end: number }> = [];
-  for (const match of source.matchAll(STYLE_BLOCK_PATTERN)) {
-    const content = match[1] ?? '';
-    const openTagLength =
-      match[0].length - content.length - STYLE_CLOSE_TAG.length;
-    const start = (match.index ?? 0) + openTagLength;
-    ranges.push({ start, end: start + content.length });
-  }
-
-  let result = '';
-  let cursor = 0;
-  for (const range of ranges) {
-    result += blankNonNewlines(source.slice(cursor, range.start));
-    result += source.slice(range.start, range.end);
-    cursor = range.end;
-  }
-  result += blankNonNewlines(source.slice(cursor));
-  return result;
 }
 
 function groupBySelector(declarations: CssDeclaration[]): CssDeclaration[][] {
@@ -372,9 +482,9 @@ function collectGroupEntries(
 function extractColorLiterals(value: string): string[] {
   const matches: string[] = [];
   for (const pattern of [
-    HEX_LITERAL_PATTERN,
-    RGB_LITERAL_PATTERN,
-    OKLCH_LITERAL_PATTERN,
+    hexLiteralPattern,
+    rgbLiteralPattern,
+    oklchLiteralPattern,
   ]) {
     for (const match of value.matchAll(pattern)) matches.push(match[0]);
   }
@@ -515,18 +625,6 @@ function checkOnScaleLiteralToken(
   return findings;
 }
 
-const FONT_WEIGHT_PROPERTY = 'font-weight';
-
-/**
- * The two names `design.mts`' own `parseFontWeight` cannot resolve, since it only reads
- * numeric weights out of a token file. A literal in CSS is fair game to write either way,
- * so a checker over the literal has to know both.
- */
-const NAMED_FONT_WEIGHTS: Record<string, number> = {
-  normal: 400,
-  bold: 700,
-};
-
 function parseFontWeightLiteral(value: string): number | undefined {
   const trimmed = value.trim();
   const named = NAMED_FONT_WEIGHTS[trimmed.toLowerCase()];
@@ -578,15 +676,6 @@ function relativeLuminance(color: DtcgColorValue): number {
     LUMINANCE_WEIGHT_G * linearizeChannel(g) +
     LUMINANCE_WEIGHT_B * linearizeChannel(b)
   );
-}
-
-/** WCAG contrast ratio between two colors. Exported so the rendered tier shares one copy. */
-export function contrastRatio(a: DtcgColorValue, b: DtcgColorValue): number {
-  const luminanceA = relativeLuminance(a);
-  const luminanceB = relativeLuminance(b);
-  const lighter = Math.max(luminanceA, luminanceB);
-  const darker = Math.min(luminanceA, luminanceB);
-  return (lighter + CONTRAST_OFFSET) / (darker + CONTRAST_OFFSET);
 }
 
 // The DTCG document already rounds stored colors to three decimals, so measuring more
@@ -687,12 +776,6 @@ function looksInteractive(selector: string): boolean {
   );
 }
 
-interface HitTargetSize {
-  widthPx: number;
-  heightPx: number;
-  line: number;
-}
-
 function findDimensionPair(
   group: CssDeclaration[],
   widthProperty: string,
@@ -780,26 +863,36 @@ function isColorDeclarationTokenBacked(
   declaration: CssDeclaration,
   colorEntries: TokenEntry[],
 ): boolean {
-  return extractColorLiterals(declaration.value).some((literal) => {
+  for (const literal of extractColorLiterals(declaration.value)) {
     const parsed = parseColor(literal);
-    return (
-      parsed !== undefined &&
-      colorEntries.some((entry) => colorsEqual(parsed, entry.value))
-    );
-  });
+    if (parsed === undefined) continue;
+    for (const entry of colorEntries) {
+      if (colorsEqual(parsed, entry.value)) return true;
+    }
+  }
+  return false;
+}
+
+function hasEqualDimension(
+  dimension: DtcgDimensionValue,
+  entries: TokenEntry[],
+): boolean {
+  for (const entry of entries) {
+    if (dimensionsEqual(dimension, entry.value)) return true;
+  }
+  return false;
 }
 
 function isDimensionDeclarationTokenBacked(
   declaration: CssDeclaration,
   entries: TokenEntry[],
 ): boolean {
-  return declaration.value.split(/\s+/).every((token) => {
+  for (const token of declaration.value.split(/\s+/)) {
     const dimension = parseDimension(token);
-    return (
-      dimension !== undefined &&
-      entries.some((entry) => dimensionsEqual(dimension, entry.value))
-    );
-  });
+    if (dimension === undefined) return false;
+    if (!hasEqualDimension(dimension, entries)) return false;
+  }
+  return true;
 }
 
 function isTokenBacked(
@@ -854,84 +947,4 @@ function checkTokenCoverage(
       ? 0
       : Math.round((covered.length / relevant.length) * PERCENTAGE_MULTIPLIER);
   return `Token coverage: ${covered.length}/${relevant.length} design-relevant ${unitLabel} use a token (${percentage}%).`;
-}
-
-/** What the coverage summary counts when the source is a file's own CSS. */
-const DECLARATION_COVERAGE_UNIT = 'declarations';
-
-/**
- * Runs every deterministic design check against one file's CSS text.
- *
- * @param source The file's raw text.
- * @param root The parsed DTCG token document, as read from `.claude/design/tokens.json`.
- * @param coverageUnit What the coverage summary should call the things it counted. A caller that
- * synthesized this CSS from something else, as the Tailwind class path does, has to say so, or a
- * reader sees a count of declarations for a file that has none and trusts the number over the
- * findings printed above it.
- */
-export function checkDesign(
-  source: string,
-  root: Record<string, unknown>,
-  coverageUnit: string = DECLARATION_COVERAGE_UNIT,
-): CheckResult {
-  const { declarations, unparsedCount } = parseDeclarations(source);
-  const groups = groupBySelector(declarations);
-  const colorEntries = collectGroupEntries(root, 'color');
-  const spacingEntries = collectGroupEntries(root, 'spacing');
-  const fontSizeEntries = collectGroupEntries(root, 'fontSize');
-  const radiusEntries = collectGroupEntries(root, 'radius');
-  const fontWeightEntries = collectGroupEntries(root, 'fontWeight');
-
-  const findings = [
-    ...checkUntokenizedColors(declarations, colorEntries),
-    ...checkOffScaleDimension(
-      declarations,
-      isSpacingProperty,
-      spacingEntries,
-      'spacing',
-    ),
-    ...checkOffScaleDimension(
-      declarations,
-      isFontSizeProperty,
-      fontSizeEntries,
-      'font size',
-    ),
-    ...checkOffScaleDimension(
-      declarations,
-      isRadiusProperty,
-      radiusEntries,
-      'radius',
-    ),
-    ...checkOnScaleLiteralToken(
-      declarations,
-      isSpacingProperty,
-      spacingEntries,
-    ),
-    ...checkOnScaleLiteralToken(
-      declarations,
-      isFontSizeProperty,
-      fontSizeEntries,
-    ),
-    ...checkOnScaleLiteralToken(declarations, isRadiusProperty, radiusEntries),
-    ...checkUntokenizedFontWeight(declarations, fontWeightEntries),
-    ...checkTokenPairContrast(root, groups),
-    ...checkHitTarget(groups),
-  ].sort((a, b) => a.line - b.line);
-
-  const coverageSummary = checkTokenCoverage(
-    root,
-    declarations,
-    colorEntries,
-    spacingEntries,
-    fontSizeEntries,
-    radiusEntries,
-    coverageUnit,
-  );
-
-  return {
-    findings,
-    coverageSummary,
-    unparsedCount,
-    declarationCount: declarations.length,
-  };
 }

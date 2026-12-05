@@ -25,6 +25,35 @@ import { renderHouseConfig } from '../render.js';
 import { useRepo } from '#test/repo';
 import { runIn } from '#test/run';
 
+/** Puts a logging `git` shim first on PATH and returns a reader of the argv lines it saw. */
+function shimGit(): () => string[] {
+  const dir = mkdtempSync(join(tmpdir(), 'git-shim-'));
+  const log = join(dir, 'calls.log');
+  writeFileSync(log, '');
+  const shim = join(dir, 'git');
+  writeFileSync(
+    shim,
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nPATH="$ORIGINAL_PATH" exec git "$@"\n`,
+  );
+  chmodSync(shim, 0o755);
+  const originalPath = process.env['PATH'];
+  process.env['ORIGINAL_PATH'] = originalPath;
+  process.env['PATH'] = `${dir}:${originalPath}`;
+  onTestFinished(() => {
+    process.env['PATH'] = originalPath;
+    delete process.env['ORIGINAL_PATH'];
+  });
+  return () =>
+    readFileSync(log, 'utf8')
+      .split('\n')
+      .filter((line) => line.startsWith('rev-parse'));
+}
+
+function commitAll(root: string): void {
+  runIn(root, 'git', ['add', '-A']);
+  runIn(root, 'git', ['commit', '-qm', 'fixture: ledger']);
+}
+
 describe('detectFixCommands', () => {
   it('returns null for an empty scripts bag', () => {
     expect(detectFixCommands({})).toBe(null);
@@ -450,11 +479,6 @@ describe('trackedScriptFiles and untrackFromIndex', () => {
   });
 });
 
-function commitAll(root: string): void {
-  runIn(root, 'git', ['add', '-A']);
-  runIn(root, 'git', ['commit', '-qm', 'fixture: ledger']);
-}
-
 describe('trackedAmong', () => {
   it('sees a file staged by another git process after an earlier answer in the same run', () => {
     const root = useRepo('non-js');
@@ -614,30 +638,6 @@ describe('trackedLedgerLogs', () => {
 });
 
 describe('detect, ctx.git spawns', () => {
-  /** Puts a logging `git` shim first on PATH and returns a reader of the argv lines it saw. */
-  function shimGit(): () => string[] {
-    const dir = mkdtempSync(join(tmpdir(), 'git-shim-'));
-    const log = join(dir, 'calls.log');
-    writeFileSync(log, '');
-    const shim = join(dir, 'git');
-    writeFileSync(
-      shim,
-      `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nPATH="$ORIGINAL_PATH" exec git "$@"\n`,
-    );
-    chmodSync(shim, 0o755);
-    const originalPath = process.env['PATH'];
-    process.env['ORIGINAL_PATH'] = originalPath;
-    process.env['PATH'] = `${dir}:${originalPath}`;
-    onTestFinished(() => {
-      process.env['PATH'] = originalPath;
-      delete process.env['ORIGINAL_PATH'];
-    });
-    return () =>
-      readFileSync(log, 'utf8')
-        .split('\n')
-        .filter((line) => line.startsWith('rev-parse'));
-  }
-
   it('runs one git rev-parse on a repo with commits', () => {
     const root = useRepo('non-js');
     const calls = shimGit();

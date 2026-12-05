@@ -35,7 +35,7 @@ const DECLINED = [
 const REJECTED_WORD = /\bRejected\b/;
 const REVISIT_WORD = /\bRevisit\b/;
 const SCOPE_LINE = /^\*\*Scope:\*\* (.+)$/m;
-const PATH_TOKEN = /`([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)`/g;
+const pathToken = /`([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+)`/g;
 const SUPERSEDED_STATUS = /\*\*Status:\*\* superseded\b/;
 
 interface DecisionRecord {
@@ -44,56 +44,6 @@ interface DecisionRecord {
   text: string;
   scope: string[];
   superseded: boolean;
-}
-
-/** One rendered entry's body text and 1-indexed heading line, split on `## [id]` and `---`. */
-function splitRecords(markdown: string): DecisionRecord[] {
-  const lines = markdown.split('\n');
-  const records: DecisionRecord[] = [];
-  let currentId: string | null = null;
-  let currentLine = 0;
-  let bodyLines: string[] = [];
-
-  function flush(): void {
-    if (currentId === null) return;
-    const text = bodyLines.join('\n');
-    const scopeMatch = text.match(SCOPE_LINE);
-    const scope = scopeMatch
-      ? scopeMatch[1]!.split(',').map((s) => s.trim().replace(/^`|`$/g, ''))
-      : [];
-    records.push({
-      id: currentId,
-      line: currentLine,
-      text,
-      scope,
-      superseded: SUPERSEDED_STATUS.test(text),
-    });
-    currentId = null;
-    bodyLines = [];
-  }
-
-  lines.forEach((line, index) => {
-    const head = line.match(ENTRY_HEAD);
-    if (head) {
-      flush();
-      currentId = head[1]!;
-      currentLine = index + 1;
-      return;
-    }
-    if (line.trim() === SEPARATOR) {
-      flush();
-      return;
-    }
-    if (currentId !== null) bodyLines.push(line);
-  });
-  flush();
-
-  return records;
-}
-
-/** Every paragraph, split on a blank line, that carries `pattern` somewhere in its text. */
-function paragraphsMatching(text: string, pattern: RegExp): string[] {
-  return text.split(/\n\s*\n/).filter((paragraph) => pattern.test(paragraph));
 }
 
 /**
@@ -145,9 +95,10 @@ export function checkPathWatchableScope(
     if (record.superseded) continue;
     const paragraphs = paragraphsMatching(record.text, REVISIT_WORD);
     if (paragraphs.length === 0) continue;
-    const tokens = paragraphs.flatMap((paragraph) =>
-      [...paragraph.matchAll(PATH_TOKEN)].map((m) => m[1]!),
-    );
+    const tokens: string[] = [];
+    for (const paragraph of paragraphs) {
+      for (const match of paragraph.matchAll(pathToken)) tokens.push(match[1]!);
+    }
     const missing = [...new Set(tokens)].filter(
       (token) => !record.scope.includes(token),
     );
@@ -161,6 +112,56 @@ export function checkPathWatchableScope(
     });
   }
   return report;
+}
+
+/** One rendered entry's body text and 1-indexed heading line, split on `## [id]` and `---`. */
+function splitRecords(markdown: string): DecisionRecord[] {
+  const lines = markdown.split('\n');
+  const records: DecisionRecord[] = [];
+  let currentId: string | null = null;
+  let currentLine = 0;
+  let bodyLines: string[] = [];
+
+  function flush(): void {
+    if (currentId === null) return;
+    const text = bodyLines.join('\n');
+    const scopeMatch = text.match(SCOPE_LINE);
+    const scope = scopeMatch
+      ? scopeMatch[1]!.split(',').map((s) => s.trim().replace(/^`|`$/g, ''))
+      : [];
+    records.push({
+      id: currentId,
+      line: currentLine,
+      text,
+      scope,
+      superseded: SUPERSEDED_STATUS.test(text),
+    });
+    currentId = null;
+    bodyLines = [];
+  }
+
+  lines.forEach((line, index) => {
+    const head = line.match(ENTRY_HEAD);
+    if (head) {
+      flush();
+      currentId = head[1]!;
+      currentLine = index + 1;
+      return;
+    }
+    if (line.trim() === SEPARATOR) {
+      flush();
+      return;
+    }
+    if (currentId !== null) bodyLines.push(line);
+  });
+  flush();
+
+  return records;
+}
+
+/** Every paragraph, split on a blank line, that carries `pattern` somewhere in its text. */
+function paragraphsMatching(text: string, pattern: RegExp): string[] {
+  return text.split(/\n\s*\n/).filter((paragraph) => pattern.test(paragraph));
 }
 
 function checkFile(file: string, markdown: string): Finding[] {

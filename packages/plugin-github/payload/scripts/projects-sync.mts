@@ -149,13 +149,160 @@ import { findSurfaceOrphans, surfaceEntries } from './lib/surface-orphans.mjs';
 import type { SurfaceEntry } from './lib/surface-orphans.mjs';
 
 const REPO_ROOT = requireRepoRoot();
-const CONFIG = loadConfigSafe();
-const LEDGER_DIRECTORY = ledgerDir(REPO_ROOT, CONFIG.ledgers?.dir);
+const repoConfig = loadConfigSafe();
+const LEDGER_DIRECTORY = ledgerDir(REPO_ROOT, repoConfig.ledgers?.dir);
 const LEDGER_KINDS: readonly LedgerKind[] = ['backlog', 'decisions'];
 const HOLDS_PATH = holdsPath(REPO_ROOT);
 
+/**
+ * The one saved view a freshly created board opens with, so it shows a useful layout instead
+ * of a default table of every field. Named after the ledger, matching the board title's second
+ * word.
+ *
+ * Existing boards are never touched. Reconciling a view on every run would need to tell "never
+ * configured" apart from "the user rearranged it deliberately", and there is no reliable signal
+ * for that, so `bootstrap` only configures the view of a board it creates.
+ */
+const VIEW_SPECS: Record<
+  LedgerKind,
+  {
+    name: string;
+    layout: 'BOARD_LAYOUT' | 'TABLE_LAYOUT';
+    visibleFieldNames: readonly string[];
+  }
+> = {
+  backlog: {
+    name: 'Backlog',
+    layout: 'BOARD_LAYOUT',
+    visibleFieldNames: [
+      'Title',
+      'Status',
+      'Linked pull requests',
+      'Sub-issues progress',
+      'Area',
+    ],
+  },
+  decisions: {
+    name: 'Decisions',
+    layout: 'TABLE_LAYOUT',
+    visibleFieldNames: [
+      'Title',
+      'Supersedes',
+      'Chat',
+      'Superseded by',
+      'Scope',
+      'Area',
+    ],
+  },
+};
+
+/** The rendered surface filename for one ledger kind, matching each ledger script's own `SURFACE`. */
+const SURFACE_BASENAME: Record<LedgerKind, string> = {
+  backlog: 'BACKLOG.md',
+  decisions: 'DECISIONS.md',
+};
+
+/** The action a fresh queue entry for this kind writes, which `reconcile --enqueue` replays. */
+const BIRTH_ACTION: Record<LedgerKind, string> = {
+  backlog: 'add',
+  decisions: 'decide',
+};
+
+/** The board `Status` the backlog ledger treats as finished. Mirrors `backlog-log.mts`. */
+const BACKLOG_DONE_STATUS = 'Done';
+
+const projectFieldCache = new Map<string, Map<string, ProjectFieldInfo>>();
+
+const BOARD_ITEMS_PAGE_SIZE = 100;
+
+const PUSH_LOCK_PATH = pushLockPath(REPO_ROOT);
+
+/** The ledger script that renders one kind's markdown surfaces, if that module is installed. */
+const RENDERER: Record<LedgerKind, string> = {
+  backlog: 'backlog-log.mjs',
+  decisions: 'decision-log.mjs',
+};
+
+const argv = process.argv.slice(2);
+const dryRun = argv.includes('--dry-run');
+const [action] = argv.filter((arg) => arg !== '--dry-run');
+
+interface OwnerProjectsResponse {
+  repositoryOwner: {
+    id: string;
+    projectsV2: {
+      nodes: {
+        id: string;
+        number: number;
+        title: string;
+        fields: { nodes: { name?: string }[] };
+      }[];
+    };
+  } | null;
+}
+
+interface ResolvedProject {
+  number: number;
+  id: string;
+}
+
+interface DefaultViewResponse {
+  node: { views: { nodes: { id: string; number: number }[] } } | null;
+}
+
+interface LedgerCompaction {
+  kind: LedgerKind;
+  path: string;
+  before: LedgerRecord[];
+  result: CompactionResult;
+}
+
+interface ProjectFieldInfo {
+  id: string;
+  options: Map<string, string>;
+}
+
+interface BoardItemsPage {
+  nodes: BoardItem[];
+  hasNextPage: boolean;
+  endCursor: string | null;
+}
+
+/** What one landed push op reports for the `synced` record the executor appends. */
+interface SyncResult {
+  issue?: number;
+  itemId?: string;
+}
+
+interface PushContext {
+  owner: string;
+  repo: string;
+  repositoryId: string;
+  /** Draft item ids created earlier in this run, by entry id, for a same-run `mark-superseded`. */
+  createdDraftItems: Map<string, string>;
+}
+
+type CreateIssueOp = Extract<PushOp, { op: 'create-issue' }>;
+type AttachIssueOp = Extract<PushOp, { op: 'attach-issue' }>;
+type UpdateIssueOp = Extract<PushOp, { op: 'update-issue' }>;
+type CloseIssueOp = Extract<PushOp, { op: 'close-issue' }>;
+type CreateDraftOp = Extract<PushOp, { op: 'create-draft' }>;
+type UpdateDraftOp = Extract<PushOp, { op: 'update-draft' }>;
+type MarkSupersededOp = Extract<PushOp, { op: 'mark-superseded' }>;
+type MutatingOp = Exclude<PushOp, { op: 'report-move' }>;
+
+type OpOutcome =
+  | { kind: 'synced'; result: SyncResult }
+  | { kind: 'skipped' }
+  | { kind: 'failed'; status: number | null; message: string };
+
+interface ItemContent {
+  kind: 'draft' | 'issue';
+  id: string;
+}
+
 function autoSyncSetting(): boolean | undefined {
-  return (CONFIG.projects as { autoSync?: boolean } | undefined)?.autoSync;
+  return (repoConfig.projects as { autoSync?: boolean } | undefined)?.autoSync;
 }
 
 /**
@@ -261,20 +408,6 @@ function checkReadGate(): void {
   }
 }
 
-interface OwnerProjectsResponse {
-  repositoryOwner: {
-    id: string;
-    projectsV2: {
-      nodes: {
-        id: string;
-        number: number;
-        title: string;
-        fields: { nodes: { name?: string }[] };
-      }[];
-    };
-  } | null;
-}
-
 /** The owner's node id and every project already under it, with the fields each carries. */
 function fetchOwnerProjects(
   owner: string,
@@ -299,14 +432,19 @@ function fetchOwnerProjects(
     return ghErr(`GitHub has no owner named ${owner}`);
 
   const { id, projectsV2 } = result.value.repositoryOwner;
-  const projects: ExistingProject[] = projectsV2.nodes.map((node) => ({
-    id: node.id,
-    number: node.number,
-    title: node.title,
-    fieldNames: node.fields.nodes
-      .map((field) => field.name)
-      .filter((name): name is string => typeof name === 'string'),
-  }));
+  const projects: ExistingProject[] = [];
+  for (const node of projectsV2.nodes) {
+    const fieldNames: string[] = [];
+    for (const field of node.fields.nodes) {
+      if (typeof field.name === 'string') fieldNames.push(field.name);
+    }
+    projects.push({
+      id: node.id,
+      number: node.number,
+      title: node.title,
+      fieldNames,
+    });
+  }
   return ghOk({ ownerId: id, projects });
 }
 
@@ -457,57 +595,6 @@ function failStep(message: string): never {
   process.exit(1);
 }
 
-interface ResolvedProject {
-  number: number;
-  id: string;
-}
-
-/**
- * The one saved view a freshly created board opens with, so it shows a useful layout instead
- * of a default table of every field. Named after the ledger, matching the board title's second
- * word.
- *
- * Existing boards are never touched. Reconciling a view on every run would need to tell "never
- * configured" apart from "the user rearranged it deliberately", and there is no reliable signal
- * for that, so `bootstrap` only configures the view of a board it creates.
- */
-const VIEW_SPECS: Record<
-  LedgerKind,
-  {
-    name: string;
-    layout: 'BOARD_LAYOUT' | 'TABLE_LAYOUT';
-    visibleFieldNames: readonly string[];
-  }
-> = {
-  backlog: {
-    name: 'Backlog',
-    layout: 'BOARD_LAYOUT',
-    visibleFieldNames: [
-      'Title',
-      'Status',
-      'Linked pull requests',
-      'Sub-issues progress',
-      'Area',
-    ],
-  },
-  decisions: {
-    name: 'Decisions',
-    layout: 'TABLE_LAYOUT',
-    visibleFieldNames: [
-      'Title',
-      'Supersedes',
-      'Chat',
-      'Superseded by',
-      'Scope',
-      'Area',
-    ],
-  },
-};
-
-interface DefaultViewResponse {
-  node: { views: { nodes: { id: string; number: number }[] } } | null;
-}
-
 /**
  * A new project arrives with one default view at number 1, named `View 1`. That is the view
  * every board opens to, so configuring it means updating that view rather than creating a
@@ -642,11 +729,11 @@ function readEnableToken(): Record<string, ResolvedProject> | null {
 }
 
 function backlogLedgerPath(): string {
-  return ledgerPath(REPO_ROOT, 'backlog', CONFIG.ledgers?.dir);
+  return ledgerPath(REPO_ROOT, 'backlog', repoConfig.ledgers?.dir);
 }
 
 function decisionsLedgerPath(): string {
-  return ledgerPath(REPO_ROOT, 'decisions', CONFIG.ledgers?.dir);
+  return ledgerPath(REPO_ROOT, 'decisions', repoConfig.ledgers?.dir);
 }
 
 /**
@@ -756,13 +843,6 @@ function localEntriesFromLedger(
   }
 
   return Array.from(entries.values());
-}
-
-interface LedgerCompaction {
-  kind: LedgerKind;
-  path: string;
-  before: LedgerRecord[];
-  result: CompactionResult;
 }
 
 /**
@@ -891,18 +971,6 @@ function printPendingCounts(): void {
   );
 }
 
-/** The rendered surface filename for one ledger kind, matching each ledger script's own `SURFACE`. */
-const SURFACE_BASENAME: Record<LedgerKind, string> = {
-  backlog: 'BACKLOG.md',
-  decisions: 'DECISIONS.md',
-};
-
-/** The action a fresh queue entry for this kind writes, which `reconcile --enqueue` replays. */
-const BIRTH_ACTION: Record<LedgerKind, string> = {
-  backlog: 'add',
-  decisions: 'decide',
-};
-
 /**
  * Every entry one kind's rendered surfaces carry that the queue and the index both forgot.
  *
@@ -952,9 +1020,6 @@ function printSurfaceOrphans(
   }
   return total;
 }
-
-/** The board `Status` the backlog ledger treats as finished. Mirrors `backlog-log.mts`. */
-const BACKLOG_DONE_STATUS = 'Done';
 
 /**
  * Backlog rows the backlog ledger still counts as open whose linked issue is closed upstream.
@@ -1259,13 +1324,6 @@ function updateFieldValueMutation(
   return result.ok ? ghOk(undefined) : result;
 }
 
-interface ProjectFieldInfo {
-  id: string;
-  options: Map<string, string>;
-}
-
-const projectFieldCache = new Map<string, Map<string, ProjectFieldInfo>>();
-
 function fetchProjectFields(
   projectId: string,
 ): GhResult<Map<string, ProjectFieldInfo>> {
@@ -1307,14 +1365,6 @@ function projectFields(
   const fetched = fetchProjectFields(projectId);
   if (fetched.ok) projectFieldCache.set(projectId, fetched.value);
   return fetched;
-}
-
-const BOARD_ITEMS_PAGE_SIZE = 100;
-
-interface BoardItemsPage {
-  nodes: BoardItem[];
-  hasNextPage: boolean;
-  endCursor: string | null;
 }
 
 function fetchBoardItemsPage(
@@ -1421,29 +1471,6 @@ function setFieldValues(
   }
   return ghOk(undefined);
 }
-
-/** What one landed push op reports for the `synced` record the executor appends. */
-interface SyncResult {
-  issue?: number;
-  itemId?: string;
-}
-
-interface PushContext {
-  owner: string;
-  repo: string;
-  repositoryId: string;
-  /** Draft item ids created earlier in this run, by entry id, for a same-run `mark-superseded`. */
-  createdDraftItems: Map<string, string>;
-}
-
-type CreateIssueOp = Extract<PushOp, { op: 'create-issue' }>;
-type AttachIssueOp = Extract<PushOp, { op: 'attach-issue' }>;
-type UpdateIssueOp = Extract<PushOp, { op: 'update-issue' }>;
-type CloseIssueOp = Extract<PushOp, { op: 'close-issue' }>;
-type CreateDraftOp = Extract<PushOp, { op: 'create-draft' }>;
-type UpdateDraftOp = Extract<PushOp, { op: 'update-draft' }>;
-type MarkSupersededOp = Extract<PushOp, { op: 'mark-superseded' }>;
-type MutatingOp = Exclude<PushOp, { op: 'report-move' }>;
 
 function handleCreateIssue(
   op: CreateIssueOp,
@@ -1610,11 +1637,6 @@ function runMutatingOp(
   }
 }
 
-type OpOutcome =
-  | { kind: 'synced'; result: SyncResult }
-  | { kind: 'skipped' }
-  | { kind: 'failed'; status: number | null; message: string };
-
 function toOutcome(result: GhResult<SyncResult>): OpOutcome {
   return result.ok
     ? { kind: 'synced', result: result.value }
@@ -1739,8 +1761,6 @@ function countPending(endingSession: string | null): PendingCounts {
   };
 }
 
-const PUSH_LOCK_PATH = pushLockPath(REPO_ROOT);
-
 /**
  * Takes the exclusive push lock and arranges its release on every exit path. Returns false
  * when a live, fresh lock is held or another run won the takeover of a stale one.
@@ -1796,11 +1816,6 @@ function runPush(dryRun: boolean, endingSession: string | null): void {
   // the index cannot confirm, so a stale index costs a slower drain rather than a lost entry.
   if (!dryRun) runPull(false);
   runCompaction(dryRun);
-}
-
-interface ItemContent {
-  kind: 'draft' | 'issue';
-  id: string;
 }
 
 /**
@@ -2051,12 +2066,6 @@ function resolveBoardsForPull(
   return token ? ghOk(token) : resolveBoardsByTitle(owner, repo);
 }
 
-/** The ledger script that renders one kind's markdown surfaces, if that module is installed. */
-const RENDERER: Record<LedgerKind, string> = {
-  backlog: 'backlog-log.mjs',
-  decisions: 'decision-log.mjs',
-};
-
 /**
  * Rebuilds the markdown surfaces from the freshly written index.
  *
@@ -2166,10 +2175,6 @@ function usage(): void {
     ].join('\n'),
   );
 }
-
-const argv = process.argv.slice(2);
-const dryRun = argv.includes('--dry-run');
-const [action] = argv.filter((arg) => arg !== '--dry-run');
 
 /** The id after `--session`, or null when the flag is absent or names nothing. */
 function sessionArgument(): string | null {

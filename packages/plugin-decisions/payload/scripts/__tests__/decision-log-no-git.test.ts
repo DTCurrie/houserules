@@ -9,6 +9,8 @@ import { useInstalledRepo } from '#test/repo';
 
 const PLUGIN_DIR = fileURLToPath(new URL('../../..', import.meta.url));
 
+let detachedScripts: string | undefined;
+
 function stageOutsideAnyGitRepo(): string {
   const installedRoot = useInstalledRepo('pnpm-monorepo', {
     modules: 'decisions/decisions',
@@ -21,13 +23,6 @@ function stageOutsideAnyGitRepo(): string {
   return detachedScripts;
 }
 
-let detachedScripts: string | undefined;
-afterEach(() => {
-  if (detachedScripts)
-    rmSync(detachedScripts, { recursive: true, force: true });
-  detachedScripts = undefined;
-});
-
 function run() {
   detachedScripts = stageOutsideAnyGitRepo();
   return spawnSync(
@@ -36,6 +31,11 @@ function run() {
     { cwd: detachedScripts, encoding: 'utf8' },
   );
 }
+afterEach(() => {
+  if (detachedScripts)
+    rmSync(detachedScripts, { recursive: true, force: true });
+  detachedScripts = undefined;
+});
 
 describe('decision-log.mjs run outside a git work tree', () => {
   it('exits 0 instead of throwing at module load', () => {

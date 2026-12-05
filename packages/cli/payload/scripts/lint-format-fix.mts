@@ -58,13 +58,29 @@ import {
   turnTouchedFiles,
 } from '@houserules/payload/transcript-turn';
 
-interface HookInput {
-  stop_hook_active?: boolean;
-  hook_event_name?: string;
-  transcript_path?: string;
-  background_tasks?: unknown[];
-  permission_mode?: string;
-}
+/**
+ * Bytes of path arguments a step may carry. Windows caps a command line near 32,000
+ * characters, the tightest limit among the platforms this runs on, so this stays under it.
+ */
+export const ARGV_PATH_BYTE_BUDGET = 30_000;
+
+/**
+ * Total milliseconds the script may spend in fix spawns. The lint-fix module wires the hook
+ * with a 120s timeout, and a spawn that runs to that limit is killed by the harness before
+ * it can report. The slowest of 685 path-taking runs in houserules took 6,817 ms, so 30 s is
+ * over four times that while this plus the git spawn stays under the hook's timeout.
+ */
+export const FIX_BUDGET_MS = 30_000;
+
+/** What the error report calls a step that ran once for the whole repo. */
+const ROOT_STEP_LABEL = '(root)';
+
+/** The separator each path argument adds to the command line. */
+const ARGV_SEPARATOR_BYTES = 1;
+
+// Applied to the git spawnSync call so a hung git fails fast. SIGKILL because a hung
+// process may not respond to the default SIGTERM.
+const GIT_TIMEOUT_MS = 15_000;
 
 /** Everything {@link planFixSteps} needs, resolved once from a loaded `HouseConfig`. */
 export interface FixSettings {
@@ -78,6 +94,41 @@ export interface FixSettings {
   onSubagentStop: boolean;
   passPaths: boolean;
   packageByPath: { prefix: string; name: string; commands: string[] }[];
+}
+
+/** A planned fix step. `paths` is set only when `fix.passPaths` is on. */
+export type FixStep = [pkg: string, script: string, paths?: string[]];
+
+/** The fields of a finished step's exit that {@link stepTimedOut} reads. */
+export interface FinishedSpawn {
+  status: number | null;
+  signal: NodeJS.Signals | null;
+}
+
+/** The step that ran out the fix budget. */
+export interface BudgetOverrun {
+  pkg: string;
+  step: string;
+}
+
+/** What {@link runFixSteps} observed: residue from finished steps, and the overrun if one ended the run. */
+export interface FixRun {
+  errors: { pkg: string; step: string; output: string }[];
+  overrun: BudgetOverrun | null;
+}
+
+interface HookInput {
+  stop_hook_active?: boolean;
+  hook_event_name?: string;
+  transcript_path?: string;
+  background_tasks?: unknown[];
+  permission_mode?: string;
+}
+
+interface StepResult {
+  ok: boolean;
+  timedOut: boolean;
+  output: string;
 }
 
 /**
@@ -179,9 +230,6 @@ export function affectedPackages(
   return [...pkgs.entries()].map(([name, v]) => [name, v.commands, v.exts]);
 }
 
-/** What the error report calls a step that ran once for the whole repo. */
-const ROOT_STEP_LABEL = '(root)';
-
 /**
  * One entry per command actually worth spawning, as [package, script, extensions].
  *
@@ -195,14 +243,12 @@ export function plannedSteps(
   pkgs: [name: string, commands: string[], exts: Set<string>][],
   runsAtRoot: boolean,
 ): [pkg: string, script: string, exts: Set<string>][] {
-  if (!runsAtRoot)
-    return pkgs.flatMap(([pkg, commands, exts]) =>
-      commands.map((script): [string, string, Set<string>] => [
-        pkg,
-        script,
-        exts,
-      ]),
-    );
+  if (!runsAtRoot) {
+    const entries: [string, string, Set<string>][] = [];
+    for (const [pkg, commands, exts] of pkgs)
+      for (const script of commands) entries.push([pkg, script, exts]);
+    return entries;
+  }
   const byScript = new Map<string, Set<string>>();
   for (const [, commands, exts] of pkgs)
     for (const script of commands) {
@@ -217,8 +263,212 @@ export function plannedSteps(
   ]);
 }
 
-/** A planned fix step. `paths` is set only when `fix.passPaths` is on. */
-export type FixStep = [pkg: string, script: string, paths?: string[]];
+/**
+ * The fully resolved list of steps to run for `paths`, given `settings`: lintable and
+ * non-generated files mapped to their package's commands, root-level commands collapsed, and
+ * each step's extension gate applied. With `fix.passPaths` on, each step also carries the
+ * paths it should be scoped to.
+ */
+export function planFixSteps(
+  paths: string[],
+  settings: FixSettings,
+): FixStep[] {
+  const pkgs = affectedPackages(paths, settings);
+  const steps = plannedSteps(pkgs, settings.runsAtRoot);
+  return steps
+    .filter(([, script, exts]) =>
+      gatePasses(script, exts, settings.commandExtensions),
+    )
+    .map(([pkg, script]): FixStep =>
+      settings.passPaths
+        ? [pkg, script, pathsForStep(pkg, script, paths, settings)]
+        : [pkg, script],
+    );
+}
+
+// Monorepo: <runner> <filterFlag> <pkg> <script>. Single-package: <runner> <runScriptPrefix...> <script>.
+export function fixArgs(
+  pkg: string,
+  script: string,
+  filterFlag: string,
+  runPrefix: string[],
+  paths: string[],
+): string[] {
+  const base = filterFlag ? [filterFlag, pkg, script] : [...runPrefix, script];
+  return paths.length > 0 ? [...base, '--', ...paths] : base;
+}
+
+/**
+ * The scoped argv for one step, or `null` when its path list outgrows
+ * {@link ARGV_PATH_BYTE_BUDGET} and the step has to be skipped.
+ */
+export function stepArgv(
+  [pkg, script, paths = []]: FixStep,
+  settings: FixSettings,
+): string[] | null {
+  const bytes = paths.reduce(
+    (sum, path) => sum + Buffer.byteLength(path) + ARGV_SEPARATOR_BYTES,
+    0,
+  );
+  if (bytes > ARGV_PATH_BYTE_BUDGET) return null;
+  return fixArgs(pkg, script, settings.filterFlag, settings.runPrefix, paths);
+}
+
+/** `paths` whose file still exists, so a path deleted during the turn is never passed. */
+export function existingPaths(paths: string[], cwd: string): string[] {
+  return paths.filter((path) => {
+    try {
+      statSync(join(cwd, path));
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Splits `steps` into those whose script the step's `package.json` defines and one notice
+ * per skipped step. The package dir in the filtered shape, the root in the root shape. A
+ * `package.json` that cannot be read skips nothing, since absence there proves nothing.
+ */
+export function skipMissingScripts(
+  steps: FixStep[],
+  cwd: string,
+  settings: FixSettings,
+): { steps: FixStep[]; notices: string[] } {
+  const kept: FixStep[] = [];
+  const notices: string[] = [];
+  for (const step of steps) {
+    const [pkg, script] = step;
+    const prefix = settings.runsAtRoot
+      ? ''
+      : (settings.packageByPath.find((t) => t.name === pkg)?.prefix ?? '');
+    const file = join(cwd, prefix, 'package.json');
+    const scripts = readScripts(file);
+    if (scripts && !(script in scripts)) {
+      notices.push(
+        `lint-format-fix: skipped "${script}", no such script in ${join(prefix, 'package.json')}.\n`,
+      );
+      continue;
+    }
+    kept.push(step);
+  }
+  return { steps: kept, notices };
+}
+
+/** The paths `git status --porcelain` lists, with a rename reduced to its new path. */
+export function pathsFromPorcelain(stdout: string): string[] {
+  return stdout
+    .split('\n')
+    .map((line) =>
+      line
+        .slice(3)
+        .trim()
+        .replace(/^.* -> /, ''),
+    )
+    .filter(Boolean);
+}
+
+/**
+ * The `paths`, relative to `cwd`, whose file was modified at or after `sinceMs`. A path
+ * that cannot be stat'd, such as a deletion, is dropped, since there is nothing to fix.
+ */
+export function modifiedSince(
+  paths: string[],
+  cwd: string,
+  sinceMs: number,
+): string[] {
+  return paths.filter((path) => {
+    try {
+      return statSync(join(cwd, path)).mtimeMs >= sinceMs;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Whether a fix step was killed rather than exiting. Every step runs under a timeout, so a
+ * signal with no exit status is the timeout's kill.
+ */
+export function stepTimedOut(result: FinishedSpawn): boolean {
+  return result.signal !== null && result.status === null;
+}
+
+/**
+ * SIGKILLs the process group led by `pid`. Killing only the direct child leaves any
+ * grandchild alive and holding the step's stdout open. A group already gone (ESRCH) is
+ * not an error, since the hook must exit 0 on every failure path.
+ */
+export function killGroup(pid: number | undefined): void {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    // The group already exited.
+  }
+}
+
+/** The single stderr line written when `overrun` ended the run. */
+export function overrunNotice(
+  overrun: BudgetOverrun,
+  budgetMs: number,
+): string {
+  return `lint-format-fix: ${overrun.pkg} :: ${overrun.step} did not finish within the ${budgetMs}ms fix budget, skipping the remaining steps.\n`;
+}
+
+/**
+ * Runs `steps` in order, each with whatever remains of `budgetMs` as its timeout. A step
+ * that times out, or that starts with nothing left, ends the run and is reported as the
+ * overrun. Failures from steps that did finish stay in `errors`.
+ */
+export async function runFixSteps(
+  steps: FixStep[],
+  cwd: string,
+  settings: FixSettings,
+  budgetMs: number,
+  now: () => number = Date.now,
+): Promise<FixRun> {
+  const startedAt = now();
+  const errors: FixRun['errors'] = [];
+  for (const step of steps) {
+    const [pkg, script] = step;
+    const remaining = budgetMs - (now() - startedAt);
+    if (remaining <= 0) return { errors, overrun: { pkg, step: script } };
+    const argv = stepArgv(step, settings);
+    if (argv === null) {
+      process.stderr.write(`${tooManyPathsNotice(pkg, script)}\n`);
+      continue;
+    }
+    const r = await runStep(argv, cwd, settings, remaining);
+    if (r.timedOut) return { errors, overrun: { pkg, step: script } };
+    if (!r.ok) errors.push({ pkg, step: script, output: r.output });
+  }
+  return { errors, overrun: null };
+}
+
+/**
+ * The stderr text for a manual-mode session: one line saying the fix was skipped, then each
+ * step's command line as {@link runFixSteps} would spawn it, one per line.
+ */
+export function manualModeNotice(
+  steps: FixStep[],
+  settings: FixSettings,
+): string {
+  const lines = [
+    'lint-format-fix: skipped the auto-fix because this session reviews each edit. Run these commands, then return control:',
+  ];
+  for (const step of steps) {
+    const argv = stepArgv(step, settings);
+    if (argv === null) {
+      const [pkg, script] = step;
+      lines.push(tooManyPathsNotice(pkg, script));
+      continue;
+    }
+    lines.push([settings.runner, ...argv].join(' '));
+  }
+  return `${lines.join('\n')}\n`;
+}
 
 /**
  * The changed paths one step should be handed, as the runner will see them: package-relative
@@ -264,78 +514,6 @@ function stepOwnsPackage(
     : match.name === pkg;
 }
 
-/**
- * The fully resolved list of steps to run for `paths`, given `settings`: lintable and
- * non-generated files mapped to their package's commands, root-level commands collapsed, and
- * each step's extension gate applied. With `fix.passPaths` on, each step also carries the
- * paths it should be scoped to.
- */
-export function planFixSteps(
-  paths: string[],
-  settings: FixSettings,
-): FixStep[] {
-  const pkgs = affectedPackages(paths, settings);
-  const steps = plannedSteps(pkgs, settings.runsAtRoot);
-  return steps
-    .filter(([, script, exts]) =>
-      gatePasses(script, exts, settings.commandExtensions),
-    )
-    .map(([pkg, script]): FixStep =>
-      settings.passPaths
-        ? [pkg, script, pathsForStep(pkg, script, paths, settings)]
-        : [pkg, script],
-    );
-}
-
-/**
- * Bytes of path arguments a step may carry. Windows caps a command line near 32,000
- * characters, the tightest limit among the platforms this runs on, so this stays under it.
- */
-export const ARGV_PATH_BYTE_BUDGET = 30_000;
-
-/** The separator each path argument adds to the command line. */
-const ARGV_SEPARATOR_BYTES = 1;
-
-// Monorepo: <runner> <filterFlag> <pkg> <script>. Single-package: <runner> <runScriptPrefix...> <script>.
-export function fixArgs(
-  pkg: string,
-  script: string,
-  filterFlag: string,
-  runPrefix: string[],
-  paths: string[],
-): string[] {
-  const base = filterFlag ? [filterFlag, pkg, script] : [...runPrefix, script];
-  return paths.length > 0 ? [...base, '--', ...paths] : base;
-}
-
-/**
- * The scoped argv for one step, or `null` when its path list outgrows
- * {@link ARGV_PATH_BYTE_BUDGET} and the step has to be skipped.
- */
-export function stepArgv(
-  [pkg, script, paths = []]: FixStep,
-  settings: FixSettings,
-): string[] | null {
-  const bytes = paths.reduce(
-    (sum, path) => sum + Buffer.byteLength(path) + ARGV_SEPARATOR_BYTES,
-    0,
-  );
-  if (bytes > ARGV_PATH_BYTE_BUDGET) return null;
-  return fixArgs(pkg, script, settings.filterFlag, settings.runPrefix, paths);
-}
-
-/** `paths` whose file still exists, so a path deleted during the turn is never passed. */
-export function existingPaths(paths: string[], cwd: string): string[] {
-  return paths.filter((path) => {
-    try {
-      statSync(join(cwd, path));
-      return true;
-    } catch {
-      return false;
-    }
-  });
-}
-
 /** The scripts of the `package.json` at `file`, or null when it cannot be read. */
 function readScripts(file: string): Record<string, unknown> | null {
   try {
@@ -347,61 +525,6 @@ function readScripts(file: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
-}
-
-/**
- * Splits `steps` into those whose script the step's `package.json` defines and one notice
- * per skipped step. The package dir in the filtered shape, the root in the root shape. A
- * `package.json` that cannot be read skips nothing, since absence there proves nothing.
- */
-export function skipMissingScripts(
-  steps: FixStep[],
-  cwd: string,
-  settings: FixSettings,
-): { steps: FixStep[]; notices: string[] } {
-  const kept: FixStep[] = [];
-  const notices: string[] = [];
-  for (const step of steps) {
-    const [pkg, script] = step;
-    const prefix = settings.runsAtRoot
-      ? ''
-      : (settings.packageByPath.find((t) => t.name === pkg)?.prefix ?? '');
-    const file = join(cwd, prefix, 'package.json');
-    const scripts = readScripts(file);
-    if (scripts && !(script in scripts)) {
-      notices.push(
-        `lint-format-fix: skipped "${script}", no such script in ${join(prefix, 'package.json')}.\n`,
-      );
-      continue;
-    }
-    kept.push(step);
-  }
-  return { steps: kept, notices };
-}
-
-// Applied to the git spawnSync call so a hung git fails fast. SIGKILL because a hung
-// process may not respond to the default SIGTERM.
-const GIT_TIMEOUT_MS = 15_000;
-
-/**
- * Total milliseconds the script may spend in fix spawns. The lint-fix module wires the hook
- * with a 120s timeout, and a spawn that runs to that limit is killed by the harness before
- * it can report. The slowest of 685 path-taking runs in houserules took 6,817 ms, so 30 s is
- * over four times that while this plus the git spawn stays under the hook's timeout.
- */
-export const FIX_BUDGET_MS = 30_000;
-
-/** The paths `git status --porcelain` lists, with a rename reduced to its new path. */
-export function pathsFromPorcelain(stdout: string): string[] {
-  return stdout
-    .split('\n')
-    .map((line) =>
-      line
-        .slice(3)
-        .trim()
-        .replace(/^.* -> /, ''),
-    )
-    .filter(Boolean);
 }
 
 /**
@@ -421,58 +544,6 @@ function changedPaths(cwd: string): string[] {
   );
   if (r.status !== 0 || !r.stdout) return [];
   return pathsFromPorcelain(r.stdout);
-}
-
-/**
- * The `paths`, relative to `cwd`, whose file was modified at or after `sinceMs`. A path
- * that cannot be stat'd, such as a deletion, is dropped, since there is nothing to fix.
- */
-export function modifiedSince(
-  paths: string[],
-  cwd: string,
-  sinceMs: number,
-): string[] {
-  return paths.filter((path) => {
-    try {
-      return statSync(join(cwd, path)).mtimeMs >= sinceMs;
-    } catch {
-      return false;
-    }
-  });
-}
-
-/** The fields of a finished step's exit that {@link stepTimedOut} reads. */
-export interface FinishedSpawn {
-  status: number | null;
-  signal: NodeJS.Signals | null;
-}
-
-/**
- * Whether a fix step was killed rather than exiting. Every step runs under a timeout, so a
- * signal with no exit status is the timeout's kill.
- */
-export function stepTimedOut(result: FinishedSpawn): boolean {
-  return result.signal !== null && result.status === null;
-}
-
-/**
- * SIGKILLs the process group led by `pid`. Killing only the direct child leaves any
- * grandchild alive and holding the step's stdout open. A group already gone (ESRCH) is
- * not an error, since the hook must exit 0 on every failure path.
- */
-export function killGroup(pid: number | undefined): void {
-  if (pid === undefined) return;
-  try {
-    process.kill(-pid, 'SIGKILL');
-  } catch {
-    // The group already exited.
-  }
-}
-
-interface StepResult {
-  ok: boolean;
-  timedOut: boolean;
-  output: string;
 }
 
 /**
@@ -535,82 +606,9 @@ function runStep(
   });
 }
 
-/** The step that ran out the fix budget. */
-export interface BudgetOverrun {
-  pkg: string;
-  step: string;
-}
-
-/** What {@link runFixSteps} observed: residue from finished steps, and the overrun if one ended the run. */
-export interface FixRun {
-  errors: { pkg: string; step: string; output: string }[];
-  overrun: BudgetOverrun | null;
-}
-
 /** The line naming a step skipped because its path list outgrew one command line. */
 function tooManyPathsNotice(pkg: string, script: string): string {
   return `lint-format-fix: ${script} for ${pkg} had too many changed paths for one command line, so it was skipped.`;
-}
-
-/** The single stderr line written when `overrun` ended the run. */
-export function overrunNotice(
-  overrun: BudgetOverrun,
-  budgetMs: number,
-): string {
-  return `lint-format-fix: ${overrun.pkg} :: ${overrun.step} did not finish within the ${budgetMs}ms fix budget, skipping the remaining steps.\n`;
-}
-
-/**
- * Runs `steps` in order, each with whatever remains of `budgetMs` as its timeout. A step
- * that times out, or that starts with nothing left, ends the run and is reported as the
- * overrun. Failures from steps that did finish stay in `errors`.
- */
-export async function runFixSteps(
-  steps: FixStep[],
-  cwd: string,
-  settings: FixSettings,
-  budgetMs: number,
-  now: () => number = Date.now,
-): Promise<FixRun> {
-  const startedAt = now();
-  const errors: FixRun['errors'] = [];
-  for (const step of steps) {
-    const [pkg, script] = step;
-    const remaining = budgetMs - (now() - startedAt);
-    if (remaining <= 0) return { errors, overrun: { pkg, step: script } };
-    const argv = stepArgv(step, settings);
-    if (argv === null) {
-      process.stderr.write(`${tooManyPathsNotice(pkg, script)}\n`);
-      continue;
-    }
-    const r = await runStep(argv, cwd, settings, remaining);
-    if (r.timedOut) return { errors, overrun: { pkg, step: script } };
-    if (!r.ok) errors.push({ pkg, step: script, output: r.output });
-  }
-  return { errors, overrun: null };
-}
-
-/**
- * The stderr text for a manual-mode session: one line saying the fix was skipped, then each
- * step's command line as {@link runFixSteps} would spawn it, one per line.
- */
-export function manualModeNotice(
-  steps: FixStep[],
-  settings: FixSettings,
-): string {
-  const lines = [
-    'lint-format-fix: skipped the auto-fix because this session reviews each edit. Run these commands, then return control:',
-  ];
-  for (const step of steps) {
-    const argv = stepArgv(step, settings);
-    if (argv === null) {
-      const [pkg, script] = step;
-      lines.push(tooManyPathsNotice(pkg, script));
-      continue;
-    }
-    lines.push([settings.runner, ...argv].join(' '));
-  }
-  return `${lines.join('\n')}\n`;
 }
 
 async function main(): Promise<void> {

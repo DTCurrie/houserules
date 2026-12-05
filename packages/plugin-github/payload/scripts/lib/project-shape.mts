@@ -12,63 +12,10 @@ import type { LedgerKind } from '@houserules/payload/ledger-index';
 
 export type { LedgerKind };
 
-/**
- * One choice on a single-select field.
- *
- * All three fields are required by `ProjectV2SingleSelectFieldOptionInput`, including
- * `description`, which the API rejects the whole mutation for omitting rather than defaulting.
- */
-export interface SelectOption {
-  name: string;
-  color: SelectOptionColor;
-  description: string;
-}
-
-/** The colors `ProjectV2SingleSelectFieldOptionColor` accepts. */
-export type SelectOptionColor =
-  'GRAY' | 'BLUE' | 'GREEN' | 'YELLOW' | 'ORANGE' | 'RED' | 'PINK' | 'PURPLE';
-
-/**
- * A project field to create.
- *
- * `ITERATION` carries an `iterationConfiguration`, which `gh project field-create` cannot send.
- * Only the GraphQL `createProjectV2Field` mutation accepts it, which is why the bootstrap path
- * builds fields through `ghGraphql` rather than the porcelain command.
- */
-export type FieldSpec =
-  | { name: string; dataType: 'TEXT' | 'NUMBER' | 'DATE' }
-  | {
-      name: string;
-      dataType: 'SINGLE_SELECT';
-      options: readonly SelectOption[];
-    }
-  | {
-      name: string;
-      dataType: 'ITERATION';
-      iteration: { startDate: string; duration: number };
-    };
-
 const KIND_LABEL: Record<LedgerKind, string> = {
   backlog: 'Backlog',
   decisions: 'Decisions',
 };
-
-/**
- * The deterministic project title for one ledger.
- *
- * One board per ledger per REPO, not per target. A target is carried by the {@link areaForSurface}
- * value on each item instead. Boards per target multiply: this repo declared one target and still
- * produced four boards, and a fourteen-package workspace would produce twenty-eight.
- *
- * The repo name stays in the title because one GitHub account holds boards for many repos, and a
- * bare `Backlog` is ambiguous across them.
- *
- * Deterministic because it is also the adoption key: `bootstrap` looks for an existing project by
- * exact title before creating one, so a second run adopts rather than duplicates.
- */
-export function projectTitle(repoName: string, kind: LedgerKind): string {
-  return `${repoName} ${KIND_LABEL[kind]}`;
-}
 
 /**
  * The `Area` value for the repo-root surface, which has no target name to carry.
@@ -77,25 +24,6 @@ export function projectTitle(repoName: string, kind: LedgerKind): string {
  * board. {@link surfaceForArea} maps it back, and the pair is the contract.
  */
 const AREA_REPO_ROOT = 'repo root';
-
-/**
- * The `Area` value for a surface: the bare target name, or {@link AREA_REPO_ROOT}.
- *
- * Kept beside its inverse deliberately. These two lived in different files and drifted, so the
- * backlog board stored `houserules` while the projection read it straight back as the surface and
- * the `.BACKLOG.md` suffix was silently lost. One file, one pair, one round trip.
- */
-export function areaForSurface(surface: string): string {
-  const match = surface.match(/^(.+)\.(BACKLOG|DECISIONS)\.md$/);
-  return match?.[1] ?? AREA_REPO_ROOT;
-}
-
-/** The surface an `Area` names, the exact inverse of {@link areaForSurface}. */
-export function surfaceForArea(area: string, kind: LedgerKind): string {
-  const basename = kind === 'backlog' ? 'BACKLOG.md' : 'DECISIONS.md';
-  if (area === AREA_REPO_ROOT || area === '') return basename;
-  return `${area}.${basename}`;
-}
 
 /**
  * The fields one ledger kind's project carries.
@@ -173,6 +101,86 @@ const DECISIONS_FIELDS: readonly FieldSpec[] = [
   { name: 'Area', dataType: 'TEXT' },
 ];
 
+/**
+ * The HTML comment that ties an issue body to its ledger entry.
+ *
+ * An HTML comment because it has to survive round-tripping through the GitHub web editor
+ * without being visible to whoever reads the issue.
+ */
+const MARKER_PATTERN = /<!-- houserules:entry:(\S+) -->/;
+
+/**
+ * One choice on a single-select field.
+ *
+ * All three fields are required by `ProjectV2SingleSelectFieldOptionInput`, including
+ * `description`, which the API rejects the whole mutation for omitting rather than defaulting.
+ */
+export interface SelectOption {
+  name: string;
+  color: SelectOptionColor;
+  description: string;
+}
+
+/** The colors `ProjectV2SingleSelectFieldOptionColor` accepts. */
+export type SelectOptionColor =
+  'GRAY' | 'BLUE' | 'GREEN' | 'YELLOW' | 'ORANGE' | 'RED' | 'PINK' | 'PURPLE';
+
+/**
+ * A project field to create.
+ *
+ * `ITERATION` carries an `iterationConfiguration`, which `gh project field-create` cannot send.
+ * Only the GraphQL `createProjectV2Field` mutation accepts it, which is why the bootstrap path
+ * builds fields through `ghGraphql` rather than the porcelain command.
+ */
+export type FieldSpec =
+  | { name: string; dataType: 'TEXT' | 'NUMBER' | 'DATE' }
+  | {
+      name: string;
+      dataType: 'SINGLE_SELECT';
+      options: readonly SelectOption[];
+    }
+  | {
+      name: string;
+      dataType: 'ITERATION';
+      iteration: { startDate: string; duration: number };
+    };
+
+/**
+ * The deterministic project title for one ledger.
+ *
+ * One board per ledger per REPO, not per target. A target is carried by the {@link areaForSurface}
+ * value on each item instead. Boards per target multiply: this repo declared one target and still
+ * produced four boards, and a fourteen-package workspace would produce twenty-eight.
+ *
+ * The repo name stays in the title because one GitHub account holds boards for many repos, and a
+ * bare `Backlog` is ambiguous across them.
+ *
+ * Deterministic because it is also the adoption key: `bootstrap` looks for an existing project by
+ * exact title before creating one, so a second run adopts rather than duplicates.
+ */
+export function projectTitle(repoName: string, kind: LedgerKind): string {
+  return `${repoName} ${KIND_LABEL[kind]}`;
+}
+
+/**
+ * The `Area` value for a surface: the bare target name, or {@link AREA_REPO_ROOT}.
+ *
+ * Kept beside its inverse deliberately. These two lived in different files and drifted, so the
+ * backlog board stored `houserules` while the projection read it straight back as the surface and
+ * the `.BACKLOG.md` suffix was silently lost. One file, one pair, one round trip.
+ */
+export function areaForSurface(surface: string): string {
+  const match = surface.match(/^(.+)\.(BACKLOG|DECISIONS)\.md$/);
+  return match?.[1] ?? AREA_REPO_ROOT;
+}
+
+/** The surface an `Area` names, the exact inverse of {@link areaForSurface}. */
+export function surfaceForArea(area: string, kind: LedgerKind): string {
+  const basename = kind === 'backlog' ? 'BACKLOG.md' : 'DECISIONS.md';
+  if (area === AREA_REPO_ROOT || area === '') return basename;
+  return `${area}.${basename}`;
+}
+
 export function fieldsFor(kind: LedgerKind): readonly FieldSpec[] {
   return kind === 'backlog' ? BACKLOG_FIELDS : DECISIONS_FIELDS;
 }
@@ -195,14 +203,6 @@ export function splitListField(value: string | null): string[] {
     .map((part) => part.trim())
     .filter(Boolean);
 }
-
-/**
- * The HTML comment that ties an issue body to its ledger entry.
- *
- * An HTML comment because it has to survive round-tripping through the GitHub web editor
- * without being visible to whoever reads the issue.
- */
-const MARKER_PATTERN = /<!-- houserules:entry:(\S+) -->/;
 
 export function formatMarker(entryId: string): string {
   return `<!-- houserules:entry:${entryId} -->`;

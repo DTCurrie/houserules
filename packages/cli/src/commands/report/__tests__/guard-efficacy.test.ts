@@ -4,6 +4,42 @@ import { buildReportDocument } from '../report-document.js';
 import { redactDocument } from '../report-export.js';
 import { computeGuardBlocks, renderGuardEfficacy } from '../guard-efficacy.js';
 
+const WRAPPER =
+  '[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/guard-bash.mjs" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/guard-bash.mjs" || { echo "[houserules] guard-bash.mjs missing. Run: npx houserules update" >&2; exit 1; }';
+
+function toolUseLine(
+  id: string,
+  name: string,
+  input: Record<string, unknown>,
+): string {
+  return JSON.stringify({
+    type: 'assistant',
+    sessionId: 'session-aaaaaaaa-bbbb',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'tool_use', id, name, input }],
+    },
+  });
+}
+
+function hookErrorLine(id: string, tool: string, stderr: string): string {
+  return JSON.stringify({
+    type: 'user',
+    sessionId: 'session-aaaaaaaa-bbbb',
+    message: {
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: id,
+          is_error: true,
+          content: `PreToolUse:${tool} hook error: [${WRAPPER}]: ${stderr}`,
+        },
+      ],
+    },
+  });
+}
+
 describe('computeGuardBlocks', () => {
   it('resolves the blocked command when the toolUseID matches an earlier Bash tool_use', () => {
     const corpus = emptyCorpus(['slug']);
@@ -334,42 +370,6 @@ describe('renderGuardEfficacy', () => {
     expect(lines.at(-1)).toBe('  s1  blocked: echo one echo two');
   });
 });
-
-const WRAPPER =
-  '[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/guard-bash.mjs" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/guard-bash.mjs" || { echo "[houserules] guard-bash.mjs missing. Run: npx houserules update" >&2; exit 1; }';
-
-function toolUseLine(
-  id: string,
-  name: string,
-  input: Record<string, unknown>,
-): string {
-  return JSON.stringify({
-    type: 'assistant',
-    sessionId: 'session-aaaaaaaa-bbbb',
-    message: {
-      role: 'assistant',
-      content: [{ type: 'tool_use', id, name, input }],
-    },
-  });
-}
-
-function hookErrorLine(id: string, tool: string, stderr: string): string {
-  return JSON.stringify({
-    type: 'user',
-    sessionId: 'session-aaaaaaaa-bbbb',
-    message: {
-      role: 'user',
-      content: [
-        {
-          type: 'tool_result',
-          tool_use_id: id,
-          is_error: true,
-          content: `PreToolUse:${tool} hook error: [${WRAPPER}]: ${stderr}`,
-        },
-      ],
-    },
-  });
-}
 
 describe('computeGuardBlocks from error tool_results', () => {
   it('counts a default-rule Bash refusal even though the echoed command holds the old notice', () => {

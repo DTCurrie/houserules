@@ -64,11 +64,6 @@ export type BoardEntry = LedgerEntry & {
 /** The two states GitHub reports for an issue. */
 export type IssueState = 'OPEN' | 'CLOSED';
 
-/** True when `value` is an {@link IssueState}. Narrows the plain `LedgerEntry` an index loads. */
-function isIssueState(value: unknown): value is IssueState {
-  return value === 'OPEN' || value === 'CLOSED';
-}
-
 export interface BoardProjection {
   /** Items carrying an entry marker. The index reads these. */
   entries: BoardEntry[];
@@ -109,34 +104,6 @@ export function stripMarker(body: string): string {
   return body.endsWith(suffix) ? body.slice(0, -suffix.length) : body;
 }
 
-function projectEntry(
-  kind: LedgerKind,
-  item: BoardItem,
-  id: string,
-  body: string,
-): BoardEntry {
-  return {
-    id,
-    itemId: item.id,
-    issue: kind === 'backlog' ? (item.content?.number ?? null) : null,
-    title: item.content?.title ?? '',
-    body: stripMarker(body),
-    surface: surfaceForArea(fieldValue(item, 'Area') ?? '', kind),
-    date: fieldValue(item, kind === 'backlog' ? 'Filed' : 'Decided') ?? '',
-    chat: fieldValue(item, 'Chat'),
-    status: fieldValue(item, 'Status'),
-    scope: kind === 'backlog' ? [] : splitListField(fieldValue(item, 'Scope')),
-    under: kind === 'backlog' ? null : fieldValue(item, 'Under'),
-    supersedes:
-      kind === 'backlog' ? [] : splitListField(fieldValue(item, 'Supersedes')),
-    supersededBy: kind === 'backlog' ? null : fieldValue(item, 'Superseded by'),
-    issueState:
-      item.content?.__typename === 'Issue' && isIssueState(item.content.state)
-        ? item.content.state
-        : null,
-  };
-}
-
 /**
  * Every item with content, rebuilt as a ledger entry.
  *
@@ -171,4 +138,37 @@ export function projectBoardItems(
   }
 
   return { entries, unmarked, skipped };
+}
+
+/** True when `value` is an {@link IssueState}. Narrows the plain `LedgerEntry` an index loads. */
+function isIssueState(value: unknown): value is IssueState {
+  return value === 'OPEN' || value === 'CLOSED';
+}
+
+function projectEntry(
+  kind: LedgerKind,
+  item: BoardItem,
+  id: string,
+  body: string,
+): BoardEntry {
+  return {
+    id,
+    itemId: item.id,
+    issue: kind === 'backlog' ? (item.content?.number ?? null) : null,
+    title: item.content?.title ?? '',
+    body: stripMarker(body),
+    surface: surfaceForArea(fieldValue(item, 'Area') ?? '', kind),
+    date: fieldValue(item, kind === 'backlog' ? 'Filed' : 'Decided') ?? '',
+    chat: fieldValue(item, 'Chat'),
+    status: fieldValue(item, 'Status'),
+    scope: kind === 'backlog' ? [] : splitListField(fieldValue(item, 'Scope')),
+    under: kind === 'backlog' ? null : fieldValue(item, 'Under'),
+    supersedes:
+      kind === 'backlog' ? [] : splitListField(fieldValue(item, 'Supersedes')),
+    supersededBy: kind === 'backlog' ? null : fieldValue(item, 'Superseded by'),
+    issueState:
+      item.content?.__typename === 'Issue' && isIssueState(item.content.state)
+        ? item.content.state
+        : null,
+  };
 }

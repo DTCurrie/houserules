@@ -72,11 +72,13 @@ describe('accessibility framework guides', () => {
       readFileSync(join(root, '.claude/rules/accessibility.md'), 'utf8'),
     );
 
-    const uncovered = ['react', 'svelte', 'vue', 'html'].flatMap((framework) =>
-      pathGlobs(readFileSync(guidePath(root, framework), 'utf8'))
-        .filter((glob) => !base.includes(glob))
-        .map((glob) => `${framework}: ${glob}`),
-    );
+    const uncovered: string[] = [];
+    for (const framework of ['react', 'svelte', 'vue', 'html']) {
+      const globs = pathGlobs(readFileSync(guidePath(root, framework), 'utf8'));
+      for (const glob of globs) {
+        if (!base.includes(glob)) uncovered.push(`${framework}: ${glob}`);
+      }
+    }
 
     expect(
       uncovered,

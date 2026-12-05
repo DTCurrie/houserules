@@ -14,31 +14,9 @@ import type { Ctx } from '../detect.js';
 import { payloadPath } from '../paths.js';
 import { agent, script, selfGitignoreAction, skill } from './copy-actions.js';
 
-// The skill() builder copies SKILL.md alone, so the orchestrate skill's supporting
-// reference files need their own copy actions or the SKILL.md pointers dangle installed.
-const ORCHESTRATE_REFERENCES = [
-  'slicing.md',
-  'review-patterns.md',
-  'fixer-and-residue.md',
-  'closing.md',
-  'nested.md',
-  'milestone.md',
-  'direct-dispatch.md',
-  'manual-mode.md',
-  'worktree-phases.md',
-] as const;
-
 export const id = 'orchestrate';
 export const title = 'Phase execution via scoped workers (/orchestrate)';
 export const group: ModuleGroup = 'optional';
-
-export function hint(): string {
-  return 'drive a planned phase one layer down: a phase-orchestrator runs per-slice task-workers and you relay its reports, never diffs (installs plans with it; includes a research worker)';
-}
-
-export function defaultEnabled(): boolean {
-  return false;
-}
 
 // The skill sends every codemod-shaped step to /sweep instead of slicing it.
 // It also stops without a plan workspace, which only the plans module writes.
@@ -62,9 +40,6 @@ export const uses: ModuleRequirement[] = [
   { id: 'design-review', package: '@houserules/plugin-design' },
 ];
 
-const VARIANTS = ['research'] as const;
-type Variant = (typeof VARIANTS)[number];
-
 export const options: ModuleOptions = {
   prompt: 'Install the research worker alongside task-worker?',
   choices: [
@@ -73,18 +48,35 @@ export const options: ModuleOptions = {
   defaults: ['research'],
 };
 
-/**
- * Appends any `extraTools` not already on the `tools:` line, in the order given. A name
- * already present, such as `WebFetch` on the research variant, is not repeated. A no-op
- * when `extraTools` is empty, so the byte-identical no-key path never runs this branch.
- */
-function appendExtraTools(rendered: string, extraTools: string[]): string {
-  if (extraTools.length === 0) return rendered;
-  return rendered.replace(/^tools: .*$/m, (line) => {
-    const existing = line.slice('tools: '.length).split(', ');
-    const missing = extraTools.filter((tool) => !existing.includes(tool));
-    return missing.length === 0 ? line : `${line}, ${missing.join(', ')}`;
-  });
+// The skill() builder copies SKILL.md alone, so the orchestrate skill's supporting
+// reference files need their own copy actions or the SKILL.md pointers dangle installed.
+const ORCHESTRATE_REFERENCES = [
+  'slicing.md',
+  'review-patterns.md',
+  'fixer-and-residue.md',
+  'closing.md',
+  'nested.md',
+  'milestone.md',
+  'direct-dispatch.md',
+  'manual-mode.md',
+  'worktree-phases.md',
+] as const;
+
+const VARIANTS = ['research'] as const;
+type Variant = (typeof VARIANTS)[number];
+
+/** Each `orchestrate` key that appends tools, and the installed agent files it appends them to. */
+const toolKeys = [
+  { key: 'workerTools', agentFile: /^task-worker.*\.md$/ },
+  { key: 'orchestratorTools', agentFile: /^phase-orchestrator\.md$/ },
+] as const;
+
+export function hint(): string {
+  return 'drive a planned phase one layer down: a phase-orchestrator runs per-slice task-workers and you relay its reports, never diffs (installs plans with it; includes a research worker)';
+}
+
+export function defaultEnabled(): boolean {
+  return false;
 }
 
 /**
@@ -123,28 +115,6 @@ export function renderTaskWorkerVariant(
     .replace(/^tools: .*$/m, (line) => `${line}, WebFetch, WebSearch`);
 
   return `${appendExtraTools(rendered, extraTools)}${body}`;
-}
-
-/**
- * Installs `phase-orchestrator.md`: a plain copy of its payload source with no `extraTools`,
- * otherwise that source written with `extraTools` appended to its `tools:` line, the same
- * rendering `orchestrate.workerTools` gives task-worker.
- */
-function phaseOrchestratorAgent(extraTools: string[]): Action {
-  const reason =
-    'the orchestrator /orchestrate dispatches by default: one phase, its own task-workers, fixed report format';
-  if (extraTools.length === 0) return agent(id, 'phase-orchestrator', reason);
-  const source = readFileSync(
-    payloadPath('agents', 'phase-orchestrator.md'),
-    'utf8',
-  );
-  return {
-    kind: 'write',
-    dest: '.claude/agents/phase-orchestrator.md',
-    content: appendExtraTools(source, extraTools),
-    module: id,
-    reason: `${reason}, with orchestrate.orchestratorTools appended to its tools: line`,
-  };
 }
 
 /**
@@ -261,12 +231,6 @@ export function plan(ctx: Ctx, answers: Answers): Action[] {
   ];
 }
 
-/** Each `orchestrate` key that appends tools, and the installed agent files it appends them to. */
-const TOOL_KEYS = [
-  { key: 'workerTools', agentFile: /^task-worker.*\.md$/ },
-  { key: 'orchestratorTools', agentFile: /^phase-orchestrator\.md$/ },
-] as const;
-
 /**
  * Warns when `orchestrate.workerTools` names a tool that an installed `task-worker*.md`
  * agent's `tools:` line does not carry, or `orchestrate.orchestratorTools` one that
@@ -276,15 +240,53 @@ const TOOL_KEYS = [
  */
 export function check(ctx: Ctx): CheckResult {
   const orchestrate = ctx.claude?.houseConfig?.orchestrate;
-  const findings = TOOL_KEYS.flatMap(({ key, agentFile }) => {
+  const findings: Finding[] = [];
+  for (const { key, agentFile } of toolKeys) {
     const tools = orchestrate?.[key] ?? [];
-    if (tools.length === 0) return [];
-    return ctx.claude.agents
-      .filter((file) => agentFile.test(file))
-      .flatMap((file) => missingToolsFinding(ctx.root, file, tools));
-  });
+    if (tools.length === 0) continue;
+    for (const file of ctx.claude.agents) {
+      if (!agentFile.test(file)) continue;
+      findings.push(...missingToolsFinding(ctx.root, file, tools));
+    }
+  }
 
   return { findings, readouts: [] };
+}
+
+/**
+ * Appends any `extraTools` not already on the `tools:` line, in the order given. A name
+ * already present, such as `WebFetch` on the research variant, is not repeated. A no-op
+ * when `extraTools` is empty, so the byte-identical no-key path never runs this branch.
+ */
+function appendExtraTools(rendered: string, extraTools: string[]): string {
+  if (extraTools.length === 0) return rendered;
+  return rendered.replace(/^tools: .*$/m, (line) => {
+    const existing = line.slice('tools: '.length).split(', ');
+    const missing = extraTools.filter((tool) => !existing.includes(tool));
+    return missing.length === 0 ? line : `${line}, ${missing.join(', ')}`;
+  });
+}
+
+/**
+ * Installs `phase-orchestrator.md`: a plain copy of its payload source with no `extraTools`,
+ * otherwise that source written with `extraTools` appended to its `tools:` line, the same
+ * rendering `orchestrate.workerTools` gives task-worker.
+ */
+function phaseOrchestratorAgent(extraTools: string[]): Action {
+  const reason =
+    'the orchestrator /orchestrate dispatches by default: one phase, its own task-workers, fixed report format';
+  if (extraTools.length === 0) return agent(id, 'phase-orchestrator', reason);
+  const source = readFileSync(
+    payloadPath('agents', 'phase-orchestrator.md'),
+    'utf8',
+  );
+  return {
+    kind: 'write',
+    dest: '.claude/agents/phase-orchestrator.md',
+    content: appendExtraTools(source, extraTools),
+    module: id,
+    reason: `${reason}, with orchestrate.orchestratorTools appended to its tools: line`,
+  };
 }
 
 /** A WARN naming each of `tools` the installed agent `file` lacks on its `tools:` line, or none when the file is unreadable. */

@@ -17,6 +17,23 @@ import { houseConfigPath, readJson } from '#test/installed-tree';
 import { init } from '../init.js';
 import type { Flags } from '../../cli-contract.js';
 
+const COMPLETE_CONFIG = {
+  version: 2,
+  packageManager: 'npm',
+  targets: [
+    {
+      name: 'single-app',
+      prefix: 'SINGLEAPP',
+      packageName: 'single-app',
+      pathPrefix: '',
+      sourcePath: 'src',
+      label: 'Single App',
+    },
+  ],
+};
+
+const RECOVERY_HINT = 'delete the file and re-run init';
+
 /** Maps every file under root, `.git` excluded, to its content hash. */
 function walk(root: string): Map<string, string> {
   const out = new Map<string, string>();
@@ -34,6 +51,11 @@ function walk(root: string): Map<string, string> {
   }
   visit(root);
   return out;
+}
+
+function seedConfig(root: string, text: string): void {
+  mkdirSync(dirname(houseConfigPath(root)), { recursive: true });
+  writeFileSync(houseConfigPath(root), text);
 }
 
 describe('init --yes --dry-run settings preview', () => {
@@ -116,28 +138,6 @@ describe('init --yes config schema reference', () => {
     );
   });
 });
-
-const COMPLETE_CONFIG = {
-  version: 2,
-  packageManager: 'npm',
-  targets: [
-    {
-      name: 'single-app',
-      prefix: 'SINGLEAPP',
-      packageName: 'single-app',
-      pathPrefix: '',
-      sourcePath: 'src',
-      label: 'Single App',
-    },
-  ],
-};
-
-function seedConfig(root: string, text: string): void {
-  mkdirSync(dirname(houseConfigPath(root)), { recursive: true });
-  writeFileSync(houseConfigPath(root), text);
-}
-
-const RECOVERY_HINT = 'delete the file and re-run init';
 
 describe('init over a config the schema rejects', () => {
   const rows = [

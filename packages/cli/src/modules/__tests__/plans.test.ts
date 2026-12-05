@@ -208,14 +208,15 @@ describe('plans', () => {
         '.claude/skills/plan-project/SKILL.md',
         '.claude/skills/plan-project/references/milestone.md',
       ];
-      const dispatches = docs.flatMap((doc) =>
-        readFileSync(join(root, doc), 'utf8')
-          .split(/\n\s*\n/)
-          .filter((paragraph) =>
-            /Dispatch[^.]*`plan-reviewer`/i.test(paragraph),
-          )
-          .map((paragraph) => ({ doc, paragraph })),
-      );
+      const dispatches: { doc: string; paragraph: string }[] = [];
+      for (const doc of docs) {
+        const paragraphs = readFileSync(join(root, doc), 'utf8').split(
+          /\n\s*\n/,
+        );
+        for (const paragraph of paragraphs)
+          if (/Dispatch[^.]*`plan-reviewer`/i.test(paragraph))
+            dispatches.push({ doc, paragraph });
+      }
       expect(dispatches.map(({ doc }) => doc)).toEqual(docs);
       expect(
         dispatches.map(

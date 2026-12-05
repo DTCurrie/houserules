@@ -26,6 +26,49 @@ interface PluginCandidate {
   dir: string;
 }
 
+/**
+ * Plugins this install could offer but never registers.
+ *
+ * `buildRegistry` iterates `houserules.config.json`'s `plugins` array and nothing else, so a plugin
+ * that is present and resolvable but unlisted contributes no modules and is invisible
+ * everywhere. `modules` then reports "Every module is already installed", which is true of the
+ * registry it built and misleading about houserules.
+ *
+ * The two discovery modes carry different signal, so they are reported differently. A plugin
+ * the repo DEPENDS on and does not register is an oversight worth a WARN: someone installed
+ * the package on purpose and gets nothing from it. A plugin that merely sits beside the CLI in
+ * a checkout is not evidence of intent at all, so it is one readout line naming what is
+ * available. Reporting those as warnings meant a plain `init` in a workspace raised seven,
+ * none of which described a problem.
+ *
+ * Never ERROR either way. Declining a plugin is a legitimate choice.
+ */
+export function checkPluginRegistration(root: string, ctx: Ctx): CheckResult {
+  const findings: Finding[] = [];
+  const readouts: string[] = [];
+
+  if (!ctx.claude.manifest) return { findings, readouts };
+
+  const registered = registeredDirs(root, ctx);
+  const declared = unregistered(dependencyPlugins(root), registered);
+  for (const packageName of sortedNames(declared)) {
+    findings.push({
+      level: 'WARN',
+      msg: `plugin ${packageName} is a dependency of this repo but is not in houserules.config.json "plugins", so none of its modules are available`,
+    });
+  }
+
+  const nearby = unregistered(siblingPlugins(), registered);
+  for (const dir of declared.keys()) nearby.delete(dir);
+  if (nearby.size) {
+    readouts.push(
+      `plugins available beside the CLI but not registered: ${sortedNames(nearby).join(', ')}`,
+    );
+  }
+
+  return { findings, readouts };
+}
+
 function readPackageJson(dir: string): PackageJson | null {
   try {
     return JSON.parse(
@@ -179,47 +222,4 @@ function unregistered(
     out.set(candidate.dir, candidate);
   }
   return out;
-}
-
-/**
- * Plugins this install could offer but never registers.
- *
- * `buildRegistry` iterates `houserules.config.json`'s `plugins` array and nothing else, so a plugin
- * that is present and resolvable but unlisted contributes no modules and is invisible
- * everywhere. `modules` then reports "Every module is already installed", which is true of the
- * registry it built and misleading about houserules.
- *
- * The two discovery modes carry different signal, so they are reported differently. A plugin
- * the repo DEPENDS on and does not register is an oversight worth a WARN: someone installed
- * the package on purpose and gets nothing from it. A plugin that merely sits beside the CLI in
- * a checkout is not evidence of intent at all, so it is one readout line naming what is
- * available. Reporting those as warnings meant a plain `init` in a workspace raised seven,
- * none of which described a problem.
- *
- * Never ERROR either way. Declining a plugin is a legitimate choice.
- */
-export function checkPluginRegistration(root: string, ctx: Ctx): CheckResult {
-  const findings: Finding[] = [];
-  const readouts: string[] = [];
-
-  if (!ctx.claude.manifest) return { findings, readouts };
-
-  const registered = registeredDirs(root, ctx);
-  const declared = unregistered(dependencyPlugins(root), registered);
-  for (const packageName of sortedNames(declared)) {
-    findings.push({
-      level: 'WARN',
-      msg: `plugin ${packageName} is a dependency of this repo but is not in houserules.config.json "plugins", so none of its modules are available`,
-    });
-  }
-
-  const nearby = unregistered(siblingPlugins(), registered);
-  for (const dir of declared.keys()) nearby.delete(dir);
-  if (nearby.size) {
-    readouts.push(
-      `plugins available beside the CLI but not registered: ${sortedNames(nearby).join(', ')}`,
-    );
-  }
-
-  return { findings, readouts };
 }

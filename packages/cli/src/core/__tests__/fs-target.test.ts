@@ -20,33 +20,47 @@ import { TargetRepo, backupDestFor } from '../fs-target.js';
 
 const dirs: string[] = [];
 
-afterEach(() => {
-  for (const dir of dirs.splice(0))
-    rmSync(dir, { recursive: true, force: true });
-});
-
 function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'kit-fs-target-'));
   dirs.push(dir);
   return dir;
 }
 
-describe('TargetRepo.write, given a destination that is a symlink', () => {
-  function linkedDest(linkBody: string): {
-    repo: TargetRepo;
-    root: string;
-    source: string;
-  } {
-    const root = tempDir();
-    const outside = tempDir();
-    const source = join(outside, 'payload-rule.md');
-    writeFileSync(source, linkBody);
-    const dest = join(root, 'rules/example.md');
-    mkdirSync(dirname(dest), { recursive: true });
-    symlinkSync(source, dest);
-    return { repo: new TargetRepo(root, false), root, source };
-  }
+function linkedDest(linkBody: string): {
+  repo: TargetRepo;
+  root: string;
+  source: string;
+} {
+  const root = tempDir();
+  const outside = tempDir();
+  const source = join(outside, 'payload-rule.md');
+  writeFileSync(source, linkBody);
+  const dest = join(root, 'rules/example.md');
+  mkdirSync(dirname(dest), { recursive: true });
+  symlinkSync(source, dest);
+  return { repo: new TargetRepo(root, false), root, source };
+}
 
+function existingDest(mode: number): { repo: TargetRepo; root: string } {
+  const root = tempDir();
+  writeFileSync(join(root, 'manifest.json'), '{"old":true}\n');
+  chmodSync(join(root, 'manifest.json'), mode);
+  return { repo: new TargetRepo(root, false), root };
+}
+
+function repoWithSettings(): { repo: TargetRepo; root: string } {
+  const root = tempDir();
+  mkdirSync(join(root, '.claude'), { recursive: true });
+  writeFileSync(join(root, '.claude/settings.json'), '{"user":true}\n');
+  return { repo: new TargetRepo(root, false), root };
+}
+
+afterEach(() => {
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true });
+});
+
+describe('TargetRepo.write, given a destination that is a symlink', () => {
   it('leaves the bytes of the link target untouched when the content differs', () => {
     const { repo, source } = linkedDest('payload body\n');
 
@@ -82,13 +96,6 @@ describe('TargetRepo.write, given a destination that is a symlink', () => {
 });
 
 describe('TargetRepo.write, given a destination that already exists as a regular file', () => {
-  function existingDest(mode: number): { repo: TargetRepo; root: string } {
-    const root = tempDir();
-    writeFileSync(join(root, 'manifest.json'), '{"old":true}\n');
-    chmodSync(join(root, 'manifest.json'), mode);
-    return { repo: new TargetRepo(root, false), root };
-  }
-
   it('replaces the file by rename, so a reader holding the old file never sees new bytes land in it', () => {
     const { repo, root } = existingDest(0o644);
     linkSync(join(root, 'manifest.json'), join(root, 'reader-view.json'));
@@ -169,13 +176,6 @@ describe('backupDestFor', () => {
 });
 
 describe('TargetRepo.backupOnce', () => {
-  function repoWithSettings(): { repo: TargetRepo; root: string } {
-    const root = tempDir();
-    mkdirSync(join(root, '.claude'), { recursive: true });
-    writeFileSync(join(root, '.claude/settings.json'), '{"user":true}\n');
-    return { repo: new TargetRepo(root, false), root };
-  }
-
   it('copies the file into .claude/backups/ alongside a self-gitignore', () => {
     const { repo, root } = repoWithSettings();
 

@@ -35,6 +35,10 @@ const DECLINED = [
     'themselves; only a directory argument is walked, for the build-output check',
 ];
 
+const FIXTURES_DIR = 'fixtures';
+
+const SKIP_DIRS: ReadonlySet<string> = new Set(['node_modules', '.git']);
+
 /** Findings for one path, keyed to the clause rather than to this checker. */
 export function checkPath(file: string): Report {
   const report = emptyReport();
@@ -67,8 +71,6 @@ export function checkColocation(file: string, testDir = '__tests__'): Report {
   return report;
 }
 
-const FIXTURES_DIR = 'fixtures';
-
 /**
  * The configured test directory holds tests, not shared setup. Two subdirectories are
  * excluded. `__snapshots__` is written by Vitest itself, and `fixtures/` holds the
@@ -94,17 +96,6 @@ export function checkDirContents(file: string, testDir = '__tests__'): Report {
     msg: `Non-test file inside a ${testDir} directory. A fixture only these specs use belongs in ${testDir}/${FIXTURES_DIR}/, and shared fixtures and setup in a plainly named test/ directory.`,
   });
   return report;
-}
-
-/** Walks up from `file` to the nearest ancestor directory holding a `package.json`. */
-function nearestPackageDir(file: string): string {
-  let dir = dirname(file);
-  for (;;) {
-    if (existsSync(join(dir, 'package.json'))) return dir;
-    const parent = dirname(dir);
-    if (parent === dir) return '.';
-    dir = parent;
-  }
 }
 
 /** One suffix per package, `.test.` or `.spec.`, never both. Grouped by nearest `package.json`. */
@@ -137,22 +128,6 @@ export function checkSuffixConsistency(files: string[]): Report {
   return report;
 }
 
-const SKIP_DIRS = new Set(['node_modules', '.git']);
-
-function walk(dir: string): string[] {
-  let entries: import('node:fs').Dirent[];
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  return entries.flatMap((entry) => {
-    if (SKIP_DIRS.has(entry.name)) return [];
-    const full = join(dir, entry.name);
-    return entry.isDirectory() ? walk(full) : [full];
-  });
-}
-
 /** Walks an already-built output directory for a leaked test file or `__tests__` directory. */
 export function checkBuildOutput(dir: string): Report {
   const report = emptyReport();
@@ -173,6 +148,31 @@ export function checkBuildOutput(dir: string): Report {
     }
   }
   return report;
+}
+
+/** Walks up from `file` to the nearest ancestor directory holding a `package.json`. */
+function nearestPackageDir(file: string): string {
+  let dir = dirname(file);
+  for (;;) {
+    if (existsSync(join(dir, 'package.json'))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return '.';
+    dir = parent;
+  }
+}
+
+function walk(dir: string): string[] {
+  let entries: import('node:fs').Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries.flatMap((entry) => {
+    if (SKIP_DIRS.has(entry.name)) return [];
+    const full = join(dir, entry.name);
+    return entry.isDirectory() ? walk(full) : [full];
+  });
 }
 
 function main(): void {

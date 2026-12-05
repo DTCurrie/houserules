@@ -18,6 +18,114 @@ import { recordedCalls, stubRunner } from '#test/runner-stub';
 import { makeAnswers, makeCtx } from '#test/ctx-builder';
 import { defaultEnabled, plan } from '../lint-fix.js';
 
+function planWith(onSubagentStop?: boolean) {
+  const ctx = makeCtx({
+    rootPkg: { name: 'my-repo', scripts: { 'lint:fix': 'eslint --fix .' } },
+    targets: [],
+  });
+  ctx.claude.houseConfig = {
+    version: 2,
+    packageManager: 'npm',
+    targets: [],
+    fix: {
+      runner: 'npm',
+      filterFlag: '',
+      runScriptPrefix: ['run'],
+      commands: ['lint:fix'],
+      ...(onSubagentStop === undefined ? {} : { onSubagentStop }),
+    },
+  };
+  return plan(ctx, makeAnswers({ targets: [] }));
+}
+
+function newInstall(
+  scripts: Record<string, string>,
+  hasExistingConfig = false,
+) {
+  const ctx = makeCtx({
+    packageManager: { name: 'pnpm', source: 'lockfile' },
+    rootPkg: { name: 'my-repo', scripts },
+    targets: [
+      {
+        name: 'core',
+        prefix: 'CORE',
+        packageName: 'my-repo',
+        pathPrefix: '',
+        sourcePath: 'src',
+        label: 'Core',
+        fixCommands: ['lint:fix', 'format'],
+      },
+    ],
+  });
+  if (hasExistingConfig)
+    ctx.claude.houseConfig = {
+      version: 2,
+      packageManager: 'pnpm',
+      targets: [],
+      fix: {
+        runner: 'pnpm',
+        filterFlag: '',
+        runScriptPrefix: ['run'],
+        commands: ['lint:fix', 'format'],
+      },
+    };
+  return plan(ctx, makeAnswers({ targets: ctx.targets }));
+}
+
+function passPathsAdvises(actions: ReturnType<typeof plan>) {
+  return actions.filter(
+    (a) => a.kind === 'advise' && a.text.includes('fix.passPaths'),
+  );
+}
+
+function newInstallAdvises(scripts: Record<string, string>) {
+  const ctx = makeCtx({
+    packageManager: { name: 'pnpm', source: 'lockfile' },
+    rootPkg: { name: 'my-repo', scripts },
+    targets: [
+      {
+        name: 'core',
+        prefix: 'CORE',
+        packageName: 'my-repo',
+        pathPrefix: '',
+        sourcePath: 'src',
+        label: 'Core',
+        fixCommands: ['lint:fix', 'format'],
+      },
+    ],
+  });
+  return plan(ctx, makeAnswers({ targets: ctx.targets })).filter(
+    (a): a is Extract<typeof a, { kind: 'advise' }> => a.kind === 'advise',
+  );
+}
+
+function rewriteScripts(root: string): void {
+  const pkgPath = join(root, 'package.json');
+  const pkg = readJson<{ scripts: Record<string, string> }>(pkgPath);
+  pkg.scripts['lint:fix'] = 'eslint --fix';
+  pkg.scripts.format = 'prettier --write';
+  writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
+  runIn(root, 'git', ['add', '-A']);
+  runIn(root, 'git', ['commit', '-qm', 'path-taking scripts']);
+}
+
+function hookScripts(
+  actions: ReturnType<typeof plan>,
+  event: 'Stop' | 'SubagentStop',
+): string[] {
+  const commands: string[] = [];
+  for (const action of actions) {
+    if (action.kind !== 'merge-settings') continue;
+    for (const group of action.fragment.hooks?.[event] ?? [])
+      for (const hook of group.hooks) commands.push(hook.command);
+  }
+  return commands;
+}
+
+function stopHookScripts(actions: ReturnType<typeof plan>): string[] {
+  return hookScripts(actions, 'Stop');
+}
+
 describe('lint-fix without a detected fix command', () => {
   let root: string;
   let result: ReturnType<typeof runCli>;
@@ -67,23 +175,6 @@ describe('lint-fix without a detected fix command', () => {
   });
 });
 
-function hookScripts(
-  actions: ReturnType<typeof plan>,
-  event: 'Stop' | 'SubagentStop',
-): string[] {
-  return actions
-    .filter(
-      (a): a is Extract<typeof a, { kind: 'merge-settings' }> =>
-        a.kind === 'merge-settings',
-    )
-    .flatMap((a) => a.fragment.hooks?.[event] ?? [])
-    .flatMap((g) => g.hooks.map((h) => h.command));
-}
-
-function stopHookScripts(actions: ReturnType<typeof plan>): string[] {
-  return hookScripts(actions, 'Stop');
-}
-
 describe('plan, given a root-scoped fix block whose commands are real root scripts', () => {
   it('wires the Stop hook', () => {
     const ctx = makeCtx({
@@ -132,26 +223,6 @@ describe('plan, given a root-scoped fix block whose commands are real root scrip
 });
 
 describe('plan, wiring SubagentStop', () => {
-  function planWith(onSubagentStop?: boolean) {
-    const ctx = makeCtx({
-      rootPkg: { name: 'my-repo', scripts: { 'lint:fix': 'eslint --fix .' } },
-      targets: [],
-    });
-    ctx.claude.houseConfig = {
-      version: 2,
-      packageManager: 'npm',
-      targets: [],
-      fix: {
-        runner: 'npm',
-        filterFlag: '',
-        runScriptPrefix: ['run'],
-        commands: ['lint:fix'],
-        ...(onSubagentStop === undefined ? {} : { onSubagentStop }),
-      },
-    };
-    return plan(ctx, makeAnswers({ targets: [] }));
-  }
-
   it('wires Stop and not SubagentStop when fix.onSubagentStop is unset', () => {
     const actions = planWith();
 
@@ -324,39 +395,6 @@ describe('the per-extension fix-command gate', () => {
 });
 
 describe('passPaths default: today', () => {
-  function newInstall(
-    scripts: Record<string, string>,
-    hasExistingConfig = false,
-  ) {
-    const ctx = makeCtx({
-      packageManager: { name: 'pnpm', source: 'lockfile' },
-      rootPkg: { name: 'my-repo', scripts },
-      targets: [
-        {
-          name: 'core',
-          prefix: 'CORE',
-          packageName: 'my-repo',
-          pathPrefix: '',
-          sourcePath: 'src',
-          label: 'Core',
-          fixCommands: ['lint:fix', 'format'],
-        },
-      ],
-    });
-    if (hasExistingConfig)
-      ctx.claude.houseConfig = {
-        version: 2,
-        packageManager: 'pnpm',
-        targets: [],
-        fix: {
-          runner: 'pnpm',
-          filterFlag: '',
-          runScriptPrefix: ['run'],
-          commands: ['lint:fix', 'format'],
-        },
-      };
-    return plan(ctx, makeAnswers({ targets: ctx.targets }));
-  }
   const pathScripts = {
     'lint:fix': 'eslint --fix',
     format: 'prettier --write',
@@ -365,12 +403,6 @@ describe('passPaths default: today', () => {
     'lint:fix': 'eslint . --fix',
     format: 'prettier --write .',
   };
-  function passPathsAdvises(actions: ReturnType<typeof plan>) {
-    return actions.filter(
-      (a) => a.kind === 'advise' && a.text.includes('fix.passPaths'),
-    );
-  }
-
   it('advises nothing about fix.passPaths on a new install whose scripts take paths', () => {
     expect(passPathsAdvises(newInstall(pathScripts))).toEqual([]);
   });
@@ -396,37 +428,6 @@ describe('passPaths default: today', () => {
 });
 
 describe('passPaths default: the change', () => {
-  function newInstallAdvises(scripts: Record<string, string>) {
-    const ctx = makeCtx({
-      packageManager: { name: 'pnpm', source: 'lockfile' },
-      rootPkg: { name: 'my-repo', scripts },
-      targets: [
-        {
-          name: 'core',
-          prefix: 'CORE',
-          packageName: 'my-repo',
-          pathPrefix: '',
-          sourcePath: 'src',
-          label: 'Core',
-          fixCommands: ['lint:fix', 'format'],
-        },
-      ],
-    });
-    return plan(ctx, makeAnswers({ targets: ctx.targets })).filter(
-      (a): a is Extract<typeof a, { kind: 'advise' }> => a.kind === 'advise',
-    );
-  }
-
-  function rewriteScripts(root: string): void {
-    const pkgPath = join(root, 'package.json');
-    const pkg = readJson<{ scripts: Record<string, string> }>(pkgPath);
-    pkg.scripts['lint:fix'] = 'eslint --fix';
-    pkg.scripts.format = 'prettier --write';
-    writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
-    runIn(root, 'git', ['add', '-A']);
-    runIn(root, 'git', ['commit', '-qm', 'path-taking scripts']);
-  }
-
   it('advises once, naming fix.passPaths and both scripts, for whole-tree scripts', () => {
     const advises = newInstallAdvises({
       'lint:fix': 'eslint . --fix',

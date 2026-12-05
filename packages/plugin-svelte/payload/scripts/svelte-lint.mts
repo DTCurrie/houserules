@@ -45,7 +45,7 @@ const SERVER_ROUTE_FILE = /(^|\/)\+server\.ts$/;
 const HOOKS_FILE = /(^|\/)(hooks\.server|hooks\.client)\.ts$/;
 const ESLINT_CONFIG_NAME = /(^|\/)eslint\.config\.[cm]?js$/;
 
-const ALLOWED_SERVER_EXPORTS = new Set([
+const ALLOWED_SERVER_EXPORTS: ReadonlySet<string> = new Set([
   'GET',
   'POST',
   'PUT',
@@ -56,7 +56,7 @@ const ALLOWED_SERVER_EXPORTS = new Set([
   'HEAD',
 ]);
 
-const EXPORT_NAME =
+const exportName =
   /export\s+(?:const|let|var|function|async function)\s+([A-Za-z_$][\w$]*)/g;
 
 const HANDLE_ERROR_EXPORT =
@@ -85,12 +85,6 @@ const DECLINED = [
 ];
 
 type FileInput = CheckerInput;
-
-function withoutHtmlComments(markup: string): string {
-  return markup.replace(/<!--[\s\S]*?-->/g, (match) =>
-    match.replace(/[^\n]/g, ' '),
-  );
-}
 
 /** Findings for one component, keyed to the clause rather than to this checker. */
 export function checkComponent(file: string, markup: string): Report {
@@ -125,7 +119,7 @@ export function checkComponent(file: string, markup: string): Report {
 export function checkServerExports(file: FileInput): Report {
   const report = emptyReport();
   if (!SERVER_ROUTE_FILE.test(file.path)) return report;
-  for (const match of file.text.matchAll(EXPORT_NAME)) {
+  for (const match of file.text.matchAll(exportName)) {
     const name = match[1];
     if (name === undefined || ALLOWED_SERVER_EXPORTS.has(name)) continue;
     report.findings.push({
@@ -182,6 +176,12 @@ export function checkEslintSvelteConfig(file: FileInput): Report {
     });
   }
   return report;
+}
+
+function withoutHtmlComments(markup: string): string {
+  return markup.replace(/<!--[\s\S]*?-->/g, (match) =>
+    match.replace(/[^\n]/g, ' '),
+  );
 }
 
 function main(): void {

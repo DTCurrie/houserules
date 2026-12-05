@@ -18,7 +18,7 @@ import {
 import type { RequirementClosure } from '../module-requires.js';
 import { hasModule } from '@houserules/api';
 import {
-  MODULES,
+  builtInModules,
   buildPlan,
   computeEffects,
   configOwnership,
@@ -42,122 +42,7 @@ import type { Action, Answers, SeedAction } from '@houserules/api';
 import type { PlanResult } from '../plan.js';
 import type { Registry } from '../plugin-registry.js';
 
-// Symlinks are resolved because git's toplevel is a realpath and resolve() alone is not,
-// so /var vs /private/var on macOS would spuriously differ.
-function samePath(a: string, b: string): boolean {
-  try {
-    return realpathSync(a) === realpathSync(b);
-  } catch {
-    return resolve(a) === resolve(b);
-  }
-}
-
-function preflight(root: string, ctx: Ctx): void {
-  const major = process.versions.node.split('.').map(Number)[0];
-  if (major === undefined || major < MIN_NODE_MAJOR)
-    throw new HouseError(
-      `Node ${process.versions.node} is too old — houserules needs >= ${MIN_NODE_MAJOR}.`,
-    );
-  if (!ctx.git.isRepo) {
-    throw new HouseError(
-      `${root} is not a git work tree. Kit scripts resolve paths from the git root. Run git init first.`,
-    );
-  }
-  // The payload's hooks resolve every path from the git toplevel, so a .claude/ written
-  // in a subdir would never be found. That is a silently broken install.
-  if (ctx.git.top && !samePath(root, ctx.git.top)) {
-    throw new HouseError(
-      `Refusing to install below the git root.\n` +
-        `  here:     ${root}\n` +
-        `  git root: ${ctx.git.top}\n` +
-        `houserules' hooks resolve paths from the git toplevel, so a .claude/ here would never be found.\n` +
-        `Install from the toplevel instead:\n  cd ${ctx.git.top} && npx houserules init`,
-    );
-  }
-  if (resolve(root) === KIT_ROOT)
-    throw new HouseError('Refusing to install houserules into itself.');
-  const settingsError = settingsParseErrorMessage(ctx);
-  if (settingsError) throw new HouseError(settingsError);
-}
-
 const CONFIG_DEST = '.claude/houserules.config.json';
-
-/** Prints schema problems of an existing config, with a recovery hint, and returns their count. */
-function printConfigProblems(problems: string[]): number {
-  for (const problem of problems)
-    console.error(`houserules.config.json: ${problem}`);
-  if (problems.length)
-    console.error(
-      'Fix the fields named above, or delete the file and re-run init to seed a fresh one.',
-    );
-  return problems.length;
-}
-
-/**
- * Reads the schema problems of an existing config. Returns the file text and its problems, or
- * null when there is no file.
- */
-function readConfigProblems(
-  root: string,
-): { text: string; problems: string[] } | null {
-  const configPath = join(root, ...CONFIG_DEST.split('/'));
-  if (!existsSync(configPath)) return null;
-  const text = readFileSync(configPath, 'utf8');
-  return { text, problems: validateHouseConfig(text) };
-}
-
-/** The existing config when the schema rejects it, or null when it is absent, valid, or unreadable. */
-function readRejectedConfig(
-  root: string,
-): { text: string; problems: string[] } | null {
-  try {
-    const existing = readConfigProblems(root);
-    return existing && existing.problems.length > 0 ? existing : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Whether the seed can repair a rejected config: it must be a JSON object, and every problem
- * must be a top-level key it leaves unset.
- */
-function isFillable(
-  rejected: { text: string; problems: string[] },
-  ctx: Ctx,
-): boolean {
-  return (
-    ctx.claude.houseConfig != null &&
-    onlyMissingTopLevelKeys(rejected.text, rejected.problems)
-  );
-}
-
-/**
- * Lets the seed fill the keys a partial config leaves unset. Returns the plan with the config
- * seed's `managedKeys` widened to those keys, or null after printing the problems that remain.
- */
-function fillPartialConfig(
-  actions: Action[],
-  existing: { text: string; problems: string[] },
-): Action[] | null {
-  const seed = actions.find(
-    (action): action is SeedAction =>
-      action.kind === 'seed' && action.dest === CONFIG_DEST,
-  );
-  const fill = seed ? planConfigFill(existing.text, seed.content) : null;
-  if (!seed || !fill || fill.problems.length > 0) {
-    printConfigProblems(fill?.problems ?? existing.problems);
-    return null;
-  }
-  return actions.map((action) =>
-    action === seed
-      ? {
-          ...seed,
-          managedKeys: [...(seed.managedKeys ?? []), ...fill.missingKeys],
-        }
-      : action,
-  );
-}
 
 /** Runs the full install: detect, choose, plan, preview, apply. */
 export async function init(dir: string, flags: Flags): Promise<number> {
@@ -172,7 +57,7 @@ export async function init(dir: string, flags: Flags): Promise<number> {
       printConfigProblems(partialConfig.problems);
       return EXIT.badConfig;
     }
-    registry = buildRegistry(root, ctx.claude.houseConfig, MODULES);
+    registry = buildRegistry(root, ctx.claude.houseConfig, builtInModules);
   } catch (e) {
     if (e instanceof HouseError) {
       console.error(e.message);
@@ -345,4 +230,119 @@ export async function init(dir: string, flags: Flags): Promise<number> {
   ui.nextSteps(planResult.advisories);
   ui.outro('Installed. Validate any time with: npx houserules doctor');
   return 0;
+}
+
+// Symlinks are resolved because git's toplevel is a realpath and resolve() alone is not,
+// so /var vs /private/var on macOS would spuriously differ.
+function samePath(a: string, b: string): boolean {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return resolve(a) === resolve(b);
+  }
+}
+
+function preflight(root: string, ctx: Ctx): void {
+  const major = process.versions.node.split('.').map(Number)[0];
+  if (major === undefined || major < MIN_NODE_MAJOR)
+    throw new HouseError(
+      `Node ${process.versions.node} is too old — houserules needs >= ${MIN_NODE_MAJOR}.`,
+    );
+  if (!ctx.git.isRepo) {
+    throw new HouseError(
+      `${root} is not a git work tree. Kit scripts resolve paths from the git root. Run git init first.`,
+    );
+  }
+  // The payload's hooks resolve every path from the git toplevel, so a .claude/ written
+  // in a subdir would never be found. That is a silently broken install.
+  if (ctx.git.top && !samePath(root, ctx.git.top)) {
+    throw new HouseError(
+      `Refusing to install below the git root.\n` +
+        `  here:     ${root}\n` +
+        `  git root: ${ctx.git.top}\n` +
+        `houserules' hooks resolve paths from the git toplevel, so a .claude/ here would never be found.\n` +
+        `Install from the toplevel instead:\n  cd ${ctx.git.top} && npx houserules init`,
+    );
+  }
+  if (resolve(root) === KIT_ROOT)
+    throw new HouseError('Refusing to install houserules into itself.');
+  const settingsError = settingsParseErrorMessage(ctx);
+  if (settingsError) throw new HouseError(settingsError);
+}
+
+/** Prints schema problems of an existing config, with a recovery hint, and returns their count. */
+function printConfigProblems(problems: string[]): number {
+  for (const problem of problems)
+    console.error(`houserules.config.json: ${problem}`);
+  if (problems.length)
+    console.error(
+      'Fix the fields named above, or delete the file and re-run init to seed a fresh one.',
+    );
+  return problems.length;
+}
+
+/**
+ * Reads the schema problems of an existing config. Returns the file text and its problems, or
+ * null when there is no file.
+ */
+function readConfigProblems(
+  root: string,
+): { text: string; problems: string[] } | null {
+  const configPath = join(root, ...CONFIG_DEST.split('/'));
+  if (!existsSync(configPath)) return null;
+  const text = readFileSync(configPath, 'utf8');
+  return { text, problems: validateHouseConfig(text) };
+}
+
+/** The existing config when the schema rejects it, or null when it is absent, valid, or unreadable. */
+function readRejectedConfig(
+  root: string,
+): { text: string; problems: string[] } | null {
+  try {
+    const existing = readConfigProblems(root);
+    return existing && existing.problems.length > 0 ? existing : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the seed can repair a rejected config: it must be a JSON object, and every problem
+ * must be a top-level key it leaves unset.
+ */
+function isFillable(
+  rejected: { text: string; problems: string[] },
+  ctx: Ctx,
+): boolean {
+  return (
+    ctx.claude.houseConfig != null &&
+    onlyMissingTopLevelKeys(rejected.text, rejected.problems)
+  );
+}
+
+/**
+ * Lets the seed fill the keys a partial config leaves unset. Returns the plan with the config
+ * seed's `managedKeys` widened to those keys, or null after printing the problems that remain.
+ */
+function fillPartialConfig(
+  actions: Action[],
+  existing: { text: string; problems: string[] },
+): Action[] | null {
+  const seed = actions.find(
+    (action): action is SeedAction =>
+      action.kind === 'seed' && action.dest === CONFIG_DEST,
+  );
+  const fill = seed ? planConfigFill(existing.text, seed.content) : null;
+  if (!seed || !fill || fill.problems.length > 0) {
+    printConfigProblems(fill?.problems ?? existing.problems);
+    return null;
+  }
+  return actions.map((action) =>
+    action === seed
+      ? {
+          ...seed,
+          managedKeys: [...(seed.managedKeys ?? []), ...fill.missingKeys],
+        }
+      : action,
+  );
 }

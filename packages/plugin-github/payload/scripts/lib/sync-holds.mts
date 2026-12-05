@@ -19,19 +19,6 @@ export function holdsPath(root: string): string {
   return resolve(root, '.claude/state/projects-sync-holds.json');
 }
 
-function emptyHolds(): SyncHolds {
-  return { held: {}, released: {} };
-}
-
-function stringMap(value: unknown): Record<string, string> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value))
-    return {};
-  const out: Record<string, string> = {};
-  for (const [key, entry] of Object.entries(value))
-    if (typeof entry === 'string') out[key] = entry;
-  return out;
-}
-
 /** The holds at `path`, or none when the file is missing or unreadable. */
 export function readHolds(path: string): SyncHolds {
   try {
@@ -51,10 +38,6 @@ export function writeHolds(path: string, holds: SyncHolds): void {
   const temporary = `${path}.${process.pid}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(holds, null, 2)}\n`);
   renameSync(temporary, path);
-}
-
-function isNewer(ts: string, than: string | undefined): boolean {
-  return than === undefined || Date.parse(ts) > Date.parse(than);
 }
 
 /**
@@ -84,4 +67,21 @@ export function releaseHold(holds: SyncHolds, id: string): SyncHolds | null {
 
 export function heldIds(holds: SyncHolds): ReadonlySet<string> {
   return new Set(Object.keys(holds.held));
+}
+
+function emptyHolds(): SyncHolds {
+  return { held: {}, released: {} };
+}
+
+function stringMap(value: unknown): Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value))
+    return {};
+  const out: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(value))
+    if (typeof entry === 'string') out[key] = entry;
+  return out;
+}
+
+function isNewer(ts: string, than: string | undefined): boolean {
+  return than === undefined || Date.parse(ts) > Date.parse(than);
 }

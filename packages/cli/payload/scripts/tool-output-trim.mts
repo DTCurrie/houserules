@@ -36,34 +36,6 @@ interface HookPayload {
 
 type Json = Record<string, unknown>;
 
-function isRecord(value: unknown): value is Json {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isContinuationByte(byte: number | undefined): boolean {
-  return (
-    byte !== undefined && (byte & UTF8_CONTINUATION_MASK) === UTF8_CONTINUATION
-  );
-}
-
-/** The head cut back to its last newline, or to a character boundary when it has none. */
-function headOf(bytes: Buffer): Buffer {
-  let end = HEAD_BYTES;
-  const lastNewline = bytes.subarray(0, end).lastIndexOf(NEWLINE);
-  if (lastNewline > 0) return bytes.subarray(0, lastNewline + 1);
-  while (end > 0 && isContinuationByte(bytes[end])) end--;
-  return bytes.subarray(0, end);
-}
-
-/** The tail advanced past its first newline, or to a character boundary when it has none. */
-function tailOf(bytes: Buffer): Buffer {
-  let start = bytes.length - TAIL_BYTES;
-  const firstNewline = bytes.subarray(start).indexOf(NEWLINE);
-  if (firstNewline >= 0) return bytes.subarray(start + firstNewline + 1);
-  while (start < bytes.length && isContinuationByte(bytes[start])) start++;
-  return bytes.subarray(start);
-}
-
 /** The text unchanged when it fits the cap, else head, an elision line, and tail. */
 export function trimText(text: string): string | null {
   const bytes = Buffer.from(text, 'utf8');
@@ -102,6 +74,34 @@ export function trimmedResponse(payload: HookPayload): Json | null {
   }
 
   return null;
+}
+
+function isRecord(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isContinuationByte(byte: number | undefined): boolean {
+  return (
+    byte !== undefined && (byte & UTF8_CONTINUATION_MASK) === UTF8_CONTINUATION
+  );
+}
+
+/** The head cut back to its last newline, or to a character boundary when it has none. */
+function headOf(bytes: Buffer): Buffer {
+  let end = HEAD_BYTES;
+  const lastNewline = bytes.subarray(0, end).lastIndexOf(NEWLINE);
+  if (lastNewline > 0) return bytes.subarray(0, lastNewline + 1);
+  while (end > 0 && isContinuationByte(bytes[end])) end--;
+  return bytes.subarray(0, end);
+}
+
+/** The tail advanced past its first newline, or to a character boundary when it has none. */
+function tailOf(bytes: Buffer): Buffer {
+  let start = bytes.length - TAIL_BYTES;
+  const firstNewline = bytes.subarray(start).indexOf(NEWLINE);
+  if (firstNewline >= 0) return bytes.subarray(start + firstNewline + 1);
+  while (start < bytes.length && isContinuationByte(bytes[start])) start++;
+  return bytes.subarray(start);
 }
 
 function main(): void {

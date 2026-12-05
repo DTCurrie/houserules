@@ -11,6 +11,8 @@ import {
 } from '../push-queue.mjs';
 import type { LedgerRecord, PushOp } from '../push-queue.mjs';
 
+const now = new Date('2026-11-25T12:00:00.000Z');
+
 function backlogAdd(
   id: string,
   overrides: Partial<LedgerRecord> = {},
@@ -51,6 +53,54 @@ function synced(
     action: 'synced',
     ...overrides,
   };
+}
+
+function indexed(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'D-1',
+    itemId: 'item-1',
+    issue: null,
+    title: 'Adopt wireit',
+    body: 'because',
+    surface: 'cli.DECISIONS.md',
+    date: '2026-08-06',
+    chat: null,
+    status: 'Accepted',
+    scope: ['packages/cli'],
+    under: null,
+    supersedes: [],
+    supersededBy: null,
+    ...overrides,
+  };
+}
+
+function indexedDecision(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'D-1',
+    itemId: 'item-1',
+    issue: null,
+    title: 'Adopt wireit',
+    body: 'because',
+    surface: 'cli.DECISIONS.md',
+    date: '2026-08-06',
+    chat: null,
+    status: 'Accepted',
+    scope: ['packages/cli'],
+    under: null,
+    supersedes: [],
+    supersededBy: null,
+    ...overrides,
+  };
+}
+
+function pushedAtSessionEnd(
+  records: readonly LedgerRecord[],
+  endingSession: string,
+): string[] {
+  return withoutHeldEntries(
+    buildPushQueue(records, []),
+    entriesLeftForOtherSessions(records, endingSession, now),
+  ).map((op) => op.entryId);
 }
 
 describe('buildPushQueue', () => {
@@ -862,25 +912,6 @@ describe('close-issue idempotency', () => {
 });
 
 describe('an entry that exists only in the index, its queue records long gone', () => {
-  function indexed(overrides: Record<string, unknown> = {}) {
-    return {
-      id: 'D-1',
-      itemId: 'item-1',
-      issue: null,
-      title: 'Adopt wireit',
-      body: 'because',
-      surface: 'cli.DECISIONS.md',
-      date: '2026-08-06',
-      chat: null,
-      status: 'Accepted',
-      scope: ['packages/cli'],
-      under: null,
-      supersedes: [],
-      supersededBy: null,
-      ...overrides,
-    };
-  }
-
   it('emits nothing when the queue is empty, so a synced entry is not re-pushed', () => {
     expect(buildPushQueue([], [], [], [indexed()])).toEqual([]);
   });
@@ -1000,25 +1031,6 @@ describe('an entry that exists only in the index, its queue records long gone', 
 });
 
 describe('an entry present in BOTH the index and the queue', () => {
-  function indexedDecision(overrides: Record<string, unknown> = {}) {
-    return {
-      id: 'D-1',
-      itemId: 'item-1',
-      issue: null,
-      title: 'Adopt wireit',
-      body: 'because',
-      surface: 'cli.DECISIONS.md',
-      date: '2026-08-06',
-      chat: null,
-      status: 'Accepted',
-      scope: ['packages/cli'],
-      under: null,
-      supersedes: [],
-      supersededBy: null,
-      ...overrides,
-    };
-  }
-
   const birth = {
     ts: '2026-08-06T00:00:00Z',
     id: 'D-1',
@@ -1113,18 +1125,6 @@ describe('withoutHeldEntries', () => {
 describe('entriesLeftForOtherSessions', () => {
   const SESSION_A = 'session-a';
   const SESSION_B = 'session-b';
-  const NOW = new Date('2026-11-25T12:00:00.000Z');
-
-  function pushedAtSessionEnd(
-    records: readonly LedgerRecord[],
-    endingSession: string,
-  ): string[] {
-    return withoutHeldEntries(
-      buildPushQueue(records, []),
-      entriesLeftForOtherSessions(records, endingSession, NOW),
-    ).map((op) => op.entryId);
-  }
-
   it('pushes the ending session its own rows and the other live session its own at its end', () => {
     const records = [
       backlogAdd('BL-a', { ts: '2026-11-25T11:00:00.000Z', chat: SESSION_A }),

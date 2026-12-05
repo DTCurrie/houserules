@@ -12,6 +12,17 @@ const SHARED_LIB_DIR = fileURLToPath(
   new URL('../../../payload/payload-dist/scripts/lib', import.meta.url),
 );
 
+const dependencyFreeDir = mkdtempSync(join(tmpdir(), 'plugin-github-bare-'));
+const stagedScripts = stageInstalledScripts();
+const stagedRoot = join(stagedScripts, '..');
+
+const libDir = join(stagedScripts, 'lib');
+const hasLibDir = existsSync(libDir);
+
+const libFiles = hasLibDir
+  ? readdirSync(libDir).filter((f) => f.endsWith('.mjs'))
+  : [];
+
 function envWithoutVitestNodePath() {
   const env = { ...process.env };
   delete env.NODE_PATH;
@@ -30,15 +41,6 @@ function stageInstalledScripts(): string {
   return staged;
 }
 
-const dependencyFreeDir = mkdtempSync(join(tmpdir(), 'plugin-github-bare-'));
-const stagedScripts = stageInstalledScripts();
-const stagedRoot = join(stagedScripts, '..');
-
-afterAll(() => {
-  rmSync(dependencyFreeDir, { recursive: true, force: true });
-  rmSync(stagedRoot, { recursive: true, force: true });
-});
-
 function runStaged(script: string) {
   return spawnSync(process.execPath, [join(stagedScripts, script)], {
     cwd: dependencyFreeDir,
@@ -56,28 +58,26 @@ function runHook(script: string, input = '{}') {
   });
 }
 
+function importLibInChildProcess(file: string) {
+  const fileUrl = pathToFileURL(join(libDir, file)).href;
+  return spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', `await import('${fileUrl}')`],
+    {
+      cwd: dependencyFreeDir,
+      encoding: 'utf8',
+      env: envWithoutVitestNodePath(),
+    },
+  );
+}
+
+afterAll(() => {
+  rmSync(dependencyFreeDir, { recursive: true, force: true });
+  rmSync(stagedRoot, { recursive: true, force: true });
+});
+
 describe('every lib module loads on bare node', () => {
-  const libDir = join(stagedScripts, 'lib');
-  const hasLibDir = existsSync(libDir);
-
-  const libFiles = hasLibDir
-    ? readdirSync(libDir).filter((f) => f.endsWith('.mjs'))
-    : [];
-
   describe.runIf(hasLibDir)('scripts/lib', () => {
-    function importLibInChildProcess(file: string) {
-      const fileUrl = pathToFileURL(join(libDir, file)).href;
-      return spawnSync(
-        process.execPath,
-        ['--input-type=module', '-e', `await import('${fileUrl}')`],
-        {
-          cwd: dependencyFreeDir,
-          encoding: 'utf8',
-          env: envWithoutVitestNodePath(),
-        },
-      );
-    }
-
     it('installs every lib the github scripts import', () => {
       const required = [
         'gh.mjs',

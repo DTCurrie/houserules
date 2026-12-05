@@ -12,42 +12,47 @@ import type {
 import type { Effect, EffectOp } from './plan.js';
 import type { RegisteredModule } from './plugin-registry.js';
 
-function isTTY() {
-  return Boolean(process.stdout.isTTY && process.stdin.isTTY);
-}
-
 // clack sizes a note box to its longest line, so one line wider than the terminal
 // wraps and shreds the border. Every multi-line string is wrapped before note().
 const MIN_COLS = 48;
 const DEFAULT_COLS = 80;
 const MAX_COLS = 100;
-function cols() {
-  return Math.max(
-    MIN_COLS,
-    Math.min(process.stdout.columns || DEFAULT_COLS, MAX_COLS),
-  );
-}
-function noteWidth() {
-  return cols() - 8;
-} // "│  " + content + "  │" + slack
-function messageWidth() {
-  return cols() - 4;
-} // "│  " + content
 
 const ESC = String.fromCharCode(27);
 const ANSI = new RegExp(`${ESC}\\[[0-9;]*m`, 'g');
-// Code points, not display columns, so a line of CJK or emoji under-measures and can
-// overflow. Accepted: `string-width` fixes it for 4 packages and 104KB.
-function visible(s: string) {
-  return s.replace(ANSI, '').length;
-}
-function hasAnsi(s: string) {
-  return s.includes(`${ESC}[`);
-}
 
 // A bullet or numbered marker opening a line. Held with its first word rather than treated
 // as a word of its own, so an over-long item cannot strand it on a line by itself.
 const LIST_MARKER = /^(?:[-*+]|\d+\.)[ \t]+/;
+
+const opStyle: Record<OpStyleKey, [string, (s: string) => string]> = {
+  create: ['+', pc.green],
+  update: ['~', pc.yellow],
+  merge: ['±', pc.cyan],
+  'skip-identical': ['=', pc.dim],
+  'skip-exists': ['•', pc.dim],
+  'skip-modified': ['!', pc.red],
+};
+
+const opSuffix: Partial<Record<string, string>> = {
+  'skip-exists': ' (exists — yours, untouched)',
+  'skip-modified': ' (local edits — kept. Update --force to overwrite)',
+};
+
+const kindSuffix: Partial<Record<string, string>> = {
+  region: ' (managed block)',
+  body: ' (managed body)',
+};
+
+const writtenSigil: Partial<Record<string, string>> = {
+  create: '+',
+  merge: '±',
+};
+
+/** Most added and removed lines a region entry prints before collapsing the rest. */
+const REGION_DIFF_CAP = 10;
+
+type OpStyleKey = Exclude<EffectOp, 'delete'> | 'merge';
 
 /**
  * Word-wraps to `width`, measured on visible characters so ANSI codes do not count. A
@@ -99,18 +104,6 @@ export function labeled(
   );
 }
 
-// Wrap BEFORE coloring: splitting an already-colored string strands its reset
-// code on the first line, bleeding color into everything after it.
-function bullet(
-  text: string,
-  width: number,
-  color: (s: string) => string,
-): string[] {
-  return wrap(text, width - 2)
-    .split('\n')
-    .map((line, i) => color(i === 0 ? line : `  ${line}`));
-}
-
 export function intro(text: string): void {
   if (isTTY()) p.intro(pc.inverse(` ${text} `));
   else console.log(`\n=== ${text} ===`);
@@ -133,36 +126,11 @@ export function message(text: string): void {
   else console.log(body);
 }
 
-function cancel(text: string): void {
-  if (isTTY()) p.cancel(text);
-  else console.error(text);
-}
-
-// Prompts resolve to `Value | symbol`, but `isCancel` narrows only to the exported
-// `CANCEL_SYMBOL`, so the guard cannot remove the wider `symbol` from the union.
-function bail<TValue>(value: TValue | symbol): TValue {
-  if (p.isCancel(value)) {
-    cancel('Canceled — nothing written.');
-    process.exit(1);
-  }
-  return value as TValue;
-}
-
-// A single unbreakable token (an absolute repo path) sets the whole box width, so
-// long paths are elided from the LEFT. The tail is what identifies the repo.
-function elideStart(text: string, max: number): string {
-  return text.length <= max ? text : `…${text.slice(-(max - 1))}`;
-}
-
 export function profileCard(ctx: Ctx): string {
   const pm = ctx.packageManager
     ? `${ctx.packageManager.name}${ctx.packageManager.version ? `@${ctx.packageManager.version}` : ''} (${ctx.packageManager.source})`
     : 'none (no package.json)';
-  const pkgs = ctx.packages.length
-    ? ctx.packages.map((x) => `${x.name} (${x.relDir})`).join(', ')
-    : ctx.rootPkg
-      ? `single package: ${ctx.rootPkg.name ?? '(unnamed)'}`
-      : 'no JS packages';
+  const pkgs = formatPackages(ctx);
   const fixes = ctx.targets
     .map(
       (t) =>
@@ -214,22 +182,6 @@ export function profileCard(ctx: Ctx): string {
     row('changesets', changesets),
     row('.claude', claudeBits || pc.dim('absent')),
   ].join('\n');
-}
-
-/** A namespaced label suffix so a plugin-contributed module reads as such in the picker. */
-function pluginTag(m: RegisteredModule): string {
-  return m.source ? ` ${pc.dim(`[${m.source.alias}]`)}` : '';
-}
-
-function pickerSuffix(
-  m: RegisteredModule,
-  requiredBy: Record<string, string>,
-): string {
-  if (m.def.locked) return ` ${pc.dim('(always)')}`;
-  const requirer = requiredBy[m.id];
-  return requirer === undefined
-    ? ''
-    : ` ${pc.dim(`(required by ${requirer})`)}`;
 }
 
 /**
@@ -426,19 +378,196 @@ export async function confirm(message: string): Promise<boolean> {
   return bail<boolean>(await p.confirm({ message, initialValue: true }));
 }
 
-type OpStyleKey = Exclude<EffectOp, 'delete'> | 'merge';
+export function renderPreview({
+  effects,
+  settingsPlan,
+}: {
+  effects: Effect[];
+  settingsPlan: SettingsPlan | null;
+}): string {
+  const width = noteWidth();
+  const lines: string[] = [];
+  const order: OpStyleKey[] = [
+    'create',
+    'update',
+    'merge',
+    'skip-modified',
+    'skip-exists',
+    'skip-identical',
+  ];
+  for (const op of order) {
+    const matching = effects.filter((e) => e.op === op);
+    if (!matching.length) continue;
+    if (op === 'skip-identical' && matching.length > 3) {
+      lines.push(
+        pc.dim(`= ${matching.length} houserules files already up to date`),
+      );
+      continue;
+    }
+    for (const { action, previousBody } of matching) {
+      const [sigil, color] = opStyle[op];
+      const suffix = opSuffix[op] ?? '';
+      const regionSuffix = kindSuffix[action.kind] ?? '';
+      lines.push(
+        ...bullet(
+          `${sigil} ${action.dest}${regionSuffix}${suffix}`,
+          width,
+          color,
+        ),
+      );
+      if (
+        op === 'update' &&
+        action.kind === 'region' &&
+        previousBody !== undefined
+      )
+        lines.push(...regionDiffLines(previousBody, action.body, width));
+    }
+  }
+  if (settingsPlan) {
+    if (settingsPlan.changes.length) {
+      lines.push(
+        ...bullet(
+          `± ${settingsPlan.dest} ${settingsPlan.existedBefore ? `(merge into existing; backup kept in ${BACKUP_DIR}/)` : '(create)'}`,
+          width,
+          opStyle.merge[1],
+        ),
+      );
+      for (const change of settingsPlan.changes) {
+        lines.push(
+          ...bullet(`    + ${change.kind}: ${change.detail}`, width, pc.cyan),
+        );
+      }
+    } else {
+      lines.push(
+        pc.dim(`= ${settingsPlan.dest} already has every houserules entry`),
+      );
+    }
+  }
+  lines.push(...bookkeepingLines(effects, settingsPlan, width));
+  return lines.join('\n');
+}
 
-const OP_STYLE: Record<OpStyleKey, [string, (s: string) => string]> = {
-  create: ['+', pc.green],
-  update: ['~', pc.yellow],
-  merge: ['±', pc.cyan],
-  'skip-identical': ['=', pc.dim],
-  'skip-exists': ['•', pc.dim],
-  'skip-modified': ['!', pc.red],
-};
+/**
+ * Prints the post-install to-dos, outside the plan box and last. They are long prose, and
+ * a box sized to the longest of them is unreadable at any terminal width.
+ */
+export function nextSteps(advisories: AdviseAction[]): void {
+  if (!advisories.length) return;
+  const lines = advisories.map((a, i) =>
+    labeled(`${String(i + 1).padStart(2)}. `, a.text, messageWidth()),
+  );
+  const body = `${pc.bold('Next steps. Yours, houserules does not do these:')}\n\n${lines.join('\n')}`;
+  if (isTTY()) p.log.message(body);
+  else console.log(`\n${body}\n`);
+}
 
-/** Most added and removed lines a region entry prints before collapsing the rest. */
-const REGION_DIFF_CAP = 10;
+/**
+ * Prints the receipt. A long one repeats the plan shown moments earlier verbatim, so past
+ * a handful of files it collapses to counts.
+ */
+export function written(list: WrittenEntry[]): void {
+  if (!list.length) {
+    message('Nothing written — already up to date.');
+    return;
+  }
+  if (list.length <= 6) {
+    note(renderWritten(list), 'Written');
+    return;
+  }
+  function count(op: WrittenEntry['op']) {
+    return list.filter((w) => w.op === op).length;
+  }
+  const parts = [
+    ['created', count('create')],
+    ['updated', count('update')],
+    ['merged', count('merge')],
+  ]
+    .filter(([, n]) => n)
+    .map(([label, n]) => `${n} ${label}`);
+  const breakdown = parts.length > 1 ? ` — ${parts.join(', ')}` : '';
+  message(`Wrote ${list.length} files${breakdown} (listed above).`);
+}
+
+function isTTY() {
+  return Boolean(process.stdout.isTTY && process.stdin.isTTY);
+}
+function cols() {
+  return Math.max(
+    MIN_COLS,
+    Math.min(process.stdout.columns || DEFAULT_COLS, MAX_COLS),
+  );
+}
+function noteWidth() {
+  return cols() - 8;
+} // "│  " + content + "  │" + slack
+function messageWidth() {
+  return cols() - 4;
+} // "│  " + content
+// Code points, not display columns, so a line of CJK or emoji under-measures and can
+// overflow. Accepted: `string-width` fixes it for 4 packages and 104KB.
+function visible(s: string) {
+  return s.replace(ANSI, '').length;
+}
+function hasAnsi(s: string) {
+  return s.includes(`${ESC}[`);
+}
+
+// Wrap BEFORE coloring: splitting an already-colored string strands its reset
+// code on the first line, bleeding color into everything after it.
+function bullet(
+  text: string,
+  width: number,
+  color: (s: string) => string,
+): string[] {
+  return wrap(text, width - 2)
+    .split('\n')
+    .map((line, i) => color(i === 0 ? line : `  ${line}`));
+}
+
+function cancel(text: string): void {
+  if (isTTY()) p.cancel(text);
+  else console.error(text);
+}
+
+// Prompts resolve to `Value | symbol`, but `isCancel` narrows only to the exported
+// `CANCEL_SYMBOL`, so the guard cannot remove the wider `symbol` from the union.
+function bail<TValue>(value: TValue | symbol): TValue {
+  if (p.isCancel(value)) {
+    cancel('Canceled — nothing written.');
+    process.exit(1);
+  }
+  return value as TValue;
+}
+
+// A single unbreakable token (an absolute repo path) sets the whole box width, so
+// long paths are elided from the LEFT. The tail is what identifies the repo.
+function elideStart(text: string, max: number): string {
+  return text.length <= max ? text : `…${text.slice(-(max - 1))}`;
+}
+
+function formatPackages(ctx: Ctx): string {
+  if (ctx.packages.length) {
+    return ctx.packages.map((x) => `${x.name} (${x.relDir})`).join(', ');
+  }
+  if (ctx.rootPkg) return `single package: ${ctx.rootPkg.name ?? '(unnamed)'}`;
+  return 'no JS packages';
+}
+
+/** A namespaced label suffix so a plugin-contributed module reads as such in the picker. */
+function pluginTag(m: RegisteredModule): string {
+  return m.source ? ` ${pc.dim(`[${m.source.alias}]`)}` : '';
+}
+
+function pickerSuffix(
+  m: RegisteredModule,
+  requiredBy: Record<string, string>,
+): string {
+  if (m.def.locked) return ` ${pc.dim('(always)')}`;
+  const requirer = requiredBy[m.id];
+  return requirer === undefined
+    ? ''
+    : ` ${pc.dim(`(required by ${requirer})`)}`;
+}
 
 /** Trimmed, non-empty lines of `next` absent from `previous` (added) and the reverse (removed). */
 function regionLineDiff(
@@ -492,85 +621,6 @@ function regionDiffLines(
   return printed;
 }
 
-export function renderPreview({
-  effects,
-  settingsPlan,
-}: {
-  effects: Effect[];
-  settingsPlan: SettingsPlan | null;
-}): string {
-  const width = noteWidth();
-  const lines: string[] = [];
-  const order: OpStyleKey[] = [
-    'create',
-    'update',
-    'merge',
-    'skip-modified',
-    'skip-exists',
-    'skip-identical',
-  ];
-  for (const op of order) {
-    const matching = effects.filter((e) => e.op === op);
-    if (!matching.length) continue;
-    if (op === 'skip-identical' && matching.length > 3) {
-      lines.push(
-        pc.dim(`= ${matching.length} houserules files already up to date`),
-      );
-      continue;
-    }
-    for (const { action, previousBody } of matching) {
-      const [sigil, color] = OP_STYLE[op];
-      const suffix =
-        op === 'skip-exists'
-          ? ' (exists — yours, untouched)'
-          : op === 'skip-modified'
-            ? ' (local edits — kept. Update --force to overwrite)'
-            : '';
-      const regionSuffix =
-        action.kind === 'region'
-          ? ' (managed block)'
-          : action.kind === 'body'
-            ? ' (managed body)'
-            : '';
-      lines.push(
-        ...bullet(
-          `${sigil} ${action.dest}${regionSuffix}${suffix}`,
-          width,
-          color,
-        ),
-      );
-      if (
-        op === 'update' &&
-        action.kind === 'region' &&
-        previousBody !== undefined
-      )
-        lines.push(...regionDiffLines(previousBody, action.body, width));
-    }
-  }
-  if (settingsPlan) {
-    if (settingsPlan.changes.length) {
-      lines.push(
-        ...bullet(
-          `± ${settingsPlan.dest} ${settingsPlan.existedBefore ? `(merge into existing; backup kept in ${BACKUP_DIR}/)` : '(create)'}`,
-          width,
-          OP_STYLE.merge[1],
-        ),
-      );
-      for (const change of settingsPlan.changes) {
-        lines.push(
-          ...bullet(`    + ${change.kind}: ${change.detail}`, width, pc.cyan),
-        );
-      }
-    } else {
-      lines.push(
-        pc.dim(`= ${settingsPlan.dest} already has every houserules entry`),
-      );
-    }
-  }
-  lines.push(...bookkeepingLines(effects, settingsPlan, width));
-  return lines.join('\n');
-}
-
 /**
  * The bookkeeping apply writes beside the plan: the one-shot settings backup (with its
  * self-gitignore) when settings merge into an existing file, and the manifest whenever
@@ -588,63 +638,19 @@ function bookkeepingLines(
       `${BACKUP_DIR}/.gitignore`,
       backupDestFor(settingsPlan.dest),
     ])
-      lines.push(...bullet(`+ ${dest} (backup)`, width, OP_STYLE.create[1]));
+      lines.push(...bullet(`+ ${dest} (backup)`, width, opStyle.create[1]));
   }
   const hasWrites = effects.some(
     (e) => e.op === 'create' || e.op === 'update' || e.op === 'merge',
   );
   if (hasWrites || hasSettingsChanges)
-    lines.push(...bullet(`± ${MANIFEST_PATH}`, width, OP_STYLE.merge[1]));
+    lines.push(...bullet(`± ${MANIFEST_PATH}`, width, opStyle.merge[1]));
   return lines;
-}
-
-/**
- * Prints the post-install to-dos, outside the plan box and last. They are long prose, and
- * a box sized to the longest of them is unreadable at any terminal width.
- */
-export function nextSteps(advisories: AdviseAction[]): void {
-  if (!advisories.length) return;
-  const lines = advisories.map((a, i) =>
-    labeled(`${String(i + 1).padStart(2)}. `, a.text, messageWidth()),
-  );
-  const body = `${pc.bold('Next steps. Yours, houserules does not do these:')}\n\n${lines.join('\n')}`;
-  if (isTTY()) p.log.message(body);
-  else console.log(`\n${body}\n`);
 }
 
 function renderWritten(written: WrittenEntry[]): string {
   if (!written.length) return 'Nothing to write — already up to date.';
   return written
-    .map(
-      (w) =>
-        `${w.op === 'create' ? '+' : w.op === 'merge' ? '±' : '~'} ${w.dest}`,
-    )
+    .map((w) => `${writtenSigil[w.op] ?? '~'} ${w.dest}`)
     .join('\n');
-}
-
-/**
- * Prints the receipt. A long one repeats the plan shown moments earlier verbatim, so past
- * a handful of files it collapses to counts.
- */
-export function written(list: WrittenEntry[]): void {
-  if (!list.length) {
-    message('Nothing written — already up to date.');
-    return;
-  }
-  if (list.length <= 6) {
-    note(renderWritten(list), 'Written');
-    return;
-  }
-  function count(op: WrittenEntry['op']) {
-    return list.filter((w) => w.op === op).length;
-  }
-  const parts = [
-    ['created', count('create')],
-    ['updated', count('update')],
-    ['merged', count('merge')],
-  ]
-    .filter(([, n]) => n)
-    .map(([label, n]) => `${n} ${label}`);
-  const breakdown = parts.length > 1 ? ` — ${parts.join(', ')}` : '';
-  message(`Wrote ${list.length} files${breakdown} (listed above).`);
 }

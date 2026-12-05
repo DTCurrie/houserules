@@ -52,7 +52,7 @@ import {
 
 export { parseRoadmapPhases };
 
-const STATUS_VOCAB = new Set<string>(SLICE_STATUSES);
+const STATUS_VOCAB: ReadonlySet<string> = new Set<string>(SLICE_STATUSES);
 
 const PHASE_STATUS_PREFIX = new RegExp(`^(${PHASE_STATUSES.join('|')})\\b`);
 
@@ -65,6 +65,258 @@ const DECLINED = [
   "whether two milestone step items collide through a shared build graph, which the step's `Close` command catches when it runs alone",
   "whether one milestone step item's acceptance reads another item's output, which the step's `Close` command catches when it runs alone",
 ];
+
+const FILE_EXTENSION = /\.[A-Za-z0-9]+$/;
+
+/** The `**Signals:**` values a phase may carry. `none` reads as no signal. */
+const KNOWN_SIGNALS: ReadonlySet<string> = new Set([
+  'wide',
+  'ui',
+  'live',
+  'owner',
+  'flat',
+  'worktree',
+]);
+
+/** The `**Signals:**` value for a phase the dispatcher runs in its own context, never beside another phase. */
+const FLAT_SIGNAL = 'flat';
+
+/** The `**Signals:**` value for a phase that runs nested in its own git worktree. */
+const WORKTREE_SIGNAL = 'worktree';
+
+const GLOB_CHARS = /[*?{}[\]]/;
+
+/** The `**Signals:**` value for a phase that reads a running process, so it never runs beside another. */
+const LIVE_SIGNAL = 'live';
+
+const STEP_FIELD_NAMES = ['Items', 'Seam', 'Close', 'Needs', 'Uses'] as const;
+
+const STEP_HEADING = /^### Step:\s*(.+?)\s*·\s*Status:\s*(.+?)\s*$/;
+
+/** The `**Signals:**` value for a phase that needs the owner's input once it starts, at most one per step. */
+const OWNER_SIGNAL = 'owner';
+
+/** The rolling horizon's width: the open step and the next one are written in full. */
+const HORIZON_STEP_COUNT = 2;
+
+const BAR_PLACEHOLDER = '<the verdict sentence>';
+
+/** Paths every milestone holds without listing them: the changeset dir and the ledgers. */
+const ALWAYS_HELD_PATHS = ['.changeset', '.claude/ledgers'];
+
+const BLAST_RADIUS_SECTIONS = [
+  '## Surface',
+  '## Impact by file',
+  '## Cross-package / boundary impact',
+  '## Completeness self-audit',
+];
+
+const IMPACT_MAP_FILE = /^blast-radius-.*\.md$/;
+
+/** Share of a phase file's lines that may sit inside fenced code before the plan reads as implementing. */
+const FENCED_CODE_SHARE_CAP = 0.1;
+
+/** Most items a phase's `## Review Focus` section may hold. */
+const REVIEW_FOCUS_ITEM_CAP = 5;
+const TEST_PATH_SUFFIXES = ['.ts', '.mts', '.mjs'];
+
+const NOTE_REPLACES_KEYWORD =
+  /\b(replaces|supersedes)\b|\bno longer applies\b/i;
+const NOTE_STEP_NUMBER = /\bstep\s+\d+/i;
+
+const PATH_ROOT_FLOOR = ['packages/', '.claude/', 'scripts/'];
+const PATH_ROOT_EXCLUDED: ReadonlySet<string> = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+]);
+const PATH_EXEMPT_CHARS = /[*?<>{}|$…]/;
+/** A trailing `:36`, `:193-198`, or `:19,43` line annotation on a `path:line` reference. */
+const LINE_SUFFIX_RE = /:\d+(-\d+)?(,\d+(-\d+)?)*$/;
+
+const PLANS_ROOT = '.claude/plans';
+
+const ROADMAP_FILE = 'ROADMAP.md';
+const MILESTONE_FILE = 'MILESTONE.md';
+const PLAN_FILE = 'PLAN.md';
+const PHASE_FILE = /^phase-.*\.md$/;
+/** A sub-plan filename whose `<slug>` group is the phase slug a milestone item names. */
+const PHASE_FILE_SLUG = /^phase-\d+-(.+)\.md$/;
+
+/** The sixteen per-milestone checks, in check order. */
+const milestoneChecks: Array<
+  (file: string, milestone: Milestone, members: MemberPlans) => Report
+> = [
+  checkMilestoneUnknownItems,
+  checkMilestoneDuplicatePhaseSlugs,
+  checkMilestonePhaseInTwoSteps,
+  checkMilestoneStepDoneEarly,
+  checkMilestoneStepTodoLate,
+  checkMilestoneOneOpenStep,
+  checkMilestoneOpenGates,
+  checkMilestoneNeedsMatchBlocks,
+  checkMilestoneBarRecorded,
+  checkMilestoneItemDomains,
+  checkMilestoneHeldPathOverlap,
+  checkMilestoneLiveItems,
+  checkMilestoneResources,
+  checkMilestoneOwnerItems,
+  checkMilestoneContracts,
+  checkMilestoneUnscheduledPhases,
+  checkMilestoneHorizonWritten,
+];
+
+/** Exit code for a malformed `--gates` call or an unreadable milestone, apart from lint's 0 and 1. */
+const USAGE_ERROR_EXIT_CODE = 2;
+
+/** A row of a milestone's `## Members` table. */
+export interface MilestoneMember {
+  name: string;
+  owns: string;
+  verify: string;
+}
+
+/** A row of a milestone's `## Contracts` table. `version` is null when its cell is not an integer. */
+export interface MilestoneContract {
+  id: string;
+  path: string;
+  version: number | null;
+  /** A `<member>/<phase-slug>` reference. */
+  producer: string;
+  /** `<member>/<phase-slug>` references. */
+  consumers: string[];
+}
+
+/** One `## Gates` bullet, such as ``G1 · OPEN · decision · auth approach · blocks `sign-up` ``. */
+export interface MilestoneGate {
+  id: string;
+  /** `OPEN`, `CLOSED`, or `WAIVED`, with any parenthetical dropped. */
+  state: string;
+  kind: string;
+  subject: string;
+  /** The slug of the step the gate blocks. */
+  blocks: string;
+}
+
+/** One claim on a step's `Uses` line: an item holding a resource. */
+export interface MilestoneResourceUse {
+  item: string;
+  resource: string;
+}
+
+/** One `### Step:` section of `MILESTONE.md`. */
+export interface MilestoneStep {
+  slug: string;
+  /** The raw status cell, parenthetical included, such as `DONE (2026-11-19)`. */
+  status: string;
+  /** `<member>/<phase-slug>` references, or null for a scope line, which has no `Items` line. */
+  items: string[] | null;
+  seam: string | null;
+  close: string | null;
+  /** Gate ids from the `Needs` line, empty for `none` or no line. */
+  needs: string[];
+  uses: MilestoneResourceUse[];
+  /** The 1-based line of the `### Step:` heading. */
+  line: number;
+}
+
+/** A parsed `MILESTONE.md`. */
+export interface Milestone {
+  /** The `**Status:**` header value, or null when there is none. */
+  status: string | null;
+  members: MilestoneMember[];
+  /** Path roots with trailing slashes dropped. */
+  heldPaths: string[];
+  contracts: MilestoneContract[];
+  /** Declared resource names. */
+  resources: string[];
+  gates: MilestoneGate[];
+  /** In file order, which is execution order. */
+  steps: MilestoneStep[];
+  /** The bullet lines of `## Log`, oldest first. Empty when the section is missing. */
+  log: string[];
+}
+
+/** One phase of a member plan, as the milestone checks read it. */
+export interface MemberPhase {
+  number: number;
+  /** The `<slug>` of `phase-N-<slug>.md`. */
+  slug: string;
+  /** The member ROADMAP's status cell for this phase, parenthetical included. */
+  status: string;
+  /** Parsed by `parseDomain` from the sub-plan, or null when it has no `**Domain:**` line. */
+  domain: string[] | null;
+  /** Parsed by `parseSignals` from the sub-plan. */
+  signals: string[];
+  /** Parsed by `parseStepFiles` from the sub-plan. */
+  stepFiles: string[];
+}
+
+/** Each member's phases, keyed by the member name the `## Members` table uses. */
+export type MemberPlans = Record<string, MemberPhase[]>;
+
+/** The signature of `prose-lint`'s `checkProse`, the checker `plan-lint` runs over plan prose. */
+export type ProseChecker = (file: string, markdown: string) => Report;
+
+/** One `### Step:` section before its fields are read: the heading's parts and the lines below it. */
+interface StepSection {
+  slug: string;
+  status: string;
+  line: number;
+  body: string[];
+}
+
+/** A `MILESTONE.md` split into the lines of each `## ` section and the sections of each step. */
+interface MilestoneSections {
+  sections: Map<string, string[]>;
+  steps: StepSection[];
+}
+
+/** A `<member>/<phase-slug>` reference read against the `## Members` table and each member's phases. */
+type ItemResolution =
+  | { kind: 'phase'; key: string; phase: MemberPhase }
+  | { kind: 'malformed' }
+  | { kind: 'unknown-member'; member: string }
+  | { kind: 'unknown-phase'; member: string; slug: string };
+
+/** A step item that resolved to a member phase. */
+interface ResolvedItem {
+  key: string;
+  phase: MemberPhase;
+}
+
+interface ReviewFocusItem {
+  line: number;
+  text: string;
+}
+
+type Finding = Report['findings'][number];
+
+/** What a phase file's header says, as its ROADMAP checks and the milestone checks read it. */
+interface SubplanFacts {
+  status: string | null;
+  domain: string[] | null;
+  signals: string[];
+  stepFiles: string[];
+}
+
+/** One plan workspace's findings, and its ROADMAP phases in the shape the milestone checks read. */
+interface WorkspaceLint {
+  findings: Finding[];
+  phases: MemberPhase[];
+}
+
+/** A milestone directory and the names of its subdirectories that hold `ROADMAP.md`. */
+interface MilestoneLayout {
+  slug: string;
+  memberDirs: string[];
+}
+
+/** The directories directly under `.claude/plans/`, split into ordinary plans and milestones. */
+interface PlansLayout {
+  planDirs: string[];
+  milestones: MilestoneLayout[];
+}
 
 /**
  * Checks the `## Slices` table's `status` column against the fixed vocabulary
@@ -166,8 +418,6 @@ export function parseSignals(markdown: string): string[] {
     .filter((signal) => signal !== '');
 }
 
-const FILE_EXTENSION = /\.[A-Za-z0-9]+$/;
-
 /**
  * Reads the files a sub-plan's `## Steps` section names: each backticked token with no glob
  * character or whitespace whose last path segment has a file extension, such as `src/a.ts` or
@@ -218,22 +468,6 @@ export function checkBudget(file: string, markdown: string): Report {
   return report;
 }
 
-/** The `**Signals:**` values a phase may carry. `none` reads as no signal. */
-const KNOWN_SIGNALS = new Set([
-  'wide',
-  'ui',
-  'live',
-  'owner',
-  'flat',
-  'worktree',
-]);
-
-/** The `**Signals:**` value for a phase the dispatcher runs in its own context, never beside another phase. */
-const FLAT_SIGNAL = 'flat';
-
-/** The `**Signals:**` value for a phase that runs nested in its own git worktree. */
-const WORKTREE_SIGNAL = 'worktree';
-
 /**
  * Warns on each `**Signals:**` value outside `wide`, `ui`, `live`, `owner`, `flat`,
  * `worktree`. Errors when a phase carries both `worktree` and `flat`, since a flat phase runs
@@ -262,11 +496,6 @@ export function checkSignals(file: string, markdown: string): Report {
     });
   }
   return report;
-}
-
-/** True when a status cell reads DROPPED, with or without its parenthetical. */
-function isDroppedStatus(status: string | null): boolean {
-  return status !== null && /^DROPPED\b/.test(status);
 }
 
 /**
@@ -319,63 +548,6 @@ export function checkRoadmapSync(
   return report;
 }
 
-const GLOB_CHARS = /[*?{}[\]]/;
-
-/** The `**Signals:**` value for a phase that reads a running process, so it never runs beside another. */
-const LIVE_SIGNAL = 'live';
-
-/** Phase numbers that can reach `start` by following `dependenciesByPhase`, never `start` itself unless it sits on a cycle. */
-function ancestorsOf(
-  start: number,
-  dependenciesByPhase: Map<number, number[]>,
-): Set<number> {
-  const seen = new Set<number>();
-  const stack = [...(dependenciesByPhase.get(start) ?? [])];
-  while (stack.length > 0) {
-    const next = stack.pop();
-    if (next === undefined || seen.has(next)) continue;
-    seen.add(next);
-    stack.push(...(dependenciesByPhase.get(next) ?? []));
-  }
-  return seen;
-}
-
-/** The step files both phases name, in the first phase's order. */
-function sharedStepFiles(
-  firstFiles: string[],
-  secondFiles: string[],
-): string[] {
-  return firstFiles.filter((file) => secondFiles.includes(file));
-}
-
-/** True when two roots are equal or one is a whole-segment prefix of the other. */
-function rootsOverlap(firstRoot: string, secondRoot: string): boolean {
-  return (
-    firstRoot === secondRoot ||
-    firstRoot.startsWith(`${secondRoot}/`) ||
-    secondRoot.startsWith(`${firstRoot}/`)
-  );
-}
-
-/** Reports a `**Domain:**` line with no backticked root, and any root with a glob character. */
-function reportInvalidDomainRoots(
-  phase: RoadmapPhase,
-  roots: string[] | null,
-  fail: (msg: string) => void,
-): void {
-  if (roots?.length === 0) {
-    fail(
-      `phase ${phase.number} (${phase.subplan}) has a **Domain:** line with no backticked root, name each root in backticks or drop the line`,
-    );
-  }
-  for (const root of roots ?? []) {
-    if (!GLOB_CHARS.test(root)) continue;
-    fail(
-      `phase ${phase.number} Domain root \`${root}\` contains a glob character, name a directory or file path`,
-    );
-  }
-}
-
 /**
  * Checks that the `After` markers on a ROADMAP and the `**Domain:**` roots and `**Signals:**`
  * of its sub-plans describe a schedule that can run. It errors on an `After` naming an unknown
@@ -422,14 +594,12 @@ export function checkPhaseSchedule(
   const broken = new Set<number>();
   phases.forEach((phase, index) => {
     const previous = phases[index - 1]?.number;
-    const declared =
-      phase.after === 'chain'
-        ? previous === undefined
-          ? []
-          : [previous]
-        : phase.after === 'none'
-          ? []
-          : phase.after;
+    let declared: number[];
+    if (phase.after === 'chain') {
+      declared = previous === undefined ? [] : [previous];
+    } else {
+      declared = phase.after === 'none' ? [] : phase.after;
+    }
     const valid: number[] = [];
     if (phase.malformedAfter !== undefined) {
       broken.add(phase.number);
@@ -485,7 +655,7 @@ export function checkPhaseSchedule(
     reportInvalidDomainRoots(phase, rootsOf(phase), fail);
   }
 
-  phases.forEach((first, index) => {
+  for (const [index, first] of phases.entries()) {
     for (const second of phases.slice(index + 1)) {
       if (isDroppedStatus(first.status) || isDroppedStatus(second.status)) {
         continue;
@@ -544,257 +714,17 @@ export function checkPhaseSchedule(
         }
         continue;
       }
-      for (const firstRoot of firstRoots) {
-        for (const secondRoot of secondRoots) {
-          if (!rootsOverlap(firstRoot, secondRoot)) continue;
-          fail(
-            `phases ${first.number} and ${second.number} can run concurrently, but their Domain roots overlap: \`${firstRoot}\` (phase ${first.number}) and \`${secondRoot}\` (phase ${second.number}), mark both worktree or order them with After`,
-          );
-        }
+      for (const [firstRoot, secondRoot] of overlappingRoots(
+        firstRoots,
+        secondRoots,
+      )) {
+        fail(
+          `phases ${first.number} and ${second.number} can run concurrently, but their Domain roots overlap: \`${firstRoot}\` (phase ${first.number}) and \`${secondRoot}\` (phase ${second.number}), mark both worktree or order them with After`,
+        );
       }
     }
-  });
-  return report;
-}
-
-/** A row of a milestone's `## Members` table. */
-export interface MilestoneMember {
-  name: string;
-  owns: string;
-  verify: string;
-}
-
-/** A row of a milestone's `## Contracts` table. `version` is null when its cell is not an integer. */
-export interface MilestoneContract {
-  id: string;
-  path: string;
-  version: number | null;
-  /** A `<member>/<phase-slug>` reference. */
-  producer: string;
-  /** `<member>/<phase-slug>` references. */
-  consumers: string[];
-}
-
-/** One `## Gates` bullet, such as ``G1 · OPEN · decision · auth approach · blocks `sign-up` ``. */
-export interface MilestoneGate {
-  id: string;
-  /** `OPEN`, `CLOSED`, or `WAIVED`, with any parenthetical dropped. */
-  state: string;
-  kind: string;
-  subject: string;
-  /** The slug of the step the gate blocks. */
-  blocks: string;
-}
-
-/** One claim on a step's `Uses` line: an item holding a resource. */
-export interface MilestoneResourceUse {
-  item: string;
-  resource: string;
-}
-
-/** One `### Step:` section of `MILESTONE.md`. */
-export interface MilestoneStep {
-  slug: string;
-  /** The raw status cell, parenthetical included, such as `DONE (2026-11-19)`. */
-  status: string;
-  /** `<member>/<phase-slug>` references, or null for a scope line, which has no `Items` line. */
-  items: string[] | null;
-  seam: string | null;
-  close: string | null;
-  /** Gate ids from the `Needs` line, empty for `none` or no line. */
-  needs: string[];
-  uses: MilestoneResourceUse[];
-  /** The 1-based line of the `### Step:` heading. */
-  line: number;
-}
-
-/** A parsed `MILESTONE.md`. */
-export interface Milestone {
-  /** The `**Status:**` header value, or null when there is none. */
-  status: string | null;
-  members: MilestoneMember[];
-  /** Path roots with trailing slashes dropped. */
-  heldPaths: string[];
-  contracts: MilestoneContract[];
-  /** Declared resource names. */
-  resources: string[];
-  gates: MilestoneGate[];
-  /** In file order, which is execution order. */
-  steps: MilestoneStep[];
-  /** The bullet lines of `## Log`, oldest first. Empty when the section is missing. */
-  log: string[];
-}
-
-/** One phase of a member plan, as the milestone checks read it. */
-export interface MemberPhase {
-  number: number;
-  /** The `<slug>` of `phase-N-<slug>.md`. */
-  slug: string;
-  /** The member ROADMAP's status cell for this phase, parenthetical included. */
-  status: string;
-  /** Parsed by `parseDomain` from the sub-plan, or null when it has no `**Domain:**` line. */
-  domain: string[] | null;
-  /** Parsed by `parseSignals` from the sub-plan. */
-  signals: string[];
-  /** Parsed by `parseStepFiles` from the sub-plan. */
-  stepFiles: string[];
-}
-
-/** Each member's phases, keyed by the member name the `## Members` table uses. */
-export type MemberPlans = Record<string, MemberPhase[]>;
-
-/** Splits a markdown table row into trimmed cells, dropping the outer pipes. */
-function splitTableRow(line: string): string[] {
-  const cells = line.split('|').map((cell) => cell.trim());
-  if (cells[0] === '') cells.shift();
-  if (cells[cells.length - 1] === '') cells.pop();
-  return cells;
-}
-
-/** The data rows of the table in `lines`, past its header and separator rows. */
-function tableRows(lines: string[]): string[][] {
-  return lines
-    .filter((line) => line.trim().startsWith('|'))
-    .slice(TABLE_PREAMBLE_ROWS)
-    .map(splitTableRow);
-}
-
-function unwrapBackticks(value: string): string {
-  return value.replace(/^`([^`]*)`$/, '$1').trim();
-}
-
-function backtickedTokens(value: string): string[] {
-  return [...value.matchAll(/`([^`]+)`/g)].map((match) =>
-    (match[1] ?? '').trim(),
-  );
-}
-
-/** The bullet text of each `- ` line in `lines`. */
-function bulletsOf(lines: string[]): string[] {
-  return lines
-    .map((line) => line.match(/^\s*-\s+(.*)$/)?.[1]?.trim())
-    .filter((text): text is string => text !== undefined && text !== '');
-}
-
-function parseGate(bullet: string): MilestoneGate {
-  const [id = '', stateCell = '', kind = '', subject = '', blocksCell = ''] =
-    bullet.split('·').map((part) => part.trim());
-  return {
-    id,
-    state: stateCell.match(/^[A-Z]+/)?.[0] ?? stateCell,
-    kind,
-    subject,
-    blocks: unwrapBackticks(blocksCell.replace(/^blocks\s+/, '')),
-  };
-}
-
-const STEP_FIELD_NAMES = ['Items', 'Seam', 'Close', 'Needs', 'Uses'] as const;
-
-/** The step field a `- <Name>: ...` line opens, or undefined when the line opens none. */
-function stepFieldName(line: string): string | undefined {
-  return STEP_FIELD_NAMES.find((name) =>
-    new RegExp(`^-\\s+${name}:`).test(line),
-  );
-}
-
-/** Reads the `Items`/`Seam`/`Close`/`Needs`/`Uses` lines of one step, joining indented continuations. */
-function stepFields(lines: string[]): Map<string, string> {
-  const fields = new Map<string, string>();
-  let current: string | null = null;
-  for (const line of lines) {
-    const name = stepFieldName(line);
-    if (name !== undefined) {
-      current = name;
-      fields.set(name, line.slice(line.indexOf(':') + 1).trim());
-    } else if (current !== null && /^\s+\S/.test(line)) {
-      fields.set(current, `${fields.get(current) ?? ''} ${line.trim()}`);
-    } else current = null;
   }
-  return fields;
-}
-
-function parseStep(
-  slug: string,
-  status: string,
-  line: number,
-  body: string[],
-): MilestoneStep {
-  const fields = stepFields(body);
-  const items = fields.get('Items');
-  const needs = fields.get('Needs');
-  const close = fields.get('Close');
-  return {
-    slug,
-    status,
-    items: items === undefined ? null : backtickedTokens(items),
-    seam: fields.get('Seam') ?? null,
-    close: close === undefined ? null : unwrapBackticks(close),
-    needs:
-      needs === undefined
-        ? []
-        : needs
-            .split(',')
-            .map((id) => unwrapBackticks(id.trim()))
-            .filter((id) => id !== '' && id !== 'none'),
-    uses: [
-      ...(fields.get('Uses') ?? '').matchAll(/`([^`]+)`\s+holds\s+`([^`]+)`/g),
-    ].map((match) => ({
-      item: (match[1] ?? '').trim(),
-      resource: (match[2] ?? '').trim(),
-    })),
-    line,
-  };
-}
-
-/** One `### Step:` section before its fields are read: the heading's parts and the lines below it. */
-interface StepSection {
-  slug: string;
-  status: string;
-  line: number;
-  body: string[];
-}
-
-/** A `MILESTONE.md` split into the lines of each `## ` section and the sections of each step. */
-interface MilestoneSections {
-  sections: Map<string, string[]>;
-  steps: StepSection[];
-}
-
-const STEP_HEADING = /^### Step:\s*(.+?)\s*·\s*Status:\s*(.+?)\s*$/;
-
-/**
- * Splits a `MILESTONE.md` into the lines under each `## ` heading and, under `## Steps`, one
- * `StepSection` per `### Step:` heading. A `###` heading that is not a step ends the step above it.
- */
-function scanMilestoneSections(markdown: string): MilestoneSections {
-  const sections = new Map<string, string[]>();
-  const steps: StepSection[] = [];
-  let section: string | null = null;
-  let step: StepSection | null = null;
-  markdown.split('\n').forEach((line, index) => {
-    if (/^## \S/.test(line)) {
-      step = null;
-      section = line.slice('## '.length).trim();
-      sections.set(section, []);
-      return;
-    }
-    if (section !== 'Steps') {
-      if (section !== null) sections.get(section)?.push(line);
-      return;
-    }
-    const heading = line.match(STEP_HEADING);
-    if (heading) {
-      step = {
-        slug: (heading[1] ?? '').trim(),
-        status: heading[2] ?? '',
-        line: index + 1,
-        body: [],
-      };
-      steps.push(step);
-    } else if (/^###\s/.test(line)) step = null;
-    else step?.body.push(line);
-  });
-  return { sections, steps };
+  return report;
 }
 
 /**
@@ -832,96 +762,6 @@ export function parseMilestone(markdown: string): Milestone {
     ),
     log: bulletsOf(lines('Log')),
   };
-}
-
-/** The `**Signals:**` value for a phase that needs the owner's input once it starts, at most one per step. */
-const OWNER_SIGNAL = 'owner';
-
-/** A status cell with any trailing parenthetical dropped, so `DONE (2026-11-19)` reads `DONE`. */
-function statusBase(cell: string): string {
-  return cell.replace(/\s*\(.*\)\s*$/, '').trim();
-}
-
-/** A `<member>/<phase-slug>` reference read against the `## Members` table and each member's phases. */
-type ItemResolution =
-  | { kind: 'phase'; key: string; phase: MemberPhase }
-  | { kind: 'malformed' }
-  | { kind: 'unknown-member'; member: string }
-  | { kind: 'unknown-phase'; member: string; slug: string };
-
-/**
- * Resolves a `<member>/<phase-slug>` reference. The member must be a row of the `## Members`
- * table and the slug one of that member's phases, so one slug under two members is two phases.
- * `key` is the `<member>/<phase-slug>` identity the checks compare phases by.
- */
-function resolveItem(
-  reference: string,
-  milestone: Milestone,
-  members: MemberPlans,
-): ItemResolution {
-  const separator = reference.indexOf('/');
-  if (separator <= 0 || separator === reference.length - 1) {
-    return { kind: 'malformed' };
-  }
-  const member = reference.slice(0, separator);
-  const slug = reference.slice(separator + 1);
-  if (!milestone.members.some((row) => row.name === member)) {
-    return { kind: 'unknown-member', member };
-  }
-  const phase = (members[member] ?? []).find(
-    (candidate) => candidate.slug === slug,
-  );
-  if (phase === undefined) return { kind: 'unknown-phase', member, slug };
-  return { kind: 'phase', key: `${member}/${slug}`, phase };
-}
-
-/** Why a reference did not resolve, as the tail of a finding message. */
-function unresolvedReason(
-  reference: string,
-  resolution: Exclude<ItemResolution, { kind: 'phase' }>,
-): string {
-  switch (resolution.kind) {
-    case 'malformed':
-      return `\`${reference}\` is not a \`<member>/<phase-slug>\` reference`;
-    case 'unknown-member':
-      return `\`${reference}\` names member \`${resolution.member}\`, which is not in the ## Members table`;
-    case 'unknown-phase':
-      return `\`${reference}\` names phase \`${resolution.slug}\`, which member \`${resolution.member}\` does not have`;
-    default: {
-      const unhandled: never = resolution;
-      return unhandled;
-    }
-  }
-}
-
-/** A step item that resolved to a member phase. */
-interface ResolvedItem {
-  key: string;
-  phase: MemberPhase;
-}
-
-/** The items of `step` that resolve to a member phase, in file order. Unresolved items are check 1's. */
-function resolvedItems(
-  step: MilestoneStep,
-  milestone: Milestone,
-  members: MemberPlans,
-): ResolvedItem[] {
-  return (step.items ?? []).flatMap((reference) => {
-    const resolution = resolveItem(reference, milestone, members);
-    return resolution.kind === 'phase'
-      ? [{ key: resolution.key, phase: resolution.phase }]
-      : [];
-  });
-}
-
-/** An error-level finding on `MILESTONE.md`. */
-function milestoneError(
-  rule: string,
-  file: string,
-  line: number | null,
-  msg: string,
-): Report['findings'][number] {
-  return { rule, level: 'error', file, line, msg };
 }
 
 /** Errors on a step item that names a member not in the `## Members` table, or a phase that member lacks. */
@@ -1056,9 +896,6 @@ export function checkMilestoneStepTodoLate(
   return report;
 }
 
-/** The rolling horizon's width: the open step and the next one are written in full. */
-const HORIZON_STEP_COUNT = 2;
-
 /**
  * Errors on a scope line inside the rolling horizon, which is the first two steps not `DONE`. The
  * milestone session writes the step two ahead at each step's flip, and without this check a missed
@@ -1178,8 +1015,6 @@ export function checkMilestoneNeedsMatchBlocks(
   return report;
 }
 
-const BAR_PLACEHOLDER = '<the verdict sentence>';
-
 /**
  * Errors when the first `## Log` bullet has no `Bar:` clause with a real verdict. The empty text
  * and the template placeholder both count as missing. A `DONE` milestone is exempt.
@@ -1207,30 +1042,6 @@ export function checkMilestoneBarRecorded(
     ),
   );
   return report;
-}
-
-/** Each overlapping pair of roots between two root lists, as `[first, second]`. */
-function overlappingRoots(
-  firstRoots: string[],
-  secondRoots: string[],
-): Array<[string, string]> {
-  return firstRoots.flatMap((firstRoot) =>
-    secondRoots
-      .filter((secondRoot) => rootsOverlap(firstRoot, secondRoot))
-      .map((secondRoot): [string, string] => [firstRoot, secondRoot]),
-  );
-}
-
-/** One message per overlapping root pair of two items in a step, none when either has no `Domain`. */
-function itemPairDomainProblems(
-  first: ResolvedItem,
-  second: ResolvedItem,
-): string[] {
-  if (first.phase.domain === null || second.phase.domain === null) return [];
-  return overlappingRoots(first.phase.domain, second.phase.domain).map(
-    ([firstRoot, secondRoot]) =>
-      `items \`${first.key}\` and \`${second.key}\` share a step, but their Domain roots overlap: \`${firstRoot}\` and \`${secondRoot}\`, mark both worktree or move one to another step`,
-  );
 }
 
 /**
@@ -1268,38 +1079,35 @@ export function checkMilestoneItemDomains(
         );
       }
     }
-    items.forEach((first, index) => {
+    for (const [index, first] of items.entries()) {
       for (const second of items.slice(index + 1)) {
         if (first.key === second.key) continue;
         if (
           first.phase.signals.includes(WORKTREE_SIGNAL) &&
           second.phase.signals.includes(WORKTREE_SIGNAL)
         ) {
-          for (const sharedFile of sharedStepFiles(
-            first.phase.stepFiles,
-            second.phase.stepFiles,
-          )) {
-            report.findings.push({
+          report.findings.push(
+            ...sharedStepFiles(
+              first.phase.stepFiles,
+              second.phase.stepFiles,
+            ).map((sharedFile) => ({
               rule: 'milestone/item-shared-file',
-              level: 'warn',
+              level: 'warn' as const,
               file,
               line: step.line,
               msg: `items \`${first.key}\` and \`${second.key}\` both carry worktree and name \`${sharedFile}\` in Steps, the second patch to land may fail check and take one stale-patch retry`,
-            });
-          }
+            })),
+          );
           continue;
         }
-        itemPairDomainProblems(first, second).forEach((msg) =>
-          fail(step.line, msg),
-        );
+        for (const msg of itemPairDomainProblems(first, second)) {
+          fail(step.line, msg);
+        }
       }
-    });
+    }
   }
   return report;
 }
-
-/** Paths every milestone holds without listing them: the changeset dir and the ledgers. */
-const ALWAYS_HELD_PATHS = ['.changeset', '.claude/ledgers'];
 
 /**
  * Errors on a member phase whose `Domain` overlaps a held path, parent or child, and on a held
@@ -1479,11 +1287,12 @@ export function checkMilestoneUnscheduledPhases(
     milestone.steps.length === 0 ||
     milestone.steps.some((step) => step.items === null);
   if (isScheduleOpen) return report;
-  const scheduled = new Set(
-    milestone.steps.flatMap((step) =>
-      resolvedItems(step, milestone, members).map((item) => item.key),
-    ),
-  );
+  const scheduled = new Set<string>();
+  for (const step of milestone.steps) {
+    for (const item of resolvedItems(step, milestone, members)) {
+      scheduled.add(item.key);
+    }
+  }
   for (const { name } of milestone.members) {
     for (const phase of members[name] ?? []) {
       const key = `${name}/${phase.slug}`;
@@ -1519,13 +1328,6 @@ export function checkFixOnSubagentStop(config: HouseConfig): Report {
   return report;
 }
 
-const BLAST_RADIUS_SECTIONS = [
-  '## Surface',
-  '## Impact by file',
-  '## Cross-package / boundary impact',
-  '## Completeness self-audit',
-];
-
 /**
  * Checks a `blast-radius-<slug>-<date>.md` impact map for the sections and staleness
  * disclaimer `blast-radius/SKILL.md` §3 requires. A map that silently drops
@@ -1557,8 +1359,6 @@ export function checkBlastRadiusShape(file: string, markdown: string): Report {
   return report;
 }
 
-const IMPACT_MAP_FILE = /^blast-radius-.*\.md$/;
-
 /**
  * Lists the path of every impact map under `plansDir`. `blast-radius/SKILL.md` §3 writes a
  * map into the workspace of the plan it served, and to the root only when no plan was in
@@ -1573,11 +1373,13 @@ export function listImpactMaps(
     plansDir,
     ...workspaceDirs.map((slug) => join(plansDir, slug)),
   ];
-  return homes.flatMap((home) =>
-    listEntries(home)
-      .filter((name) => IMPACT_MAP_FILE.test(name))
-      .map((name) => join(home, name)),
-  );
+  const maps: string[] = [];
+  for (const home of homes) {
+    for (const name of listEntries(home)) {
+      if (IMPACT_MAP_FILE.test(name)) maps.push(join(home, name));
+    }
+  }
+  return maps;
 }
 
 /**
@@ -1598,9 +1400,6 @@ export function checkNoPlanWorkspace(planWorkspaceDirs: string[]): Report {
   }
   return report;
 }
-
-/** Share of a phase file's lines that may sit inside fenced code before the plan reads as implementing. */
-const FENCED_CODE_SHARE_CAP = 0.1;
 
 /**
  * Warns when fenced code exceeds a tenth of a phase file's lines. A phase records decisions and
@@ -1630,45 +1429,6 @@ export function checkFencedCodeShare(file: string, markdown: string): Report {
     });
   }
   return report;
-}
-
-/** Most items a phase's `## Review Focus` section may hold. */
-const REVIEW_FOCUS_ITEM_CAP = 5;
-const TEST_PATH_SUFFIXES = ['.ts', '.mts', '.mjs'];
-
-function namesBacktickedPath(text: string): boolean {
-  const spanRe = /`([^`]+)`/g;
-  let match: RegExpExecArray | null;
-  while ((match = spanRe.exec(text))) {
-    const span = match[1] ?? '';
-    if (span.includes('/')) return true;
-    if (TEST_PATH_SUFFIXES.some((suffix) => span.endsWith(suffix))) return true;
-  }
-  return false;
-}
-
-interface ReviewFocusItem {
-  line: number;
-  text: string;
-}
-
-/** The top-level bullets under `## Review Focus`, each carrying its wrapped continuation lines. */
-function collectReviewFocusItems(
-  lines: string[],
-  start: number,
-): ReviewFocusItem[] {
-  const items: ReviewFocusItem[] = [];
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = lines[index] ?? '';
-    if (/^##\s/.test(line)) break;
-    if (/^[-*]\s/.test(line)) {
-      items.push({ line: index + 1, text: line });
-    } else if (items.length > 0 && /^\s+\S/.test(line)) {
-      const last = items[items.length - 1];
-      if (last) last.text = `${last.text}\n${line}`;
-    }
-  }
-  return items;
 }
 
 /**
@@ -1706,10 +1466,6 @@ export function checkReviewFocus(file: string, markdown: string): Report {
   return report;
 }
 
-const NOTE_REPLACES_KEYWORD =
-  /\b(replaces|supersedes)\b|\bno longer applies\b/i;
-const NOTE_STEP_NUMBER = /\bstep\s+\d+/i;
-
 /**
  * Warns on a `## Notes & decisions` line that says it replaces a numbered step. The step text may
  * already be edited, so this is a prompt to check it, never an error. Backticked text and fenced
@@ -1745,12 +1501,6 @@ export function checkNotesReplaceStep(file: string, markdown: string): Report {
   });
   return report;
 }
-
-const PATH_ROOT_FLOOR = ['packages/', '.claude/', 'scripts/'];
-const PATH_ROOT_EXCLUDED = new Set(['node_modules', '.git', 'dist']);
-const PATH_EXEMPT_CHARS = /[*?<>{}|$…]/;
-/** A trailing `:36`, `:193-198`, or `:19,43` line annotation on a `path:line` reference. */
-const LINE_SUFFIX_RE = /:\d+(-\d+)?(,\d+(-\d+)?)*$/;
 
 /**
  * The path roots `checkPlanPaths` checks under, each ending in `/`: the top-level directories
@@ -1795,12 +1545,12 @@ export function checkPlanPaths(
   const report = emptyReport();
   const lines = markdown.split('\n');
   let inFence = false;
-  lines.forEach((line, index) => {
+  for (const [index, line] of lines.entries()) {
     if (/^\s*```/.test(line)) {
       inFence = !inFence;
-      return;
+      continue;
     }
-    if (inFence) return;
+    if (inFence) continue;
 
     const tokenRe = /`([^`]+)`/g;
     let match: RegExpExecArray | null;
@@ -1831,16 +1581,9 @@ export function checkPlanPaths(
         msg: `path \`${token}\` does not exist in the repo`,
       });
     }
-  });
+  }
   return report;
 }
-
-/** True when a `**Status:**` header value, parsed by `parseStatusHeader`, reads DONE. */
-function isDoneStatus(status: string | null): boolean {
-  return status !== null && /^DONE\b/.test(status);
-}
-
-const PLANS_ROOT = '.claude/plans';
 
 /**
  * Warns when a sub-plan's Domain sits wholly inside the plan workspaces and the phase lacks
@@ -1867,6 +1610,412 @@ export function checkWorkspacePhaseFlat(
     msg: `sub-plan "${file}" has a Domain wholly inside ${PLANS_ROOT}, add the \`flat\` signal so the dispatcher runs it in its own context`,
   });
   return report;
+}
+
+/**
+ * One line per gate blocking `step`, as `G<n> · <state> · blocks <step>` in gate order, or a
+ * single `no gates block <step>` line when none does.
+ */
+export function formatGateLines(milestone: Milestone, step: string): string[] {
+  const lines = milestone.gates
+    .filter((gate) => gate.blocks === step)
+    .map((gate) => `${gate.id} · ${gate.state} · blocks ${step}`);
+  return lines.length > 0 ? lines : [`no gates block ${step}`];
+}
+
+/**
+ * Imports `prose-lint.mjs` from `scriptsDir` and returns its `checkProse`. Returns `null` when
+ * the file is missing, fails to import, or exports no `checkProse` function, so a repo without
+ * the prose plugin loses only this check.
+ */
+export async function loadProseChecker(
+  scriptsDir: string,
+): Promise<ProseChecker | null> {
+  const path = join(scriptsDir, 'prose-lint.mjs');
+  if (!existsSync(path)) return null;
+  try {
+    const loaded: unknown = await import(pathToFileURL(path).href);
+    const checkProse = (loaded as { checkProse?: unknown }).checkProse;
+    return typeof checkProse === 'function'
+      ? (checkProse as ProseChecker)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The sorted absolute paths `plan-lint` runs the prose checker over: `PLAN.md`, `ROADMAP.md`,
+ * and each non-closed phase file of every workspace whose ROADMAP is not archived, plus the
+ * `MILESTONE.md` of each milestone not `DONE`. Every member of a `DONE` milestone is skipped.
+ * Nothing below a workspace's own directory is read, so `imports/` and `reports/` stay out.
+ */
+export function proseLintFiles(plansDir: string): string[] {
+  const layout = discoverPlans(plansDir);
+  const files = layout.planDirs.flatMap((slug) =>
+    openWorkspaceProseFiles(join(plansDir, slug)),
+  );
+  for (const milestone of layout.milestones) {
+    const milestoneDir = join(plansDir, milestone.slug);
+    const milestonePath = join(milestoneDir, MILESTONE_FILE);
+    if (isDoneStatus(parseStatusHeader(readFileSync(milestonePath, 'utf8')))) {
+      continue;
+    }
+    files.push(milestonePath);
+    for (const member of milestone.memberDirs) {
+      files.push(...openWorkspaceProseFiles(join(milestoneDir, member)));
+    }
+  }
+  return files.sort();
+}
+
+/**
+ * Runs `checkProse` over each of `files`, passing the path relative to `root`, and keeps only
+ * the findings at `error` level, unchanged, so each keeps its own rule id.
+ */
+export function checkPlanProse(
+  root: string,
+  files: string[],
+  checkProse: ProseChecker,
+): Report {
+  const report = emptyReport();
+  for (const file of files) {
+    const found = checkProse(relative(root, file), readFileSync(file, 'utf8'));
+    report.findings.push(
+      ...found.findings.filter((finding) => finding.level === 'error'),
+    );
+  }
+  return report;
+}
+
+/** True when a status cell reads DROPPED, with or without its parenthetical. */
+function isDroppedStatus(status: string | null): boolean {
+  return status !== null && /^DROPPED\b/.test(status);
+}
+
+/** Phase numbers that can reach `start` by following `dependenciesByPhase`, never `start` itself unless it sits on a cycle. */
+function ancestorsOf(
+  start: number,
+  dependenciesByPhase: Map<number, number[]>,
+): Set<number> {
+  const seen = new Set<number>();
+  const stack = [...(dependenciesByPhase.get(start) ?? [])];
+  while (stack.length > 0) {
+    const next = stack.pop();
+    if (next === undefined || seen.has(next)) continue;
+    seen.add(next);
+    stack.push(...(dependenciesByPhase.get(next) ?? []));
+  }
+  return seen;
+}
+
+/** The step files both phases name, in the first phase's order. */
+function sharedStepFiles(
+  firstFiles: string[],
+  secondFiles: string[],
+): string[] {
+  return firstFiles.filter((file) => secondFiles.includes(file));
+}
+
+/** True when two roots are equal or one is a whole-segment prefix of the other. */
+function rootsOverlap(firstRoot: string, secondRoot: string): boolean {
+  return (
+    firstRoot === secondRoot ||
+    firstRoot.startsWith(`${secondRoot}/`) ||
+    secondRoot.startsWith(`${firstRoot}/`)
+  );
+}
+
+/** Reports a `**Domain:**` line with no backticked root, and any root with a glob character. */
+function reportInvalidDomainRoots(
+  phase: RoadmapPhase,
+  roots: string[] | null,
+  fail: (msg: string) => void,
+): void {
+  if (roots?.length === 0) {
+    fail(
+      `phase ${phase.number} (${phase.subplan}) has a **Domain:** line with no backticked root, name each root in backticks or drop the line`,
+    );
+  }
+  for (const root of roots ?? []) {
+    if (!GLOB_CHARS.test(root)) continue;
+    fail(
+      `phase ${phase.number} Domain root \`${root}\` contains a glob character, name a directory or file path`,
+    );
+  }
+}
+
+/** Splits a markdown table row into trimmed cells, dropping the outer pipes. */
+function splitTableRow(line: string): string[] {
+  const cells = line.split('|').map((cell) => cell.trim());
+  if (cells[0] === '') cells.shift();
+  if (cells[cells.length - 1] === '') cells.pop();
+  return cells;
+}
+
+/** The data rows of the table in `lines`, past its header and separator rows. */
+function tableRows(lines: string[]): string[][] {
+  return lines
+    .filter((line) => line.trim().startsWith('|'))
+    .slice(TABLE_PREAMBLE_ROWS)
+    .map(splitTableRow);
+}
+
+function unwrapBackticks(value: string): string {
+  return value.replace(/^`([^`]*)`$/, '$1').trim();
+}
+
+function backtickedTokens(value: string): string[] {
+  return [...value.matchAll(/`([^`]+)`/g)].map((match) =>
+    (match[1] ?? '').trim(),
+  );
+}
+
+/** The bullet text of each `- ` line in `lines`. */
+function bulletsOf(lines: string[]): string[] {
+  return lines
+    .map((line) => line.match(/^\s*-\s+(.*)$/)?.[1]?.trim())
+    .filter((text): text is string => text !== undefined && text !== '');
+}
+
+function parseGate(bullet: string): MilestoneGate {
+  const [id = '', stateCell = '', kind = '', subject = '', blocksCell = ''] =
+    bullet.split('·').map((part) => part.trim());
+  return {
+    id,
+    state: stateCell.match(/^[A-Z]+/)?.[0] ?? stateCell,
+    kind,
+    subject,
+    blocks: unwrapBackticks(blocksCell.replace(/^blocks\s+/, '')),
+  };
+}
+
+/** The step field a `- <Name>: ...` line opens, or undefined when the line opens none. */
+function stepFieldName(line: string): string | undefined {
+  return STEP_FIELD_NAMES.find((name) =>
+    new RegExp(`^-\\s+${name}:`).test(line),
+  );
+}
+
+/** Reads the `Items`/`Seam`/`Close`/`Needs`/`Uses` lines of one step, joining indented continuations. */
+function stepFields(lines: string[]): Map<string, string> {
+  const fields = new Map<string, string>();
+  let current: string | null = null;
+  for (const line of lines) {
+    const name = stepFieldName(line);
+    if (name !== undefined) {
+      current = name;
+      fields.set(name, line.slice(line.indexOf(':') + 1).trim());
+    } else if (current !== null && /^\s+\S/.test(line)) {
+      fields.set(current, `${fields.get(current) ?? ''} ${line.trim()}`);
+    } else current = null;
+  }
+  return fields;
+}
+
+function parseStep(
+  slug: string,
+  status: string,
+  line: number,
+  body: string[],
+): MilestoneStep {
+  const fields = stepFields(body);
+  const items = fields.get('Items');
+  const needs = fields.get('Needs');
+  const close = fields.get('Close');
+  return {
+    slug,
+    status,
+    items: items === undefined ? null : backtickedTokens(items),
+    seam: fields.get('Seam') ?? null,
+    close: close === undefined ? null : unwrapBackticks(close),
+    needs:
+      needs === undefined
+        ? []
+        : needs
+            .split(',')
+            .map((id) => unwrapBackticks(id.trim()))
+            .filter((id) => id !== '' && id !== 'none'),
+    uses: [
+      ...(fields.get('Uses') ?? '').matchAll(/`([^`]+)`\s+holds\s+`([^`]+)`/g),
+    ].map((match) => ({
+      item: (match[1] ?? '').trim(),
+      resource: (match[2] ?? '').trim(),
+    })),
+    line,
+  };
+}
+
+/**
+ * Splits a `MILESTONE.md` into the lines under each `## ` heading and, under `## Steps`, one
+ * `StepSection` per `### Step:` heading. A `###` heading that is not a step ends the step above it.
+ */
+function scanMilestoneSections(markdown: string): MilestoneSections {
+  const sections = new Map<string, string[]>();
+  const steps: StepSection[] = [];
+  let section: string | null = null;
+  let step: StepSection | null = null;
+  markdown.split('\n').forEach((line, index) => {
+    if (/^## \S/.test(line)) {
+      step = null;
+      section = line.slice('## '.length).trim();
+      sections.set(section, []);
+      return;
+    }
+    if (section !== 'Steps') {
+      if (section !== null) sections.get(section)?.push(line);
+      return;
+    }
+    const heading = line.match(STEP_HEADING);
+    if (heading) {
+      step = {
+        slug: (heading[1] ?? '').trim(),
+        status: heading[2] ?? '',
+        line: index + 1,
+        body: [],
+      };
+      steps.push(step);
+    } else if (/^###\s/.test(line)) step = null;
+    else step?.body.push(line);
+  });
+  return { sections, steps };
+}
+
+/** A status cell with any trailing parenthetical dropped, so `DONE (2026-11-19)` reads `DONE`. */
+function statusBase(cell: string): string {
+  return cell.replace(/\s*\(.*\)\s*$/, '').trim();
+}
+
+/**
+ * Resolves a `<member>/<phase-slug>` reference. The member must be a row of the `## Members`
+ * table and the slug one of that member's phases, so one slug under two members is two phases.
+ * `key` is the `<member>/<phase-slug>` identity the checks compare phases by.
+ */
+function resolveItem(
+  reference: string,
+  milestone: Milestone,
+  members: MemberPlans,
+): ItemResolution {
+  const separator = reference.indexOf('/');
+  if (separator <= 0 || separator === reference.length - 1) {
+    return { kind: 'malformed' };
+  }
+  const member = reference.slice(0, separator);
+  const slug = reference.slice(separator + 1);
+  if (!milestone.members.some((row) => row.name === member)) {
+    return { kind: 'unknown-member', member };
+  }
+  const phase = (members[member] ?? []).find(
+    (candidate) => candidate.slug === slug,
+  );
+  if (phase === undefined) return { kind: 'unknown-phase', member, slug };
+  return { kind: 'phase', key: `${member}/${slug}`, phase };
+}
+
+/** Why a reference did not resolve, as the tail of a finding message. */
+function unresolvedReason(
+  reference: string,
+  resolution: Exclude<ItemResolution, { kind: 'phase' }>,
+): string {
+  switch (resolution.kind) {
+    case 'malformed':
+      return `\`${reference}\` is not a \`<member>/<phase-slug>\` reference`;
+    case 'unknown-member':
+      return `\`${reference}\` names member \`${resolution.member}\`, which is not in the ## Members table`;
+    case 'unknown-phase':
+      return `\`${reference}\` names phase \`${resolution.slug}\`, which member \`${resolution.member}\` does not have`;
+    default: {
+      const unhandled: never = resolution;
+      return unhandled;
+    }
+  }
+}
+
+/** The items of `step` that resolve to a member phase, in file order. Unresolved items are check 1's. */
+function resolvedItems(
+  step: MilestoneStep,
+  milestone: Milestone,
+  members: MemberPlans,
+): ResolvedItem[] {
+  return (step.items ?? []).flatMap((reference) => {
+    const resolution = resolveItem(reference, milestone, members);
+    return resolution.kind === 'phase'
+      ? [{ key: resolution.key, phase: resolution.phase }]
+      : [];
+  });
+}
+
+/** An error-level finding on `MILESTONE.md`. */
+function milestoneError(
+  rule: string,
+  file: string,
+  line: number | null,
+  msg: string,
+): Report['findings'][number] {
+  return { rule, level: 'error', file, line, msg };
+}
+
+/** Each overlapping pair of roots between two root lists, as `[first, second]`. */
+function overlappingRoots(
+  firstRoots: string[],
+  secondRoots: string[],
+): Array<[string, string]> {
+  const pairs: Array<[string, string]> = [];
+  for (const firstRoot of firstRoots) {
+    for (const secondRoot of secondRoots) {
+      if (rootsOverlap(firstRoot, secondRoot)) {
+        pairs.push([firstRoot, secondRoot]);
+      }
+    }
+  }
+  return pairs;
+}
+
+/** One message per overlapping root pair of two items in a step, none when either has no `Domain`. */
+function itemPairDomainProblems(
+  first: ResolvedItem,
+  second: ResolvedItem,
+): string[] {
+  if (first.phase.domain === null || second.phase.domain === null) return [];
+  return overlappingRoots(first.phase.domain, second.phase.domain).map(
+    ([firstRoot, secondRoot]) =>
+      `items \`${first.key}\` and \`${second.key}\` share a step, but their Domain roots overlap: \`${firstRoot}\` and \`${secondRoot}\`, mark both worktree or move one to another step`,
+  );
+}
+
+function namesBacktickedPath(text: string): boolean {
+  const spanRe = /`([^`]+)`/g;
+  let match: RegExpExecArray | null;
+  while ((match = spanRe.exec(text))) {
+    const span = match[1] ?? '';
+    if (span.includes('/')) return true;
+    if (TEST_PATH_SUFFIXES.some((suffix) => span.endsWith(suffix))) return true;
+  }
+  return false;
+}
+
+/** The top-level bullets under `## Review Focus`, each carrying its wrapped continuation lines. */
+function collectReviewFocusItems(
+  lines: string[],
+  start: number,
+): ReviewFocusItem[] {
+  const items: ReviewFocusItem[] = [];
+  for (let index = start + 1; index < lines.length; index += 1) {
+    const line = lines[index] ?? '';
+    if (/^##\s/.test(line)) break;
+    if (/^[-*]\s/.test(line)) {
+      items.push({ line: index + 1, text: line });
+    } else if (items.length > 0 && /^\s+\S/.test(line)) {
+      const last = items[items.length - 1];
+      if (last) last.text = `${last.text}\n${line}`;
+    }
+  }
+  return items;
+}
+
+/** True when a `**Status:**` header value, parsed by `parseStatusHeader`, reads DONE. */
+function isDoneStatus(status: string | null): boolean {
+  return status !== null && /^DONE\b/.test(status);
 }
 
 /** True when a phase status is terminal, DONE or DROPPED, so its paths are no longer checked. */
@@ -1903,29 +2052,6 @@ function listSubdirectories(dir: string): string[] {
   } catch {
     return [];
   }
-}
-
-type Finding = Report['findings'][number];
-
-const ROADMAP_FILE = 'ROADMAP.md';
-const MILESTONE_FILE = 'MILESTONE.md';
-const PLAN_FILE = 'PLAN.md';
-const PHASE_FILE = /^phase-.*\.md$/;
-/** A sub-plan filename whose `<slug>` group is the phase slug a milestone item names. */
-const PHASE_FILE_SLUG = /^phase-\d+-(.+)\.md$/;
-
-/** What a phase file's header says, as its ROADMAP checks and the milestone checks read it. */
-interface SubplanFacts {
-  status: string | null;
-  domain: string[] | null;
-  signals: string[];
-  stepFiles: string[];
-}
-
-/** One plan workspace's findings, and its ROADMAP phases in the shape the milestone checks read. */
-interface WorkspaceLint {
-  findings: Finding[];
-  phases: MemberPhase[];
 }
 
 /**
@@ -2070,18 +2196,6 @@ function lintPlanWorkspace(
   return { findings, phases: memberPhasesOf(roadmapMarkdown, facts) };
 }
 
-/** A milestone directory and the names of its subdirectories that hold `ROADMAP.md`. */
-interface MilestoneLayout {
-  slug: string;
-  memberDirs: string[];
-}
-
-/** The directories directly under `.claude/plans/`, split into ordinary plans and milestones. */
-interface PlansLayout {
-  planDirs: string[];
-  milestones: MilestoneLayout[];
-}
-
 /**
  * Reads `.claude/plans/` two levels deep. A directory holding `MILESTONE.md` is a milestone, and
  * each of its subdirectories holding `ROADMAP.md` is a member. A member's own subdirectories are
@@ -2107,13 +2221,14 @@ function discoverPlans(plansDir: string): PlansLayout {
 
 /** Every directory a plan or an impact map may live in, relative to `.claude/plans/`. */
 function workspaceHomes(layout: PlansLayout): string[] {
-  return [
-    ...layout.planDirs,
-    ...layout.milestones.flatMap((milestone) => [
-      milestone.slug,
-      ...milestone.memberDirs.map((member) => join(milestone.slug, member)),
-    ]),
-  ];
+  const homes = [...layout.planDirs];
+  for (const milestone of layout.milestones) {
+    homes.push(milestone.slug);
+    for (const member of milestone.memberDirs) {
+      homes.push(join(milestone.slug, member));
+    }
+  }
+  return homes;
 }
 
 /** The three discovery errors: a milestone holding `ROADMAP.md`, and a member table out of step with the directories. */
@@ -2164,29 +2279,6 @@ function milestoneDiscoveryErrors(
   return findings;
 }
 
-/** The sixteen per-milestone checks, in check order. */
-const MILESTONE_CHECKS: Array<
-  (file: string, milestone: Milestone, members: MemberPlans) => Report
-> = [
-  checkMilestoneUnknownItems,
-  checkMilestoneDuplicatePhaseSlugs,
-  checkMilestonePhaseInTwoSteps,
-  checkMilestoneStepDoneEarly,
-  checkMilestoneStepTodoLate,
-  checkMilestoneOneOpenStep,
-  checkMilestoneOpenGates,
-  checkMilestoneNeedsMatchBlocks,
-  checkMilestoneBarRecorded,
-  checkMilestoneItemDomains,
-  checkMilestoneHeldPathOverlap,
-  checkMilestoneLiveItems,
-  checkMilestoneResources,
-  checkMilestoneOwnerItems,
-  checkMilestoneContracts,
-  checkMilestoneUnscheduledPhases,
-  checkMilestoneHorizonWritten,
-];
-
 /**
  * Lints one milestone: its discovery errors, every member as a plan, then the seventeen milestone
  * checks over the members' phases. A `DONE` milestone skips path checks for every member.
@@ -2221,25 +2313,11 @@ function lintMilestone(
   }
 
   const file = relative(root, milestonePath);
-  for (const check of MILESTONE_CHECKS) {
+  for (const check of milestoneChecks) {
     findings.push(...check(file, milestone, members).findings);
   }
   return findings;
 }
-
-/**
- * One line per gate blocking `step`, as `G<n> · <state> · blocks <step>` in gate order, or a
- * single `no gates block <step>` line when none does.
- */
-export function formatGateLines(milestone: Milestone, step: string): string[] {
-  const lines = milestone.gates
-    .filter((gate) => gate.blocks === step)
-    .map((gate) => `${gate.id} · ${gate.state} · blocks ${step}`);
-  return lines.length > 0 ? lines : [`no gates block ${step}`];
-}
-
-/** Exit code for a malformed `--gates` call or an unreadable milestone, apart from lint's 0 and 1. */
-const USAGE_ERROR_EXIT_CODE = 2;
 
 /** The `--gates <milestone-dir> <step>` mode: prints the gate lines and exits. */
 function runGates(args: string[]): never {
@@ -2259,30 +2337,6 @@ function runGates(args: string[]): never {
   const lines = formatGateLines(parseMilestone(markdown), step);
   process.stdout.write(`${lines.join('\n')}\n`);
   process.exit(0);
-}
-
-/** The signature of `prose-lint`'s `checkProse`, the checker `plan-lint` runs over plan prose. */
-export type ProseChecker = (file: string, markdown: string) => Report;
-
-/**
- * Imports `prose-lint.mjs` from `scriptsDir` and returns its `checkProse`. Returns `null` when
- * the file is missing, fails to import, or exports no `checkProse` function, so a repo without
- * the prose plugin loses only this check.
- */
-export async function loadProseChecker(
-  scriptsDir: string,
-): Promise<ProseChecker | null> {
-  const path = join(scriptsDir, 'prose-lint.mjs');
-  if (!existsSync(path)) return null;
-  try {
-    const loaded: unknown = await import(pathToFileURL(path).href);
-    const checkProse = (loaded as { checkProse?: unknown }).checkProse;
-    return typeof checkProse === 'function'
-      ? (checkProse as ProseChecker)
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 /** The plan files of one workspace that carry prose still being written: PLAN, ROADMAP, and open phases. */
@@ -2306,50 +2360,6 @@ function openWorkspaceProseFiles(workspaceDir: string): string[] {
     }
   }
   return files;
-}
-
-/**
- * The sorted absolute paths `plan-lint` runs the prose checker over: `PLAN.md`, `ROADMAP.md`,
- * and each non-closed phase file of every workspace whose ROADMAP is not archived, plus the
- * `MILESTONE.md` of each milestone not `DONE`. Every member of a `DONE` milestone is skipped.
- * Nothing below a workspace's own directory is read, so `imports/` and `reports/` stay out.
- */
-export function proseLintFiles(plansDir: string): string[] {
-  const layout = discoverPlans(plansDir);
-  const files = layout.planDirs.flatMap((slug) =>
-    openWorkspaceProseFiles(join(plansDir, slug)),
-  );
-  for (const milestone of layout.milestones) {
-    const milestoneDir = join(plansDir, milestone.slug);
-    const milestonePath = join(milestoneDir, MILESTONE_FILE);
-    if (isDoneStatus(parseStatusHeader(readFileSync(milestonePath, 'utf8')))) {
-      continue;
-    }
-    files.push(milestonePath);
-    for (const member of milestone.memberDirs) {
-      files.push(...openWorkspaceProseFiles(join(milestoneDir, member)));
-    }
-  }
-  return files.sort();
-}
-
-/**
- * Runs `checkProse` over each of `files`, passing the path relative to `root`, and keeps only
- * the findings at `error` level, unchanged, so each keeps its own rule id.
- */
-export function checkPlanProse(
-  root: string,
-  files: string[],
-  checkProse: ProseChecker,
-): Report {
-  const report = emptyReport();
-  for (const file of files) {
-    const found = checkProse(relative(root, file), readFileSync(file, 'utf8'));
-    report.findings.push(
-      ...found.findings.filter((finding) => finding.level === 'error'),
-    );
-  }
-  return report;
 }
 
 async function main(): Promise<void> {

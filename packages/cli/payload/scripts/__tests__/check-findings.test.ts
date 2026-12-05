@@ -46,6 +46,28 @@ function block(
   return `### ${id} A title\n\n${lines.join('\n')}\n`;
 }
 
+function runAsync(args: string[], cwd?: string) {
+  const env = { ...process.env };
+  delete env.NODE_PATH;
+  return new Promise<{ status: number; stdout: string; stderr: string }>(
+    (resolve) => {
+      execFile(
+        process.execPath,
+        [SCRIPT, ...args],
+        { encoding: 'utf8', env, cwd },
+        (error, stdout, stderr) => {
+          const code = error && typeof error.code === 'number' ? error.code : 0;
+          resolve({ status: code, stdout, stderr });
+        },
+      );
+    },
+  );
+}
+
+function verify(path: string) {
+  return runAsync(['--destinations', DESTINATIONS, '--verify-urls', path]);
+}
+
 describe('check-findings.mjs (real execution)', () => {
   let dir: string;
 
@@ -416,24 +438,6 @@ describe('checkCovers', () => {
   );
 });
 
-function runAsync(args: string[], cwd?: string) {
-  const env = { ...process.env };
-  delete env.NODE_PATH;
-  return new Promise<{ status: number; stdout: string; stderr: string }>(
-    (resolve) => {
-      execFile(
-        process.execPath,
-        [SCRIPT, ...args],
-        { encoding: 'utf8', env, cwd },
-        (error, stdout, stderr) => {
-          const code = error && typeof error.code === 'number' ? error.code : 0;
-          resolve({ status: code, stdout, stderr });
-        },
-      );
-    },
-  );
-}
-
 describe('check-findings.mjs --verify-urls', () => {
   const PAGE =
     '<html><head><style>.x{color:red}</style><script>var q = "hidden words";</script></head>' +
@@ -616,10 +620,6 @@ describe('check-findings.mjs --verify-urls', () => {
       response.setHeader('content-type', contentType);
       response.end(body);
     });
-  }
-
-  function verify(path: string) {
-    return runAsync(['--destinations', DESTINATIONS, '--verify-urls', path]);
   }
 
   it('finds a table-row quote with escaped quotes in a text/plain page', async () => {

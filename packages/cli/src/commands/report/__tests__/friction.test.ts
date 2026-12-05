@@ -11,10 +11,103 @@ import {
 } from '../friction.js';
 import type { FrictionReport } from '../friction.js';
 
+const dirs: string[] = [];
+
+const ORCHESTRATE_CHECK =
+  "cd /Users/devin/Projects/houserules && git status --short | grep '^ T\\|^T '";
+
 function corpusFrom(text: string, file = 'session.jsonl') {
   const corpus = emptyCorpus(['slug']);
   ingestTranscript(corpus, file, text);
   return corpus;
+}
+
+function installWith(modules: string[] | null): string {
+  const root = mkdtempSync(join(tmpdir(), 'trim-installed-'));
+  dirs.push(root);
+  if (modules) {
+    mkdirSync(join(root, '.claude'));
+    writeFileSync(
+      join(root, '.claude', 'houserules.manifest.json'),
+      JSON.stringify({
+        kitVersion: '0.0.0',
+        installedAt: '2026-01-01',
+        modules,
+        files: {},
+      }),
+    );
+  }
+  return root;
+}
+
+function countOf(
+  report: FrictionReport,
+  signature: string,
+): { main: number; subagent: number } | undefined {
+  return report.zshErrors?.find((row) => row.signature === signature);
+}
+
+function bashCorpus(command: string, times: number) {
+  const content = Array.from({ length: times }, (_, index) => ({
+    type: 'tool_use',
+    id: `tu-${index}`,
+    name: 'Bash',
+    input: { command },
+  }));
+  return corpusFrom(
+    JSON.stringify({
+      type: 'assistant',
+      sessionId: 'repeat-session',
+      message: { role: 'assistant', content },
+    }),
+  );
+}
+
+function useAndResult(
+  id: string,
+  name: string,
+  content: string,
+  session = 'sizes-session',
+): string[] {
+  return [
+    JSON.stringify({
+      type: 'assistant',
+      sessionId: session,
+      message: {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id, name, input: { command: 'x' } }],
+      },
+    }),
+    JSON.stringify({
+      type: 'user',
+      sessionId: session,
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: id, content }],
+      },
+    }),
+  ];
+}
+
+function mainTurns(
+  count: number,
+  cacheRead: number,
+  session = 'chain-session-01',
+): string {
+  const line = JSON.stringify({
+    type: 'assistant',
+    sessionId: session,
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'x' }],
+      usage: {
+        input_tokens: 1,
+        output_tokens: 1,
+        cache_read_input_tokens: cacheRead,
+      },
+    },
+  });
+  return Array.from({ length: count }, () => line).join('\n');
 }
 
 describe('computeFriction', () => {
@@ -343,25 +436,6 @@ describe('computeFriction', () => {
   });
 });
 
-function bashCorpus(command: string, times: number) {
-  const content = Array.from({ length: times }, (_, index) => ({
-    type: 'tool_use',
-    id: `tu-${index}`,
-    name: 'Bash',
-    input: { command },
-  }));
-  return corpusFrom(
-    JSON.stringify({
-      type: 'assistant',
-      sessionId: 'repeat-session',
-      message: { role: 'assistant', content },
-    }),
-  );
-}
-
-const ORCHESTRATE_CHECK =
-  "cd /Users/devin/Projects/houserules && git status --short | grep '^ T\\|^T '";
-
 describe('isReadOnlyGitCheck', () => {
   it.each([
     { command: ORCHESTRATE_CHECK, expected: true },
@@ -447,32 +521,6 @@ describe('renderFriction', () => {
     ]);
   });
 });
-
-function useAndResult(
-  id: string,
-  name: string,
-  content: string,
-  session = 'sizes-session',
-): string[] {
-  return [
-    JSON.stringify({
-      type: 'assistant',
-      sessionId: session,
-      message: {
-        role: 'assistant',
-        content: [{ type: 'tool_use', id, name, input: { command: 'x' } }],
-      },
-    }),
-    JSON.stringify({
-      type: 'user',
-      sessionId: session,
-      message: {
-        role: 'user',
-        content: [{ type: 'tool_result', tool_use_id: id, content }],
-      },
-    }),
-  ];
-}
 
 describe('computeFriction toolResultSizes', () => {
   it('tallies Read and Bash results with bytes and over-cap counts', () => {
@@ -595,28 +643,9 @@ describe('renderFriction result sizes', () => {
 });
 
 describe('readTrimInstalled', () => {
-  const dirs: string[] = [];
   afterEach(() => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true });
   });
-
-  function installWith(modules: string[] | null): string {
-    const root = mkdtempSync(join(tmpdir(), 'trim-installed-'));
-    dirs.push(root);
-    if (modules) {
-      mkdirSync(join(root, '.claude'));
-      writeFileSync(
-        join(root, '.claude', 'houserules.manifest.json'),
-        JSON.stringify({
-          kitVersion: '0.0.0',
-          installedAt: '2026-01-01',
-          modules,
-          files: {},
-        }),
-      );
-    }
-    return root;
-  }
 
   it('is true when the manifest records the module', () => {
     expect(readTrimInstalled(installWith(['core', 'tool-output-trim']))).toBe(
@@ -642,27 +671,6 @@ describe('readTrimInstalled', () => {
     expect(readTrimInstalled(root)).toBe(true);
   });
 });
-
-function mainTurns(
-  count: number,
-  cacheRead: number,
-  session = 'chain-session-01',
-): string {
-  const line = JSON.stringify({
-    type: 'assistant',
-    sessionId: session,
-    message: {
-      role: 'assistant',
-      content: [{ type: 'text', text: 'x' }],
-      usage: {
-        input_tokens: 1,
-        output_tokens: 1,
-        cache_read_input_tokens: cacheRead,
-      },
-    },
-  });
-  return Array.from({ length: count }, () => line).join('\n');
-}
 
 describe('computeFriction longChainSessions', () => {
   it('flags 50 turns each at 300,001 cache read', () => {
@@ -741,13 +749,6 @@ describe('renderFriction long chains', () => {
 });
 
 describe('computeFriction zshErrors', () => {
-  function countOf(
-    report: FrictionReport,
-    signature: string,
-  ): { main: number; subagent: number } | undefined {
-    return report.zshErrors?.find((row) => row.signature === signature);
-  }
-
   it('counts a Bash result holding a signature whatever its exit', () => {
     const corpus = corpusFrom(
       useAndResult('b1', 'Bash', 'zsh: no matches found: *.zz').join('\n'),

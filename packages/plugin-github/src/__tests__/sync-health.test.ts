@@ -10,12 +10,17 @@ import { checkSyncHealth } from '../sync-health.js';
 
 let root: string;
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'sync-health-'));
+const OK = formatPushOutcome({
+  at: '2026-11-18T10:00:00.000Z',
+  exitCode: 0,
+  error: null,
+  pending: { backlog: 0, decisions: 2 },
 });
-
-afterEach(() => {
-  rmSync(root, { recursive: true, force: true });
+const FAILED = formatPushOutcome({
+  at: '2026-11-18T11:00:00.000Z',
+  exitCode: 1,
+  error: 'gh: HTTP 401',
+  pending: { backlog: 3, decisions: 4 },
 });
 
 function ctxFor(houseConfig: unknown = null): Ctx {
@@ -32,17 +37,12 @@ function writeLog(text: string): void {
   writeFileSync(join(root, '.claude/state/projects-sync.log'), text);
 }
 
-const OK = formatPushOutcome({
-  at: '2026-11-18T10:00:00.000Z',
-  exitCode: 0,
-  error: null,
-  pending: { backlog: 0, decisions: 2 },
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'sync-health-'));
 });
-const FAILED = formatPushOutcome({
-  at: '2026-11-18T11:00:00.000Z',
-  exitCode: 1,
-  error: 'gh: HTTP 401',
-  pending: { backlog: 3, decisions: 4 },
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
 });
 
 describe('checkSyncHealth', () => {

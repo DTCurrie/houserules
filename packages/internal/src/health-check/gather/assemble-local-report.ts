@@ -30,11 +30,26 @@ const FLAGS = [
   'date',
   'older-than',
 ];
-type Json = Record<string, unknown>;
 
-function isJson(value: unknown): value is Json {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+const opts: Record<string, string> = {};
+const NUMBER_WORDS = [
+  'zero',
+  'one',
+  'two',
+  'three',
+  'four',
+  'five',
+  'six',
+  'seven',
+  'eight',
+  'nine',
+  'ten',
+];
+
+const projects: Project[] = [];
+
+const lines: string[] = [];
+type Json = Record<string, unknown>;
 
 /** The parsed manifest fields the report reads. */
 interface Manifest {
@@ -54,55 +69,13 @@ interface Project {
   turns: number;
 }
 
-const opts: Record<string, string> = {};
-{
-  const argv = process.argv.slice(2);
-  for (let i = 0; i < argv.length; i += 2) {
-    const arg = argv[i];
-    const name = arg?.startsWith('--') ? arg.slice(2) : null;
-    if (name === null || !FLAGS.includes(name) || argv[i + 1] === undefined) {
-      console.error(`assemble-local-report: bad argument ${argv[i]}\n${USAGE}`);
-      process.exit(2);
-    }
-    opts[name] = argv[i + 1]!;
-  }
-  const missing = FLAGS.filter((f) => !opts[f]);
-  if (missing.length) {
-    console.error(
-      `assemble-local-report: missing --${missing.join(', --')}\n${USAGE}`,
-    );
-    process.exit(2);
-  }
+function isJson(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 // Every flag is present: the missing-flag check above exits otherwise.
 function optionValue(name: string): string {
   return opts[name]!;
 }
-const reportsDir = resolve(optionValue('reports'));
-const outPath = resolve(optionValue('out'));
-const projectsRoot = resolve(optionValue('projects-root'));
-const REPOS = optionValue('repos').split(',').filter(Boolean);
-const CLI_VERSION = optionValue('cli-version');
-const REPORT_CLI = `${CLI_VERSION} (this repo's build)`;
-const NOTE_DATE = optionValue('date');
-const OLDER_THAN = optionValue('older-than');
-const NUMBER_WORDS = [
-  'zero',
-  'one',
-  'two',
-  'three',
-  'four',
-  'five',
-  'six',
-  'seven',
-  'eight',
-  'nine',
-  'ten',
-];
-const countWord = NUMBER_WORDS[REPOS.length] ?? String(REPOS.length);
-
-const home = homedir();
-const user = userInfo().username;
 function mask(s: string): string {
   return s
     .split(home)
@@ -129,10 +102,6 @@ function verLt(a: string, b: string): boolean {
   }
   return false;
 }
-
-const latest = execFileSync('npm', ['view', '@houserules/cli', 'version'], {
-  encoding: 'utf8',
-}).trim();
 
 function hooksOf(settings: unknown): string[] {
   const out: string[] = [];
@@ -170,6 +139,13 @@ function installedPackages(root: string): string[] {
     });
 }
 
+function findLockfileManager(root: string): string | null {
+  if (existsSync(join(root, 'pnpm-lock.yaml'))) return 'pnpm';
+  if (existsSync(join(root, 'yarn.lock'))) return 'yarn';
+  if (existsSync(join(root, 'package-lock.json'))) return 'npm';
+  return null;
+}
+
 function installInfo(root: string): {
   style: string | null;
   packages: string | null;
@@ -181,13 +157,7 @@ function installInfo(root: string): {
     const deps = pkg?.[field];
     return isJson(deps) ? deps['@houserules/cli'] : undefined;
   }
-  const pm = existsSync(join(root, 'pnpm-lock.yaml'))
-    ? 'pnpm'
-    : existsSync(join(root, 'yarn.lock'))
-      ? 'yarn'
-      : existsSync(join(root, 'package-lock.json'))
-        ? 'npm'
-        : null;
+  const pm = findLockfileManager(root);
   let style: string | null = null;
   if (depOf('devDependencies')) {
     style = `devDependency in package.json${pm ? ` (${pm})` : ''}`;
@@ -231,8 +201,41 @@ function asManifest(value: unknown): Manifest | null {
     modules: value.modules.map(String),
   };
 }
+{
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i += 2) {
+    const arg = argv[i];
+    const name = arg?.startsWith('--') ? arg.slice(2) : null;
+    if (name === null || !FLAGS.includes(name) || argv[i + 1] === undefined) {
+      console.error(`assemble-local-report: bad argument ${argv[i]}\n${USAGE}`);
+      process.exit(2);
+    }
+    opts[name] = argv[i + 1]!;
+  }
+  const missing = FLAGS.filter((f) => !opts[f]);
+  if (missing.length) {
+    console.error(
+      `assemble-local-report: missing --${missing.join(', --')}\n${USAGE}`,
+    );
+    process.exit(2);
+  }
+}
+const reportsDir = resolve(optionValue('reports'));
+const outPath = resolve(optionValue('out'));
+const projectsRoot = resolve(optionValue('projects-root'));
+const REPOS = optionValue('repos').split(',').filter(Boolean);
+const CLI_VERSION = optionValue('cli-version');
+const REPORT_CLI = `${CLI_VERSION} (this repo's build)`;
+const NOTE_DATE = optionValue('date');
+const OLDER_THAN = optionValue('older-than');
+const countWord = NUMBER_WORDS[REPOS.length] ?? String(REPOS.length);
 
-const projects: Project[] = [];
+const home = homedir();
+const user = userInfo().username;
+
+const latest = execFileSync('npm', ['view', '@houserules/cli', 'version'], {
+  encoding: 'utf8',
+}).trim();
 for (const repo of REPOS) {
   const root = join(projectsRoot, repo);
   const rawFile = join(reportsDir, `local-report-${repo}.txt`);
@@ -262,8 +265,6 @@ for (const repo of REPOS) {
     turns,
   });
 }
-
-const lines: string[] = [];
 lines.push(`# houserules usage report, local installs: ${NOTE_DATE}`, '');
 lines.push(
   '> **Redacted.** These outputs follow the same policy as `houserules report --export`. In the `bash retries` and `denials` lists, each command is reduced to its name (`cat`, `git switch`, `python3`; `(assignment)` for a leading `VAR=…`), and arguments, paths, IDs and file contents are removed. Snippets from tools other than Bash are replaced with `[redacted]`. Usernames in paths are masked (`~/…`, `-Users-<user>-…`). Counts, session ID prefixes, hook names, skill names, and repo-relative rule file paths are kept.',

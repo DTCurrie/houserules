@@ -9,6 +9,38 @@ import { runScript } from '#test/run';
 const SCRIPT = '.claude/scripts/test-config.mjs';
 const PLUGIN_DIR = fileURLToPath(new URL('../../..', import.meta.url));
 
+const TOOLKIT_CONFIG = [
+  "import { svelte } from '@sveltejs/vite-plugin-svelte';",
+  'expect.requireAssertions();',
+  'export default {',
+  '  plugins: [svelte()],',
+  "  test: { projects: [{ test: { name: 'client' } }] },",
+  '};',
+  '',
+].join('\n');
+
+const TOWER_PUSH_CONFIG = [
+  "import { sveltekit } from '@sveltejs/kit/vite';",
+  "import { svelteTesting } from '@testing-library/svelte/vite';",
+  'expect.requireAssertions();',
+  'export default {',
+  '  plugins: [sveltekit()],',
+  '  test: {',
+  '    projects: [',
+  "      { test: { name: 'server', environment: 'node' } },",
+  '      {',
+  '        plugins: [svelteTesting()],',
+  "        test: { name: 'client', environment: 'jsdom' },",
+  '      },',
+  '    ],',
+  '  },',
+  '};',
+  '',
+].join('\n');
+
+const LAYOUT_SSR_OFF = 'export const ssr = false;\n';
+const LAYOUT_SSR_ON = 'export const ssr = true;\n';
+
 function stage(guides?: string[]): string {
   return useInstalledRepo('pnpm-monorepo', {
     modules: 'testing/testing',
@@ -145,38 +177,6 @@ describe('test-config.mjs typecheck-enabled', () => {
     expect(r.stdout).not.toContain('testing-typescript/typecheck-enabled');
   });
 });
-
-const TOOLKIT_CONFIG = [
-  "import { svelte } from '@sveltejs/vite-plugin-svelte';",
-  'expect.requireAssertions();',
-  'export default {',
-  '  plugins: [svelte()],',
-  "  test: { projects: [{ test: { name: 'client' } }] },",
-  '};',
-  '',
-].join('\n');
-
-const TOWER_PUSH_CONFIG = [
-  "import { sveltekit } from '@sveltejs/kit/vite';",
-  "import { svelteTesting } from '@testing-library/svelte/vite';",
-  'expect.requireAssertions();',
-  'export default {',
-  '  plugins: [sveltekit()],',
-  '  test: {',
-  '    projects: [',
-  "      { test: { name: 'server', environment: 'node' } },",
-  '      {',
-  '        plugins: [svelteTesting()],',
-  "        test: { name: 'client', environment: 'jsdom' },",
-  '      },',
-  '    ],',
-  '  },',
-  '};',
-  '',
-].join('\n');
-
-const LAYOUT_SSR_OFF = 'export const ssr = false;\n';
-const LAYOUT_SSR_ON = 'export const ssr = true;\n';
 
 describe('test-config.mjs vitest-project-structure', () => {
   it('does not check Svelte project structure when the Svelte guide is not installed', () => {

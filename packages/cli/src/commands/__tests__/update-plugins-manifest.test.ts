@@ -37,8 +37,69 @@ import {
   makeLintScriptStale,
 } from './update-test-support.js';
 
+const retired = '.claude/scripts/compact-tool-output.mjs';
+
+const MINIMAL_PLUGIN = join(KIT_ROOT, 'test/plugin-fixture/minimal');
+
+const FIXTURE_PLUGIN = join(KIT_ROOT, 'test/plugin-fixture');
+const OPTION_MODULE = 'fixture/fixture-langs';
+
 function checkIgnoreStatus(root: string, dest: string): number | null {
   return spawnSync('git', ['check-ignore', '-q', dest], { cwd: root }).status;
+}
+
+function unwrap(text: string): string {
+  return text.replace(/\s+/g, ' ');
+}
+
+function manifestPath(root: string): string {
+  return join(root, '.claude/houserules.manifest.json');
+}
+
+function plantLink(root: string, target: string, type?: 'dir'): void {
+  const manifestPath = join(root, '.claude/houserules.manifest.json');
+  const manifest = readJson<HouseManifestShape>(manifestPath);
+  manifest.files[retired] = sha256('recorded\n');
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  symlinkSync(target, join(root, retired), type);
+}
+
+function installLocalPlugin(): string {
+  const root = useRepo('npm-single');
+  cpSync(MINIMAL_PLUGIN, join(root, 'plugins/minimal'), { recursive: true });
+  runCli(['init', '--yes', root]);
+  editHouseConfig(root, (config) => {
+    (config as Record<string, unknown>).plugins = [
+      { name: './plugins/minimal', alias: 'min' },
+    ];
+  });
+  const init = runCli(['init', '--yes', root]);
+  expect(init.status, init.stderr).toBe(0);
+  return root;
+}
+
+function ensureFixtureSelfLink(): void {
+  const link = join(FIXTURE_PLUGIN, 'node_modules', '@houserules', 'cli');
+  if (existsSync(link)) return;
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(KIT_ROOT, link, 'dir');
+}
+
+function runCliConcurrently(args: string[]): Promise<RunResult> {
+  const env = { ...process.env };
+  delete env.NODE_PATH;
+  return new Promise((settle) => {
+    const child = spawn(
+      process.execPath,
+      [join(KIT_ROOT, 'bin/houserules.mjs'), ...args],
+      { env },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+    child.on('close', (status) => settle({ status, stdout, stderr }));
+  });
 }
 
 describe('update on an ejected dest', () => {
@@ -153,16 +214,6 @@ describe('claudeMd.managed: false', () => {
   });
 });
 
-const FIXTURE_PLUGIN = join(KIT_ROOT, 'test/plugin-fixture');
-const OPTION_MODULE = 'fixture/fixture-langs';
-
-function ensureFixtureSelfLink(): void {
-  const link = join(FIXTURE_PLUGIN, 'node_modules', '@houserules', 'cli');
-  if (existsSync(link)) return;
-  mkdirSync(dirname(link), { recursive: true });
-  symlinkSync(KIT_ROOT, link, 'dir');
-}
-
 describe('update against an install whose option selection was never recorded', () => {
   let root: string;
 
@@ -232,9 +283,6 @@ describe('update against an install whose option selection was never recorded', 
 });
 
 describe('update, given a plugin module whose payload-dist file is missing', () => {
-  function unwrap(text: string): string {
-    return text.replace(/\s+/g, ' ');
-  }
   let root: string;
   let pluginCopy: string;
   let missingRuleSrc: string;
@@ -293,9 +341,6 @@ describe('update, given a plugin module whose payload-dist file is missing', () 
 });
 
 describe('init, given a plugin module whose payload-dist file is missing', () => {
-  function unwrap(text: string): string {
-    return text.replace(/\s+/g, ' ');
-  }
   let root: string;
   let pluginCopy: string;
   let result: RunResult;
@@ -457,16 +502,6 @@ describe('update on an install carrying a retired task-worker effort variant', (
 });
 
 describe('update on a retired manifest destination that is a symlink', () => {
-  const retired = '.claude/scripts/compact-tool-output.mjs';
-
-  function plantLink(root: string, target: string, type?: 'dir'): void {
-    const manifestPath = join(root, '.claude/houserules.manifest.json');
-    const manifest = readJson<HouseManifestShape>(manifestPath);
-    manifest.files[retired] = sha256('recorded\n');
-    writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
-    symlinkSync(target, join(root, retired), type);
-  }
-
   it('leaves no entry at a dangling link', () => {
     const root = useInstalledRepo('pnpm-monorepo');
     plantLink(root, join(root, 'deleted-target.mjs'));
@@ -665,25 +700,7 @@ describe('update on an install recording a module whose requirement no plugin su
 });
 
 describe('the manifest entry for a local plugin', () => {
-  const MINIMAL_PLUGIN = join(KIT_ROOT, 'test/plugin-fixture/minimal');
-  function manifestPath(root: string): string {
-    return join(root, '.claude/houserules.manifest.json');
-  }
   const cleanup: string[] = [];
-
-  function installLocalPlugin(): string {
-    const root = useRepo('npm-single');
-    cpSync(MINIMAL_PLUGIN, join(root, 'plugins/minimal'), { recursive: true });
-    runCli(['init', '--yes', root]);
-    editHouseConfig(root, (config) => {
-      (config as Record<string, unknown>).plugins = [
-        { name: './plugins/minimal', alias: 'min' },
-      ];
-    });
-    const init = runCli(['init', '--yes', root]);
-    expect(init.status, init.stderr).toBe(0);
-    return root;
-  }
 
   afterEach(() => {
     for (const dir of cleanup.splice(0)) {
@@ -761,23 +778,6 @@ describe('the manifest entry for a local plugin', () => {
     expect(readFileSync(manifestPath(root), 'utf8')).toBe(rewritten);
   });
 });
-
-function runCliConcurrently(args: string[]): Promise<RunResult> {
-  const env = { ...process.env };
-  delete env.NODE_PATH;
-  return new Promise((settle) => {
-    const child = spawn(
-      process.execPath,
-      [join(KIT_ROOT, 'bin/houserules.mjs'), ...args],
-      { env },
-    );
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
-    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
-    child.on('close', (status) => settle({ status, stdout, stderr }));
-  });
-}
 
 describe('update --sync', () => {
   describe('on a current install', () => {

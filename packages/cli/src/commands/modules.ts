@@ -7,7 +7,7 @@ import {
   resolveModuleOptions,
 } from '../module-options.js';
 import {
-  MODULES,
+  builtInModules,
   buildPlan,
   computeEffects,
   computePrune,
@@ -90,6 +90,240 @@ export function optionBearingAdditions(
   chosen: string[],
 ): RegisteredModule[] {
   return registry.modules.filter((m) => chosen.includes(m.id) && m.def.options);
+}
+
+/**
+ * Lists installed against available modules, enables more after init, and withdraws them
+ * again with `--disable`. Runs the same detect, plan, preview, apply pipeline as init, so
+ * only the delta is written.
+ *
+ * Disabling is the one destructive path and is deliberately narrow. Kit-owned files the
+ * reduced plan no longer produces are pruned, hash-guarded so your edits survive. Only
+ * the settings entries the disabled modules contributed, and that no remaining module
+ * still contributes, are withdrawn. Shared host files are never deleted, only unwired.
+ */
+export async function modules(dir: string, flags: Flags): Promise<number> {
+  const root = resolve(dir);
+  const ctx = detect(root);
+  const registry = buildRegistry(root, ctx.claude.houseConfig, builtInModules);
+  const manifest = ctx.claude.manifest;
+  if (!manifest) {
+    console.error(
+      'No .claude/houserules.manifest.json — nothing installed here yet. Run: npx houserules init',
+    );
+    return 1;
+  }
+  const settingsError = settingsParseErrorMessage(ctx);
+  if (settingsError) {
+    console.error(settingsError);
+    return 1;
+  }
+
+  ui.intro(`houserules ${flags.kitVersion} — modules`);
+
+  const installed = new Set(
+    installedModuleIds(ctx.claude.houseConfig, manifest) ?? ['core'],
+  );
+
+  let optionOverrides: Record<string, string[]>;
+  try {
+    optionOverrides = parseModuleOptionFlags(flags.moduleOption ?? []);
+  } catch (e) {
+    if (e instanceof HouseError) {
+      console.error(e.message);
+      return 1;
+    }
+    throw e;
+  }
+
+  if (flags.disable) {
+    return disableModules(
+      root,
+      ctx,
+      flags,
+      manifest,
+      installed,
+      registry,
+      optionOverrides,
+    );
+  }
+
+  // Before the every-module-installed early return below, since a fully installed repo is
+  // exactly where reconfiguring is the only thing left to do.
+  if (flags.reconfigure) {
+    return reconfigureModules(
+      root,
+      ctx,
+      flags,
+      manifest,
+      installed,
+      registry,
+      optionOverrides,
+    );
+  }
+
+  // Ahead of both the status table and the nothing-to-add early return below. An id the
+  // registry cannot resolve is a user error regardless of what is installed, and a repo with
+  // every module installed used to return 0 before this was ever checked.
+  const requested = parseRequested(flags.modules, registry, installed);
+  if (requested.unresolvable.length) {
+    console.error(
+      `Unknown module(s): ${requested.unresolvable.join(', ')}\n` +
+        'If these come from a plugin, check the "plugins" array in .claude/houserules.config.json. ' +
+        'Diagnose with: npx houserules doctor',
+    );
+    return 1;
+  }
+
+  const available = registry.modules.filter(
+    (m) => !m.def.locked && !installed.has(m.id),
+  );
+
+  const statusTable = registry.modules
+    .map((m) => {
+      const mark = installed.has(m.id) ? '✓ installed' : '○ available';
+      return ui.labeled(
+        `${mark}  `,
+        `${m.id}${m.def.locked ? ' (always)' : ''} — ${m.def.title}`,
+      );
+    })
+    .join('\n');
+  ui.note(statusTable, 'Modules');
+
+  if (!available.length) {
+    ui.outro('Every module is already installed — nothing to add.');
+    return 0;
+  }
+
+  let chosen: string[];
+  if (flags.yes) {
+    chosen = requested.chosen;
+    if (!chosen.length) {
+      ui.outro(
+        requested.redundant.length
+          ? `Already installed: ${requested.redundant.join(', ')} — nothing to add.`
+          : 'Nothing to add — pass --modules=<id,...> to enable available modules headlessly.',
+      );
+      return 0;
+    }
+  } else {
+    chosen = await ui.selectNewModules(available, ctx);
+    if (!chosen.length) {
+      ui.outro('Nothing selected — nothing written.');
+      return 0;
+    }
+  }
+
+  // Config is the contract when the user has edited it. Detection is the fallback.
+  const targets = ctx.claude.houseConfig?.targets?.length
+    ? ctx.claude.houseConfig.targets
+    : ctx.targets;
+
+  const wantedIds = [...new Set([...installed, ...chosen])];
+  let addedOptions = resolveModuleOptions(
+    registry,
+    wantedIds,
+    ctx.claude.houseConfig?.moduleOptions,
+    optionOverrides,
+  );
+  if (!flags.yes) {
+    addedOptions = await ui.selectModuleOptions(
+      optionBearingAdditions(registry, chosen),
+      addedOptions,
+    );
+  }
+  let selection: ClosedSelection;
+  try {
+    selection = closeSelection(registry, wantedIds, {
+      persisted: ctx.claude.houseConfig?.moduleOptions,
+      chosen: { ...optionOverrides, ...addedOptions },
+      packageManager: ctx.packageManager?.name,
+    });
+  } catch (error) {
+    if (error instanceof HouseError) {
+      console.error(error.message);
+      return 1;
+    }
+    throw error;
+  }
+  const { closure } = selection;
+  const moduleIds = closure.moduleIds;
+  addedOptions = selection.moduleOptions;
+  const requiredNote = requiredByNote(closure);
+  if (requiredNote !== null) ui.message(requiredNote);
+
+  const answers: Answers = {
+    moduleIds,
+    targets,
+    seedChangesetConfig: false,
+    moduleOptions: addedOptions,
+  };
+  if (chosen.includes('changesets') && !ctx.changesets.configExists) {
+    answers.seedChangesetConfig = flags.yes
+      ? true
+      : await ui.confirm('No .changeset/config.json — seed a default one?');
+  }
+
+  let planResult: PlanResult;
+  try {
+    planResult = computeEffects(root, buildPlan(ctx, answers, registry), {
+      manifest,
+      plugins: registry.plugins,
+      ...configOwnership(ctx.claude.houseConfig),
+    });
+  } catch (e) {
+    if (e instanceof HouseError) {
+      console.error(e.message);
+      return 1;
+    }
+    throw e;
+  }
+
+  // Same reasoning as init: the manifest records the chosen module ids whether or not their
+  // effects ran, so enabling a module from a plugin with no built payload must not write.
+  if (planResult.brokenPlugins.length) {
+    for (const problem of planResult.brokenPlugins) ui.message(problem.message);
+    ui.outro('Nothing written — build the plugin above, then re-run.');
+    return 1;
+  }
+
+  const label = `Add ${chosen.join(', ')}`;
+  ui.note(
+    ui.renderPreview(planResult),
+    flags.dryRun ? `${label} (dry run)` : label,
+  );
+
+  // buildPlan re-plans the whole module set, so its advisories cover modules installed
+  // long ago. Only the newly-added ones are news here.
+  const advisories = planResult.advisories.filter(
+    (a) => !installed.has(a.module) && moduleIds.includes(a.module),
+  );
+
+  if (flags.dryRun) {
+    ui.nextSteps(advisories);
+    ui.outro('Dry run — nothing written.');
+    return 0;
+  }
+  if (!flags.yes) {
+    const go = await ui.confirm('Add these modules?');
+    if (!go) {
+      ui.outro('Aborted — nothing written.');
+      return 1;
+    }
+  }
+
+  const { written } = apply(root, planResult, {
+    kitVersion: flags.kitVersion,
+    moduleIds,
+    previousManifest: manifest,
+    plugins: registry.plugins,
+  });
+  ui.written(written);
+  ui.nextSteps(advisories);
+  ui.outro(
+    `Added ${chosen.join(', ')}. Validate any time with: npx houserules doctor`,
+  );
+  return 0;
 }
 
 /**
@@ -474,240 +708,6 @@ async function disableModules(
   ui.written(written);
   ui.outro(
     `Disabled ${doomed.join(', ')}. Validate any time with: npx houserules doctor`,
-  );
-  return 0;
-}
-
-/**
- * Lists installed against available modules, enables more after init, and withdraws them
- * again with `--disable`. Runs the same detect, plan, preview, apply pipeline as init, so
- * only the delta is written.
- *
- * Disabling is the one destructive path and is deliberately narrow. Kit-owned files the
- * reduced plan no longer produces are pruned, hash-guarded so your edits survive. Only
- * the settings entries the disabled modules contributed, and that no remaining module
- * still contributes, are withdrawn. Shared host files are never deleted, only unwired.
- */
-export async function modules(dir: string, flags: Flags): Promise<number> {
-  const root = resolve(dir);
-  const ctx = detect(root);
-  const registry = buildRegistry(root, ctx.claude.houseConfig, MODULES);
-  const manifest = ctx.claude.manifest;
-  if (!manifest) {
-    console.error(
-      'No .claude/houserules.manifest.json — nothing installed here yet. Run: npx houserules init',
-    );
-    return 1;
-  }
-  const settingsError = settingsParseErrorMessage(ctx);
-  if (settingsError) {
-    console.error(settingsError);
-    return 1;
-  }
-
-  ui.intro(`houserules ${flags.kitVersion} — modules`);
-
-  const installed = new Set(
-    installedModuleIds(ctx.claude.houseConfig, manifest) ?? ['core'],
-  );
-
-  let optionOverrides: Record<string, string[]>;
-  try {
-    optionOverrides = parseModuleOptionFlags(flags.moduleOption ?? []);
-  } catch (e) {
-    if (e instanceof HouseError) {
-      console.error(e.message);
-      return 1;
-    }
-    throw e;
-  }
-
-  if (flags.disable) {
-    return disableModules(
-      root,
-      ctx,
-      flags,
-      manifest,
-      installed,
-      registry,
-      optionOverrides,
-    );
-  }
-
-  // Before the every-module-installed early return below, since a fully installed repo is
-  // exactly where reconfiguring is the only thing left to do.
-  if (flags.reconfigure) {
-    return reconfigureModules(
-      root,
-      ctx,
-      flags,
-      manifest,
-      installed,
-      registry,
-      optionOverrides,
-    );
-  }
-
-  // Ahead of both the status table and the nothing-to-add early return below. An id the
-  // registry cannot resolve is a user error regardless of what is installed, and a repo with
-  // every module installed used to return 0 before this was ever checked.
-  const requested = parseRequested(flags.modules, registry, installed);
-  if (requested.unresolvable.length) {
-    console.error(
-      `Unknown module(s): ${requested.unresolvable.join(', ')}\n` +
-        'If these come from a plugin, check the "plugins" array in .claude/houserules.config.json. ' +
-        'Diagnose with: npx houserules doctor',
-    );
-    return 1;
-  }
-
-  const available = registry.modules.filter(
-    (m) => !m.def.locked && !installed.has(m.id),
-  );
-
-  const statusTable = registry.modules
-    .map((m) => {
-      const mark = installed.has(m.id) ? '✓ installed' : '○ available';
-      return ui.labeled(
-        `${mark}  `,
-        `${m.id}${m.def.locked ? ' (always)' : ''} — ${m.def.title}`,
-      );
-    })
-    .join('\n');
-  ui.note(statusTable, 'Modules');
-
-  if (!available.length) {
-    ui.outro('Every module is already installed — nothing to add.');
-    return 0;
-  }
-
-  let chosen: string[];
-  if (flags.yes) {
-    chosen = requested.chosen;
-    if (!chosen.length) {
-      ui.outro(
-        requested.redundant.length
-          ? `Already installed: ${requested.redundant.join(', ')} — nothing to add.`
-          : 'Nothing to add — pass --modules=<id,...> to enable available modules headlessly.',
-      );
-      return 0;
-    }
-  } else {
-    chosen = await ui.selectNewModules(available, ctx);
-    if (!chosen.length) {
-      ui.outro('Nothing selected — nothing written.');
-      return 0;
-    }
-  }
-
-  // Config is the contract when the user has edited it. Detection is the fallback.
-  const targets = ctx.claude.houseConfig?.targets?.length
-    ? ctx.claude.houseConfig.targets
-    : ctx.targets;
-
-  const wantedIds = [...new Set([...installed, ...chosen])];
-  let addedOptions = resolveModuleOptions(
-    registry,
-    wantedIds,
-    ctx.claude.houseConfig?.moduleOptions,
-    optionOverrides,
-  );
-  if (!flags.yes) {
-    addedOptions = await ui.selectModuleOptions(
-      optionBearingAdditions(registry, chosen),
-      addedOptions,
-    );
-  }
-  let selection: ClosedSelection;
-  try {
-    selection = closeSelection(registry, wantedIds, {
-      persisted: ctx.claude.houseConfig?.moduleOptions,
-      chosen: { ...optionOverrides, ...addedOptions },
-      packageManager: ctx.packageManager?.name,
-    });
-  } catch (error) {
-    if (error instanceof HouseError) {
-      console.error(error.message);
-      return 1;
-    }
-    throw error;
-  }
-  const { closure } = selection;
-  const moduleIds = closure.moduleIds;
-  addedOptions = selection.moduleOptions;
-  const requiredNote = requiredByNote(closure);
-  if (requiredNote !== null) ui.message(requiredNote);
-
-  const answers: Answers = {
-    moduleIds,
-    targets,
-    seedChangesetConfig: false,
-    moduleOptions: addedOptions,
-  };
-  if (chosen.includes('changesets') && !ctx.changesets.configExists) {
-    answers.seedChangesetConfig = flags.yes
-      ? true
-      : await ui.confirm('No .changeset/config.json — seed a default one?');
-  }
-
-  let planResult: PlanResult;
-  try {
-    planResult = computeEffects(root, buildPlan(ctx, answers, registry), {
-      manifest,
-      plugins: registry.plugins,
-      ...configOwnership(ctx.claude.houseConfig),
-    });
-  } catch (e) {
-    if (e instanceof HouseError) {
-      console.error(e.message);
-      return 1;
-    }
-    throw e;
-  }
-
-  // Same reasoning as init: the manifest records the chosen module ids whether or not their
-  // effects ran, so enabling a module from a plugin with no built payload must not write.
-  if (planResult.brokenPlugins.length) {
-    for (const problem of planResult.brokenPlugins) ui.message(problem.message);
-    ui.outro('Nothing written — build the plugin above, then re-run.');
-    return 1;
-  }
-
-  const label = `Add ${chosen.join(', ')}`;
-  ui.note(
-    ui.renderPreview(planResult),
-    flags.dryRun ? `${label} (dry run)` : label,
-  );
-
-  // buildPlan re-plans the whole module set, so its advisories cover modules installed
-  // long ago. Only the newly-added ones are news here.
-  const advisories = planResult.advisories.filter(
-    (a) => !installed.has(a.module) && moduleIds.includes(a.module),
-  );
-
-  if (flags.dryRun) {
-    ui.nextSteps(advisories);
-    ui.outro('Dry run — nothing written.');
-    return 0;
-  }
-  if (!flags.yes) {
-    const go = await ui.confirm('Add these modules?');
-    if (!go) {
-      ui.outro('Aborted — nothing written.');
-      return 1;
-    }
-  }
-
-  const { written } = apply(root, planResult, {
-    kitVersion: flags.kitVersion,
-    moduleIds,
-    previousManifest: manifest,
-    plugins: registry.plugins,
-  });
-  ui.written(written);
-  ui.nextSteps(advisories);
-  ui.outro(
-    `Added ${chosen.join(', ')}. Validate any time with: npx houserules doctor`,
   );
   return 0;
 }

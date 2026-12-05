@@ -76,45 +76,6 @@ const BLOCKING_EXIT = 2;
 const FAILURE_EXIT = 1;
 const BLOCK_DECISION_RANK = 1;
 
-/** One dispatched hook, the shape of `HookWiringEntry` in `@houserules/api`. */
-export interface WiringEntry {
-  script: string;
-  matcher?: string;
-  timeout?: number;
-  onFailure?: 'block';
-  statusMessage?: string;
-}
-
-interface Wiring {
-  version: 1;
-  events: Record<string, unknown>;
-}
-
-/** How one hook run ended. `hasSucceeded` says which of these count as success. */
-type HookOutcome =
-  | { kind: 'exited'; code: number }
-  | { kind: 'signal'; signal: string }
-  | { kind: 'timeout'; seconds: number }
-  | { kind: 'spawn-error'; message: string }
-  | { kind: 'missing' };
-
-export interface HookResult {
-  entry: WiringEntry;
-  outcome: HookOutcome;
-  stdout: string;
-  stderr: string;
-  /** Wall time from spawn to settle, in milliseconds. */
-  durationMilliseconds: number;
-}
-
-interface Verdict {
-  code: 0 | 1 | 2;
-  stdout: string;
-  stderr: string;
-}
-
-type JsonObject = Record<string, unknown>;
-
 /** The input field each event's matcher is tested against. Any other event ignores matchers. */
 const MATCH_FIELDS: Readonly<Record<string, string>> = {
   PreToolUse: 'tool_name',
@@ -145,8 +106,64 @@ const DECISION_RANK: Readonly<Record<string, number>> = {
   deny: 4,
 };
 
-function isJsonObject(value: unknown): value is JsonObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+const topLevelDecision: RankedField = {
+  key: 'decision',
+  reasonKey: 'reason',
+  rank: blockRank,
+};
+const specificDecisions: readonly RankedField[] = [
+  {
+    key: 'permissionDecision',
+    reasonKey: 'permissionDecisionReason',
+    rank: permissionRank,
+  },
+  { key: 'decision', reasonKey: null, rank: behaviorRank },
+];
+
+/** One dispatched hook, the shape of `HookWiringEntry` in `@houserules/api`. */
+export interface WiringEntry {
+  script: string;
+  matcher?: string;
+  timeout?: number;
+  onFailure?: 'block';
+  statusMessage?: string;
+}
+
+export interface HookResult {
+  entry: WiringEntry;
+  outcome: HookOutcome;
+  stdout: string;
+  stderr: string;
+  /** Wall time from spawn to settle, in milliseconds. */
+  durationMilliseconds: number;
+}
+
+interface Wiring {
+  version: 1;
+  events: Record<string, unknown>;
+}
+
+/** How one hook run ended. `hasSucceeded` says which of these count as success. */
+type HookOutcome =
+  | { kind: 'exited'; code: number }
+  | { kind: 'signal'; signal: string }
+  | { kind: 'timeout'; seconds: number }
+  | { kind: 'spawn-error'; message: string }
+  | { kind: 'missing' };
+
+interface Verdict {
+  code: 0 | 1 | 2;
+  stdout: string;
+  stderr: string;
+}
+
+type JsonObject = Record<string, unknown>;
+
+/** A decision field the merge resolves by restrictiveness rather than by wiring order. */
+interface RankedField {
+  key: string;
+  reasonKey: string | null;
+  rank: (value: unknown) => number;
 }
 
 /**
@@ -178,33 +195,6 @@ export function selectEntries(
   const raw = input[field];
   const value = typeof raw === 'string' ? raw : '';
   return entries.filter((entry) => matcherSelects(entry.matcher, value));
-}
-
-function isWiringEntry(value: unknown): value is WiringEntry {
-  if (!isJsonObject(value)) return false;
-  if (typeof value['script'] !== 'string' || value['script'] === '')
-    return false;
-  return value['matcher'] === undefined || typeof value['matcher'] === 'string';
-}
-
-/** The parsed wiring file, or null when it is missing, unparsable, or not version 1. */
-function readWiring(path: string): Wiring | null {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
-    if (!isJsonObject(parsed) || parsed['version'] !== WIRING_VERSION)
-      return null;
-    if (!isJsonObject(parsed['events'])) return null;
-    return { version: WIRING_VERSION, events: parsed['events'] };
-  } catch {
-    return null;
-  }
-}
-
-/** The event's well-formed entries, or null when the wiring does not list the event. */
-function entriesFor(wiring: Wiring, event: string): WiringEntry[] | null {
-  if (!Object.hasOwn(wiring.events, event)) return null;
-  const listed = wiring.events[event];
-  return Array.isArray(listed) ? listed.filter(isWiringEntry) : [];
 }
 
 /**
@@ -289,6 +279,125 @@ export function awaitChild(
     });
     child.on('close', (code, signal) => settle(outcomeOf(code, signal)));
   });
+}
+
+/**
+ * The dispatcher's exit code and output for the hooks' results, given in wiring order.
+ * `eventHasBlock` is whether any entry of the event, selected or not, carries
+ * `onFailure: 'block'`, since then the settings entry blocks on exit 1.
+ */
+export function verdictFor(
+  results: HookResult[],
+  event: string,
+  eventHasBlock: boolean,
+): Verdict {
+  const refusals = results.filter(
+    (result) =>
+      result.outcome.kind === 'exited' && result.outcome.code === BLOCKING_EXIT,
+  );
+  if (refusals.length > 0) {
+    const stderr = refusals
+      .filter((result) => result.stderr !== '')
+      .map((result) => endWithNewline(result.stderr))
+      .join('');
+    // The harness still reads JSON on exit 2, and a blocking decision's reason replaces stderr.
+    // Plain text it ignores there, so only JSON objects are kept.
+    const objectOutputs = results
+      .filter((result) => refusals.includes(result) || hasSucceeded(result))
+      .map((result) => result.stdout)
+      .filter((output) => parseObject(output) !== null);
+    if (event === 'PreToolUse') {
+      // The harness prefixes an exit-2 reason with the whole settings command, a JSON deny it does not.
+      const deny = denyOutput(stripTrailingNewline(stderr));
+      return {
+        code: 0,
+        stdout: mergeStdout([deny, ...objectOutputs], event),
+        stderr: '',
+      };
+    }
+    const stdout = mergeStdout(objectOutputs, event);
+    return { code: BLOCKING_EXIT, stdout, stderr };
+  }
+  const failed = results.filter((result) => !hasSucceeded(result));
+  const blockFailures = failed.filter(
+    (result) => result.entry.onFailure === 'block',
+  );
+  if (blockFailures.length > 0) {
+    return {
+      code: FAILURE_EXIT,
+      stdout: '',
+      stderr: blockFailures.map(failureText).join(''),
+    };
+  }
+  const reported = failed.filter((result) => result.outcome.kind !== 'missing');
+  const stderr = reported.map(failureText).join('');
+  const stdout = mergeStdout(
+    results.filter(hasSucceeded).map((result) => result.stdout),
+    event,
+  );
+  // The harness ignores stdout on exit 1, so a sibling's output keeps the exit at 0.
+  if (reported.length > 0 && !eventHasBlock && stdout === '') {
+    return { code: FAILURE_EXIT, stdout: '', stderr };
+  }
+  return { code: 0, stdout, stderr };
+}
+
+/**
+ * The dispatcher's stdout from the successful hooks' stdout, in wiring order. One non-empty
+ * output passes through byte for byte. Several JSON objects merge. Several texts join with a
+ * newline. A mix merges the JSON, and appends the text to its `additionalContext` only on an
+ * event whose plain stdout the harness reads as context. Elsewhere the text is dropped, as the
+ * harness would never show it to Claude.
+ */
+export function mergeStdout(outputs: string[], event: string): string {
+  const parts = outputs.filter((output) => output.trim() !== '');
+  if (parts.length === 0) return '';
+  if (parts.length === 1) return parts[0]!;
+  const objects: JsonObject[] = [];
+  const texts: string[] = [];
+  for (const part of parts) {
+    const parsed = parseObject(part);
+    if (parsed) objects.push(parsed);
+    else texts.push(stripTrailingNewline(part));
+  }
+  const text = texts.join('\n');
+  if (objects.length === 0) return `${text}\n`;
+  const merged = mergeObjects(objects);
+  if (texts.length > 0 && PLAIN_STDOUT_CONTEXT_EVENTS.has(event)) {
+    appendText(merged, text, event);
+  }
+  return `${JSON.stringify(merged)}\n`;
+}
+
+function isJsonObject(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isWiringEntry(value: unknown): value is WiringEntry {
+  if (!isJsonObject(value)) return false;
+  if (typeof value['script'] !== 'string' || value['script'] === '')
+    return false;
+  return value['matcher'] === undefined || typeof value['matcher'] === 'string';
+}
+
+/** The parsed wiring file, or null when it is missing, unparsable, or not version 1. */
+function readWiring(path: string): Wiring | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    if (!isJsonObject(parsed) || parsed['version'] !== WIRING_VERSION)
+      return null;
+    if (!isJsonObject(parsed['events'])) return null;
+    return { version: WIRING_VERSION, events: parsed['events'] };
+  } catch {
+    return null;
+  }
+}
+
+/** The event's well-formed entries, or null when the wiring does not list the event. */
+function entriesFor(wiring: Wiring, event: string): WiringEntry[] | null {
+  if (!Object.hasOwn(wiring.events, event)) return null;
+  const listed = wiring.events[event];
+  return Array.isArray(listed) ? listed.filter(isWiringEntry) : [];
 }
 
 /** Runs one hook script of `event` under `root` with `stdin`, killing it past its timeout. */
@@ -386,67 +495,6 @@ function failureText(result: HookResult): string {
 }
 
 /**
- * The dispatcher's exit code and output for the hooks' results, given in wiring order.
- * `eventHasBlock` is whether any entry of the event, selected or not, carries
- * `onFailure: 'block'`, since then the settings entry blocks on exit 1.
- */
-export function verdictFor(
-  results: HookResult[],
-  event: string,
-  eventHasBlock: boolean,
-): Verdict {
-  const refusals = results.filter(
-    (result) =>
-      result.outcome.kind === 'exited' && result.outcome.code === BLOCKING_EXIT,
-  );
-  if (refusals.length > 0) {
-    const stderr = refusals
-      .filter((result) => result.stderr !== '')
-      .map((result) => endWithNewline(result.stderr))
-      .join('');
-    // The harness still reads JSON on exit 2, and a blocking decision's reason replaces stderr.
-    // Plain text it ignores there, so only JSON objects are kept.
-    const objectOutputs = results
-      .filter((result) => refusals.includes(result) || hasSucceeded(result))
-      .map((result) => result.stdout)
-      .filter((output) => parseObject(output) !== null);
-    if (event === 'PreToolUse') {
-      // The harness prefixes an exit-2 reason with the whole settings command, a JSON deny it does not.
-      const deny = denyOutput(stripTrailingNewline(stderr));
-      return {
-        code: 0,
-        stdout: mergeStdout([deny, ...objectOutputs], event),
-        stderr: '',
-      };
-    }
-    const stdout = mergeStdout(objectOutputs, event);
-    return { code: BLOCKING_EXIT, stdout, stderr };
-  }
-  const failed = results.filter((result) => !hasSucceeded(result));
-  const blockFailures = failed.filter(
-    (result) => result.entry.onFailure === 'block',
-  );
-  if (blockFailures.length > 0) {
-    return {
-      code: FAILURE_EXIT,
-      stdout: '',
-      stderr: blockFailures.map(failureText).join(''),
-    };
-  }
-  const reported = failed.filter((result) => result.outcome.kind !== 'missing');
-  const stderr = reported.map(failureText).join('');
-  const stdout = mergeStdout(
-    results.filter(hasSucceeded).map((result) => result.stdout),
-    event,
-  );
-  // The harness ignores stdout on exit 1, so a sibling's output keeps the exit at 0.
-  if (reported.length > 0 && !eventHasBlock && stdout === '') {
-    return { code: FAILURE_EXIT, stdout: '', stderr };
-  }
-  return { code: 0, stdout, stderr };
-}
-
-/**
  * A PreToolUse `deny` carrying `reason`, the refusing hooks' stderr. It is merged ahead of any
  * hook's own JSON, so a hook's deny reason replaces it, as the harness does on exit 2.
  */
@@ -476,13 +524,6 @@ function joinContext(existing: unknown, addition: string): string {
   return typeof existing === 'string' ? `${existing}\n${addition}` : addition;
 }
 
-/** A decision field the merge resolves by restrictiveness rather than by wiring order. */
-interface RankedField {
-  key: string;
-  reasonKey: string | null;
-  rank: (value: unknown) => number;
-}
-
 function permissionRank(decision: unknown): number {
   return typeof decision === 'string' && Object.hasOwn(DECISION_RANK, decision)
     ? DECISION_RANK[decision]!
@@ -497,20 +538,6 @@ function behaviorRank(decision: unknown): number {
   if (!isJsonObject(decision)) return 0;
   return permissionRank(decision['behavior']);
 }
-
-const TOP_LEVEL_DECISION: RankedField = {
-  key: 'decision',
-  reasonKey: 'reason',
-  rank: blockRank,
-};
-const SPECIFIC_DECISIONS: readonly RankedField[] = [
-  {
-    key: 'permissionDecision',
-    reasonKey: 'permissionDecisionReason',
-    rank: permissionRank,
-  },
-  { key: 'decision', reasonKey: null, rank: behaviorRank },
-];
 
 function isRankedKey(fields: readonly RankedField[], key: string): boolean {
   return fields.some((field) => field.key === key || field.reasonKey === key);
@@ -543,13 +570,13 @@ function mergeRanked(
 function mergeSpecific(merged: JsonObject, next: JsonObject): JsonObject {
   const out = { ...merged };
   for (const [key, value] of Object.entries(next)) {
-    if (isRankedKey(SPECIFIC_DECISIONS, key)) continue;
+    if (isRankedKey(specificDecisions, key)) continue;
     out[key] =
       key === 'additionalContext' && typeof value === 'string'
         ? joinContext(out[key], value)
         : value;
   }
-  for (const field of SPECIFIC_DECISIONS) mergeRanked(out, next, field);
+  for (const field of specificDecisions) mergeRanked(out, next, field);
   return out;
 }
 
@@ -564,9 +591,9 @@ function mergeObjects(objects: JsonObject[]): JsonObject {
   for (const object of objects) {
     const { hookSpecificOutput, ...topLevel } = object;
     for (const [key, value] of Object.entries(topLevel)) {
-      if (!isRankedKey([TOP_LEVEL_DECISION], key)) merged[key] = value;
+      if (!isRankedKey([topLevelDecision], key)) merged[key] = value;
     }
-    mergeRanked(merged, object, TOP_LEVEL_DECISION);
+    mergeRanked(merged, object, topLevelDecision);
     if (object['continue'] === false) isStopped = true;
     if (isJsonObject(hookSpecificOutput)) {
       specific = mergeSpecific(specific ?? {}, hookSpecificOutput);
@@ -586,33 +613,6 @@ function appendText(merged: JsonObject, text: string, event: string): void {
     text,
   );
   merged['hookSpecificOutput'] = specific;
-}
-
-/**
- * The dispatcher's stdout from the successful hooks' stdout, in wiring order. One non-empty
- * output passes through byte for byte. Several JSON objects merge. Several texts join with a
- * newline. A mix merges the JSON, and appends the text to its `additionalContext` only on an
- * event whose plain stdout the harness reads as context. Elsewhere the text is dropped, as the
- * harness would never show it to Claude.
- */
-export function mergeStdout(outputs: string[], event: string): string {
-  const parts = outputs.filter((output) => output.trim() !== '');
-  if (parts.length === 0) return '';
-  if (parts.length === 1) return parts[0]!;
-  const objects: JsonObject[] = [];
-  const texts: string[] = [];
-  for (const part of parts) {
-    const parsed = parseObject(part);
-    if (parsed) objects.push(parsed);
-    else texts.push(stripTrailingNewline(part));
-  }
-  const text = texts.join('\n');
-  if (objects.length === 0) return `${text}\n`;
-  const merged = mergeObjects(objects);
-  if (texts.length > 0 && PLAIN_STDOUT_CONTEXT_EVENTS.has(event)) {
-    appendText(merged, text, event);
-  }
-  return `${JSON.stringify(merged)}\n`;
 }
 
 function readStdinBytes(): Buffer {

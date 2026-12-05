@@ -4,9 +4,11 @@ import { makeCtx } from '#test/ctx-builder';
 import type { HouseManifest } from '@houserules/api/internal';
 import type { ModuleDef } from '@houserules/api';
 import type { Ctx } from '../../../detect.js';
-import { MODULES } from '../../../plan.js';
+import { builtInModules } from '../../../plan.js';
 import type { Registry } from '../../../plugin-registry.js';
 import { checkModuleRequirements } from '../module-requirements.js';
+
+const builtIns = registryOf(builtInModules.map((def) => ({ id: def.id, def })));
 
 function registryOf(defs: Array<{ id: string; def: ModuleDef }>): Registry {
   const modules = defs.map(({ id, def }) => ({ id, def, source: null }));
@@ -40,8 +42,6 @@ function ctxWith(
   };
 }
 
-const BUILT_INS = registryOf(MODULES.map((def) => ({ id: def.id, def })));
-
 function fixtureDef(overrides: Partial<ModuleDef>): ModuleDef {
   return {
     id: 'fixture',
@@ -56,7 +56,7 @@ describe('checkModuleRequirements', () => {
   it('warns when orchestrate is recorded without sweep', () => {
     const result = checkModuleRequirements(
       ctxWith(['core', 'orchestrate', 'plans']),
-      BUILT_INS,
+      builtIns,
     );
 
     expect(result.findings).toEqual([
@@ -70,7 +70,7 @@ describe('checkModuleRequirements', () => {
   it('is quiet when sweep is recorded too', () => {
     const result = checkModuleRequirements(
       ctxWith(['core', 'orchestrate', 'plans', 'sweep']),
-      BUILT_INS,
+      builtIns,
     );
 
     expect(result.findings).toEqual([]);
@@ -82,7 +82,7 @@ describe('checkModuleRequirements', () => {
     ).toEqual([]);
     const noManifest = makeCtx();
     noManifest.claude.manifest = null;
-    expect(checkModuleRequirements(noManifest, BUILT_INS).findings).toEqual([]);
+    expect(checkModuleRequirements(noManifest, builtIns).findings).toEqual([]);
   });
 
   it('counts an alias-qualified module as meeting a bare requirement', () => {
@@ -202,7 +202,7 @@ describe('checkModuleRequirements, given a config and a manifest that disagree o
     };
 
     expect(
-      checkModuleRequirements(disagreeing, BUILT_INS).findings,
+      checkModuleRequirements(disagreeing, builtIns).findings,
     ).toContainEqual(expect.objectContaining({ level: 'WARN' }));
   });
 });

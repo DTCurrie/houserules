@@ -12,6 +12,12 @@ import {
 } from '@houserules/api/internal';
 import type { Effect, PruneResult } from '../plan.js';
 
+/** Statuses `doctor --fix` reconciles without asking. A local edit needs --force. */
+export const FIXABLE: readonly FileStatus[] = ['missing', 'stale', 'no-marker'];
+
+/** Statuses that ARE a local edit, so `--fix` touches them only under `--force`. */
+export const FORCE_ONLY: readonly FileStatus[] = ['yours', 'conflict'];
+
 /**
  * Why a file no longer matches what houserules would write.
  *
@@ -33,8 +39,8 @@ export type FileStatus =
 
 export interface FileDrift {
   path: string;
-  module?: string;
   status: FileStatus;
+  module?: string;
   /**
    * You edited this file. Set on `yours` and `conflict`, and on an `orphaned` file that
    * the prune path kept BECAUSE you edited or ejected it. Callers use it to decide what is
@@ -69,12 +75,6 @@ export interface ComputeDriftOptions {
   prune?: PruneResult | null;
 }
 
-/** Statuses `doctor --fix` reconciles without asking. A local edit needs --force. */
-export const FIXABLE: readonly FileStatus[] = ['missing', 'stale', 'no-marker'];
-
-/** Statuses that ARE a local edit, so `--fix` touches them only under `--force`. */
-export const FORCE_ONLY: readonly FileStatus[] = ['yours', 'conflict'];
-
 /**
  * You changed this file. Answers a different question from {@link FORCE_ONLY}, which is
  * about what a rewrite would resolve. This is about who caused the divergence, so it also
@@ -82,33 +82,6 @@ export const FORCE_ONLY: readonly FileStatus[] = ['yours', 'conflict'];
  */
 export function isLocalEdit(file: FileDrift): boolean {
   return file.yours === true || FORCE_ONLY.includes(file.status);
-}
-
-function readText(root: string, relativePath: string): string | null {
-  try {
-    return readFileSync(join(root, relativePath), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      console.error(
-        `houserules: could not read ${relativePath} (${(error as Error).message}). Drift is being computed against it as if absent.`,
-      );
-    }
-    return null;
-  }
-}
-
-/**
- * Which side of a local edit houserules is on. `skip-modified` only establishes that YOU
- * changed the file. Comparing what houserules last wrote against what it would write now
- * establishes whether houserules changed too, which is the difference between a settled
- * edit and a merge you still owe.
- */
-function editedStatus(
-  recordedHash: string | undefined,
-  canonicalHash: string | undefined,
-): 'yours' | 'conflict' {
-  if (recordedHash === undefined || canonicalHash === undefined) return 'yours';
-  return recordedHash === canonicalHash ? 'yours' : 'conflict';
 }
 
 /**
@@ -231,33 +204,6 @@ export function orphanDrift(prune?: PruneResult | null): FileDrift[] {
 }
 
 /**
- * The recorded hash to compare an effect's content against, per action kind.
- *
- * A body-owned dest whose manifest entry is still the legacy whole-file string reads as
- * undefined here, which `editedStatus` treats as `yours`. The entry predates body
- * ownership, so houserules cannot prove its own copy of the body moved on, and `conflict`
- * would be an alarm it cannot justify.
- */
-function recordedHashFor(
-  manifest: HouseManifest | null,
-  effect: Effect,
-): string | undefined {
-  return effect.action.kind === 'body'
-    ? bodyHashes(manifest, effect.action.dest)?.body
-    : wholeFileHash(manifest, effect.action.dest);
-}
-
-/** The manifest's recorded default frontmatter hash for a body-owned dest, or undefined. */
-function recordedDefaultFrontmatterFor(
-  manifest: HouseManifest | null,
-  effect: Effect,
-): string | undefined {
-  return effect.action.kind === 'body'
-    ? bodyHashes(manifest, effect.action.dest)?.frontmatter
-    : undefined;
-}
-
-/**
  * Reports what on disk no longer matches what houserules would write, and why.
  *
  * Derived from the effects `computeEffects()` already produced rather than
@@ -289,4 +235,58 @@ export function isClean(report: DriftReport): boolean {
 
 export function driftedFiles(report: DriftReport): FileDrift[] {
   return report.files.filter((file) => file.status !== 'ok');
+}
+
+function readText(root: string, relativePath: string): string | null {
+  try {
+    return readFileSync(join(root, relativePath), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.error(
+        `houserules: could not read ${relativePath} (${(error as Error).message}). Drift is being computed against it as if absent.`,
+      );
+    }
+    return null;
+  }
+}
+
+/**
+ * Which side of a local edit houserules is on. `skip-modified` only establishes that YOU
+ * changed the file. Comparing what houserules last wrote against what it would write now
+ * establishes whether houserules changed too, which is the difference between a settled
+ * edit and a merge you still owe.
+ */
+function editedStatus(
+  recordedHash: string | undefined,
+  canonicalHash: string | undefined,
+): 'yours' | 'conflict' {
+  if (recordedHash === undefined || canonicalHash === undefined) return 'yours';
+  return recordedHash === canonicalHash ? 'yours' : 'conflict';
+}
+
+/**
+ * The recorded hash to compare an effect's content against, per action kind.
+ *
+ * A body-owned dest whose manifest entry is still the legacy whole-file string reads as
+ * undefined here, which `editedStatus` treats as `yours`. The entry predates body
+ * ownership, so houserules cannot prove its own copy of the body moved on, and `conflict`
+ * would be an alarm it cannot justify.
+ */
+function recordedHashFor(
+  manifest: HouseManifest | null,
+  effect: Effect,
+): string | undefined {
+  return effect.action.kind === 'body'
+    ? bodyHashes(manifest, effect.action.dest)?.body
+    : wholeFileHash(manifest, effect.action.dest);
+}
+
+/** The manifest's recorded default frontmatter hash for a body-owned dest, or undefined. */
+function recordedDefaultFrontmatterFor(
+  manifest: HouseManifest | null,
+  effect: Effect,
+): string | undefined {
+  return effect.action.kind === 'body'
+    ? bodyHashes(manifest, effect.action.dest)?.frontmatter
+    : undefined;
 }

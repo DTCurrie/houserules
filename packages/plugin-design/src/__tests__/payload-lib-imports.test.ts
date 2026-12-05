@@ -46,14 +46,17 @@ describe('payload lib imports vs declared libs', () => {
       ...sourceFileNamesIn(LIB_DIR).map((name) => join(LIB_DIR, name)),
     ];
 
-    const undeclared = sourceFiles.flatMap((path) => {
+    const undeclared: string[] = [];
+    for (const path of sourceFiles) {
       const content = readFileSync(path, 'utf8');
       const imports = relativeMjsImportsIn(content);
 
-      return imports
-        .filter((name) => !existsSync(join(libDir, `${name}.mjs`)))
-        .map((name) => `${path} imports ${name}.mjs`);
-    });
+      for (const name of imports) {
+        if (!existsSync(join(libDir, `${name}.mjs`))) {
+          undeclared.push(`${path} imports ${name}.mjs`);
+        }
+      }
+    }
 
     expect(undeclared).toEqual([]);
   });

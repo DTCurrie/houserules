@@ -8,6 +8,39 @@ import {
   parsePnpmWorkspaceGlobs,
 } from '../workspaces.mjs';
 
+function makeWorkspaceTree(): string {
+  const root = mkdtempSync(join(tmpdir(), 'kit-glob-'));
+  const dirs = [
+    'packages/a',
+    'packages/b',
+    'packages/legacy',
+    'packages/group/deep',
+    'apps/web',
+    'solo',
+    'packages/a/node_modules/dep',
+  ];
+  for (const dir of dirs) {
+    mkdirSync(join(root, dir), { recursive: true });
+    writeFileSync(
+      join(root, dir, 'package.json'),
+      JSON.stringify({ name: `@x/${dir.replaceAll('/', '-')}` }),
+    );
+  }
+  mkdirSync(join(root, 'packages/empty'), { recursive: true });
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'root' }));
+  return root;
+}
+
+function packageDirsFor(root: string, globs: string[]): string[] {
+  writeFileSync(
+    join(root, 'pnpm-workspace.yaml'),
+    `packages:\n${globs.map((g) => `  - ${JSON.stringify(g)}`).join('\n')}\n`,
+  );
+  return listWorkspacePackages(root)
+    .map((p) => p.relDir)
+    .sort();
+}
+
 describe('parsePnpmWorkspaceGlobs', () => {
   it.each([
     {
@@ -106,39 +139,6 @@ describe('parsePnpmWorkspaceGlobs', () => {
     ).toEqual(['packages/*', 'apps/*']);
   });
 });
-
-function makeWorkspaceTree(): string {
-  const root = mkdtempSync(join(tmpdir(), 'kit-glob-'));
-  const dirs = [
-    'packages/a',
-    'packages/b',
-    'packages/legacy',
-    'packages/group/deep',
-    'apps/web',
-    'solo',
-    'packages/a/node_modules/dep',
-  ];
-  for (const dir of dirs) {
-    mkdirSync(join(root, dir), { recursive: true });
-    writeFileSync(
-      join(root, dir, 'package.json'),
-      JSON.stringify({ name: `@x/${dir.replaceAll('/', '-')}` }),
-    );
-  }
-  mkdirSync(join(root, 'packages/empty'), { recursive: true });
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'root' }));
-  return root;
-}
-
-function packageDirsFor(root: string, globs: string[]): string[] {
-  writeFileSync(
-    join(root, 'pnpm-workspace.yaml'),
-    `packages:\n${globs.map((g) => `  - ${JSON.stringify(g)}`).join('\n')}\n`,
-  );
-  return listWorkspacePackages(root)
-    .map((p) => p.relDir)
-    .sort();
-}
 
 describe('listWorkspacePackages', () => {
   it.each([

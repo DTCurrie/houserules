@@ -18,7 +18,7 @@ import type { Ctx } from '../../detect.js';
 import { installedModuleIds } from '../../installed-modules.js';
 import { closeSelection } from '../../module-requires.js';
 import {
-  MODULES,
+  builtInModules,
   buildPlan,
   computeEffects,
   configOwnership,
@@ -45,7 +45,7 @@ function committedInstall(): string {
 function plannedAgainst(root: string): { ctx: Ctx; planResult: PlanResult } {
   const ctx = detect(root);
   const config = ctx.claude.houseConfig;
-  const registry = buildRegistry(root, config, MODULES);
+  const registry = buildRegistry(root, config, builtInModules);
   const recorded = installedModuleIds(config, ctx.claude.manifest) ?? ['core'];
   const closed = closeSelection(
     registry,

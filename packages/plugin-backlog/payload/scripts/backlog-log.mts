@@ -74,49 +74,15 @@ import type {
   LedgerIndex,
 } from '@houserules/payload/ledger-index';
 
-function requireRepoRoot(): string {
-  const root = repoRootSafe();
-  if (root === null) {
-    console.error(
-      'backlog-log.mjs requires a git work tree. Run it from inside a git repository.',
-    );
-    process.exit(0);
-  }
-  return root;
-}
-
 const REPO_ROOT = requireRepoRoot();
-const CONFIG = loadConfigSafe();
-const LEDGER_DIR = ledgerDir(REPO_ROOT, CONFIG.ledgers?.dir);
-const LOG_FILE = ledgerPath(REPO_ROOT, 'backlog', CONFIG.ledgers?.dir);
+const config = loadConfigSafe();
+const LEDGER_DIR = ledgerDir(REPO_ROOT, config.ledgers?.dir);
+const LOG_FILE = ledgerPath(REPO_ROOT, 'backlog', config.ledgers?.dir);
 const SURFACE = 'BACKLOG.md';
-const BACKLOG_INDEX = loadIndex(LEDGER_DIR, 'backlog');
+const backlogIndex = loadIndex(LEDGER_DIR, 'backlog');
 
-function resolveSurfaceArg(file?: string): string {
-  return resolveSurfaceArgSeam(
-    REPO_ROOT,
-    LEDGER_DIR,
-    SURFACE,
-    CONFIG.targets ?? [],
-    file,
-  );
-}
-
-/**
- * Exits with the shared unknown-area message when `file` names an area no target configures.
- * Every command that resolves a surface from an `<area>` argument calls this first.
- */
-function requireKnownArea(file: string | undefined): void {
-  const message = unknownAreaMessage(
-    file,
-    SURFACE,
-    CONFIG.targets ?? [],
-    areaNamesOf(allSurfaceFiles(), LEDGER_DIR, SURFACE, CONFIG.targets ?? []),
-  );
-  if (message === null) return;
-  console.error(message);
-  process.exit(1);
-}
+/** The board `Status` a finished backlog item carries. */
+const CLOSED_BOARD_STATUS = 'Done';
 
 interface BacklogRecord {
   ts: string;
@@ -139,8 +105,45 @@ interface BacklogEntry {
   content: string;
 }
 
+function requireRepoRoot(): string {
+  const root = repoRootSafe();
+  if (root === null) {
+    console.error(
+      'backlog-log.mjs requires a git work tree. Run it from inside a git repository.',
+    );
+    process.exit(0);
+  }
+  return root;
+}
+
+function resolveSurfaceArg(file?: string): string {
+  return resolveSurfaceArgSeam(
+    REPO_ROOT,
+    LEDGER_DIR,
+    SURFACE,
+    config.targets ?? [],
+    file,
+  );
+}
+
+/**
+ * Exits with the shared unknown-area message when `file` names an area no target configures.
+ * Every command that resolves a surface from an `<area>` argument calls this first.
+ */
+function requireKnownArea(file: string | undefined): void {
+  const message = unknownAreaMessage(
+    file,
+    SURFACE,
+    config.targets ?? [],
+    areaNamesOf(allSurfaceFiles(), LEDGER_DIR, SURFACE, config.targets ?? []),
+  );
+  if (message === null) return;
+  console.error(message);
+  process.exit(1);
+}
+
 function backlogHeader(file: string): string {
-  const name = surfaceScope(file, SURFACE, CONFIG.targets ?? []);
+  const name = surfaceScope(file, SURFACE, config.targets ?? []);
   return `# Backlog — ${name}\n\nDeferred work. Add entries via \`.claude/scripts/backlog-log.mjs\`. Remove on resolution.\n\n`;
 }
 
@@ -172,9 +175,6 @@ function backlogEntryFromLedgerEntry(entry: LedgerEntry): BacklogEntry {
     content: encodeBody(entry.body),
   };
 }
-
-/** The board `Status` a finished backlog item carries. */
-const CLOSED_BOARD_STATUS = 'Done';
 
 /**
  * The latest title and content per id, plus which ids a later record removed.
@@ -262,7 +262,7 @@ function writeSurface(
     failRebuild(relFile);
   // After the drop guard, never before it. An undeclared area losing its last entry is residue,
   // but a file on disk carrying entries the ledger cannot account for is still a refusal.
-  if (surfaceIsResidue(file, SURFACE, entries.length, CONFIG.targets ?? [])) {
+  if (surfaceIsResidue(file, SURFACE, entries.length, config.targets ?? [])) {
     rmSync(file, { force: true });
     return;
   }
@@ -280,15 +280,15 @@ function projectFile(file: string): {
   const relFile = normalizeSurfaceRef(
     surfaceRelFile(LEDGER_DIR, file),
     SURFACE,
-    CONFIG.targets ?? [],
+    config.targets ?? [],
   );
   const { entries, removed } = projectBacklog(
     readLog<BacklogRecord>(LOG_FILE),
-    BACKLOG_INDEX,
+    backlogIndex,
   );
   const surviving = [...entries.values()].filter(
     (e) =>
-      normalizeSurfaceRef(e.file, SURFACE, CONFIG.targets ?? []) === relFile &&
+      normalizeSurfaceRef(e.file, SURFACE, config.targets ?? []) === relFile &&
       !removed.has(e.id),
   );
   return { surviving, removed };
@@ -320,14 +320,14 @@ function rerenderFile(
 function allSurfaceFiles(): string[] {
   const { entries, removed } = projectBacklog(
     readLog<BacklogRecord>(LOG_FILE),
-    BACKLOG_INDEX,
+    backlogIndex,
   );
   const surviving = [...entries.values()].filter((e) => !removed.has(e.id));
   return impliedSurfaceFiles(
     LEDGER_DIR,
     SURFACE,
     surviving.map((e) => e.file),
-    CONFIG.targets ?? [],
+    config.targets ?? [],
   );
 }
 
@@ -514,7 +514,7 @@ function handleMove(rest: string[], chatFlag: string | null): void {
   const destination = resolveSurfaceArg(toArea);
   const { entries, removed } = projectBacklog(
     readLog<BacklogRecord>(LOG_FILE),
-    BACKLOG_INDEX,
+    backlogIndex,
   );
   const entry = entries.get(id);
   if (!entry || removed.has(id))
@@ -522,7 +522,7 @@ function handleMove(rest: string[], chatFlag: string | null): void {
   const sourceArea = normalizeSurfaceRef(
     entry.file,
     SURFACE,
-    CONFIG.targets ?? [],
+    config.targets ?? [],
   );
   requireKnownArea(sourceArea);
   const source = resolveSurfaceArg(sourceArea);
@@ -562,7 +562,7 @@ function handleShow(rest: string[]): void {
   if (!found) {
     // The queue no longer holds it, which is the ordinary state for anything already synced.
     // The index still does, so a closed id a decision cites stays resolvable.
-    const cached = findEntry(BACKLOG_INDEX, id);
+    const cached = findEntry(backlogIndex, id);
     if (!cached && !existsSync(LOG_FILE)) {
       console.error('No backlog log yet.');
       process.exit(0);

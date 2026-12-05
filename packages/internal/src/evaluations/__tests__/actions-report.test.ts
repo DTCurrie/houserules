@@ -21,13 +21,13 @@ function tempDir() {
   temps.push(dir);
   return dir;
 }
-after(() => {
-  for (const dir of temps) rmSync(dir, { recursive: true, force: true });
-});
 
 function run(args: string[]) {
   return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
 }
+after(() => {
+  for (const dir of temps) rmSync(dir, { recursive: true, force: true });
+});
 
 describe('actions-report table', () => {
   test('sorts by arm then sample and renders every cell form', () => {

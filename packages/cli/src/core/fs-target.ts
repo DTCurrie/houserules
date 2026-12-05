@@ -14,6 +14,15 @@ import { randomBytes } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 
 /**
+ * Where one-shot merge backups live. Self-gitignored on first use, so a host repo never
+ * sees them as untracked noise the way the old beside-the-file `.bak` was.
+ */
+export const BACKUP_DIR = '.claude/backups';
+
+/** The permission and special bits of `st_mode`, without the file-type bits. */
+const PERMISSION_BITS = 0o7777;
+
+/**
  * The one filesystem seam for a target repo. `apply.ts` writes through it and the drift
  * engine reads through it, so "what a run would touch" and "what a run did touch" are
  * computed by the same code.
@@ -154,9 +163,6 @@ export class TargetRepo {
   }
 }
 
-/** The permission and special bits of `st_mode`, without the file-type bits. */
-const PERMISSION_BITS = 0o7777;
-
 /** Creates {@link BACKUP_DIR} and its self-gitignore under `rootAbsolute` when missing. */
 export function ensureBackupDir(rootAbsolute: string): void {
   const dir = join(rootAbsolute, BACKUP_DIR);
@@ -164,12 +170,6 @@ export function ensureBackupDir(rootAbsolute: string): void {
   const ignore = join(dir, '.gitignore');
   if (!existsSync(ignore)) writeFileSync(ignore, '*\n');
 }
-
-/**
- * Where one-shot merge backups live. Self-gitignored on first use, so a host repo never
- * sees them as untracked noise the way the old beside-the-file `.bak` was.
- */
-export const BACKUP_DIR = '.claude/backups';
 
 /**
  * The repo-relative backup destination for `relativePath`. Flattened to one level, with a

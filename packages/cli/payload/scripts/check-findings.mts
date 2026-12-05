@@ -75,14 +75,41 @@ const SUCCESS_STATUS_MAX = 299;
 const EXIT_DEFECTS = 1;
 const EXIT_USAGE_ERROR = 2;
 
-function headings(text: string): string[] {
-  let inFence = false;
-  const found: string[] = [];
-  for (const line of text.split('\n')) {
-    if (/^```/.test(line)) inFence = !inFence;
-    else if (!inFence && /^## /.test(line)) found.push(line.trim());
-  }
-  return found;
+const invisibleCharacters = /[\u200b\u2061-\u2064]/g;
+
+const HTML_CONTENT_TYPE = /\b(?:text\/html|application\/xhtml\+xml)\b/i;
+const HTML_BODY_START = /^\s*(?:<!doctype html|<html)/i;
+
+const footnoteReference =
+  /<sup\b[^>]*>\s*<a\b[^>]*\bhref\s*=\s*["']#[^"']*["'][^>]*>[^<]*<\/a>\s*<\/sup>/gi;
+const mathWithAlttext =
+  /<math\b[^>]*?\balttext\s*=\s*"([^"]*)"[^>]*>[\s\S]*?<\/math>/gi;
+
+const citation = /(https?:\/\/[^\s"→]+)\s*→\s*"((?:[^"\\]|\\.)+)"/g;
+
+const TRAILING_PUNCTUATION = /[.,;:!?]+$/;
+const QUOTE_START_LENGTH = 60;
+
+const entry = process.argv[1];
+
+interface CitedQuote {
+  file: string;
+  id: string;
+  url: string;
+  quote: string;
+}
+
+type PageResult =
+  { text: string } | { unreachable: string } | { unconvertible: string };
+
+interface Invocation {
+  files: string[];
+  shouldVerifyUrls: boolean;
+  maxUrls: number;
+  timeoutMs: number;
+  destinations: string;
+  order: string | undefined;
+  covers: string | undefined;
 }
 
 /** Defects for a file whose `##` headings must match the template's, in order, once each. */
@@ -118,12 +145,33 @@ export function checkCovers(text: string, ids: readonly string[]): string[] {
   return defects;
 }
 
-const INVISIBLE_CHARACTERS = /[\u200b\u2061-\u2064]/g;
+/**
+ * Page text for the quote search. Only a page the content type marks as HTML goes through the
+ * converter, which may throw. Every page then loses its Markdown markup.
+ */
+export function pageText(
+  body: string,
+  contentType: string,
+  convert: MarkdownConverter,
+): string {
+  if (!isHtmlPage(body, contentType)) return normalizeForMatch(body);
+  return normalizeForMatch(convert(simplifyMarkup(body)));
+}
+
+function headings(text: string): string[] {
+  let inFence = false;
+  const found: string[] = [];
+  for (const line of text.split('\n')) {
+    if (/^```/.test(line)) inFence = !inFence;
+    else if (!inFence && /^## /.test(line)) found.push(line.trim());
+  }
+  return found;
+}
 
 /** Folds curly quotes and dashes to ASCII, collapses whitespace, and lowercases. */
 function normalizeText(text: string): string {
   return text
-    .replace(INVISIBLE_CHARACTERS, '')
+    .replace(invisibleCharacters, '')
     .replace(/[\u2018\u2019\u201a\u201b]/g, "'")
     .replace(/[\u201c\u201d\u201e\u201f]/g, '"')
     .replace(/[\u2010-\u2015\u2212]/g, '-')
@@ -149,18 +197,10 @@ function normalizeForMatch(text: string): string {
   return normalizeText(stripMarkdown(text));
 }
 
-const HTML_CONTENT_TYPE = /\b(?:text\/html|application\/xhtml\+xml)\b/i;
-const HTML_BODY_START = /^\s*(?:<!doctype html|<html)/i;
-
 function isHtmlPage(body: string, contentType: string): boolean {
   if (contentType.trim() === '') return HTML_BODY_START.test(body);
   return HTML_CONTENT_TYPE.test(contentType);
 }
-
-const FOOTNOTE_REFERENCE =
-  /<sup\b[^>]*>\s*<a\b[^>]*\bhref\s*=\s*["']#[^"']*["'][^>]*>[^<]*<\/a>\s*<\/sup>/gi;
-const MATH_WITH_ALTTEXT =
-  /<math\b[^>]*?\balttext\s*=\s*"([^"]*)"[^>]*>[\s\S]*?<\/math>/gi;
 
 /**
  * Drops footnote references (a `<sup>` holding only an in-page link) and replaces each LaTeXML
@@ -168,31 +208,9 @@ const MATH_WITH_ALTTEXT =
  */
 function simplifyMarkup(html: string): string {
   return html
-    .replace(FOOTNOTE_REFERENCE, '')
-    .replace(MATH_WITH_ALTTEXT, (_match, alttext: string) => ` ${alttext} `);
+    .replace(footnoteReference, '')
+    .replace(mathWithAlttext, (_match, alttext: string) => ` ${alttext} `);
 }
-
-/**
- * Page text for the quote search. Only a page the content type marks as HTML goes through the
- * converter, which may throw. Every page then loses its Markdown markup.
- */
-export function pageText(
-  body: string,
-  contentType: string,
-  convert: MarkdownConverter,
-): string {
-  if (!isHtmlPage(body, contentType)) return normalizeForMatch(body);
-  return normalizeForMatch(convert(simplifyMarkup(body)));
-}
-
-interface CitedQuote {
-  file: string;
-  id: string;
-  url: string;
-  quote: string;
-}
-
-const CITATION = /(https?:\/\/[^\s"→]+)\s*→\s*"((?:[^"\\]|\\.)+)"/g;
 
 /** Every `<URL> → "<quote>"` pair in the evidence lines of each file. */
 function collectCitations(
@@ -203,7 +221,7 @@ function collectCitations(
   for (const file of files)
     for (const finding of parseFindings(textOf.get(file) as string))
       for (const line of finding.fields.get('evidence') ?? [])
-        for (const match of line.matchAll(CITATION))
+        for (const match of line.matchAll(citation))
           cited.push({
             file,
             id: finding.id,
@@ -212,9 +230,6 @@ function collectCitations(
           });
   return cited;
 }
-
-type PageResult =
-  { text: string } | { unreachable: string } | { unconvertible: string };
 
 /** Why a fetch threw: `timeout`, the network cause's code, or the error message. */
 function describeFetchFailure(error: unknown): string {
@@ -276,9 +291,6 @@ async function fetchAll(
   );
   return pages;
 }
-
-const TRAILING_PUNCTUATION = /[.,;:!?]+$/;
-const QUOTE_START_LENGTH = 60;
 
 /** The quoted start of a quote, cut to QUOTE_START_LENGTH characters with an ellipsis. */
 function quoteStart(quote: string): string {
@@ -356,16 +368,6 @@ async function verifyUrls(
     `verify-urls: ${toFetch.length} URL(s) fetched, ${checked} quote(s) checked, ${notFound} not found, ${unreachable} unreachable, ${unconvertible} unconvertible, ${skipped} skipped past the cap`,
   );
   return notFound > 0 || unconvertible > 0;
-}
-
-interface Invocation {
-  files: string[];
-  shouldVerifyUrls: boolean;
-  maxUrls: number;
-  timeoutMs: number;
-  destinations: string;
-  order: string | undefined;
-  covers: string | undefined;
 }
 
 function usageError(message: string): never {
@@ -486,7 +488,5 @@ async function main(): Promise<void> {
     : false;
   process.exit(hasDefects || quotesMissing ? EXIT_DEFECTS : 0);
 }
-
-const entry = process.argv[1];
 if (entry && import.meta.url === pathToFileURL(realpathSync(entry)).href)
   await main();

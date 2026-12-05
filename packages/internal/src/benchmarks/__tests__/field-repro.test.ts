@@ -48,6 +48,9 @@ const SCRIPTS = {
 
 const EXECUTABLE_MODE = 0o755;
 
+let work = '';
+let counter = 0;
+
 interface FixtureOptions {
   scripts?: Record<string, string>;
   origin?: string;
@@ -109,9 +112,6 @@ function isTiming(line: unknown): line is TimingRecord {
     (line.argv === null || Array.isArray(line.argv))
   );
 }
-
-let work = '';
-let counter = 0;
 
 function runCommand(cwd: string, command: string, args: string[]): string {
   const result = spawnSync(command, args, { cwd, encoding: 'utf8' });

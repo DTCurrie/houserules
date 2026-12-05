@@ -216,11 +216,15 @@ describe('three', () => {
       'the base rule must ship a directory glob for a guide glob to nest under',
     ).toBe('**/three/**');
 
-    const uncovered = ['threlte', 'r3f'].flatMap((guide) =>
-      pathGlobs(readFileSync(guidePath(root, guide), 'utf8'))
-        .filter((glob) => !glob.startsWith(baseDirGlob!.slice(0, -1)))
-        .map((glob) => `${guide}: ${glob}`),
-    );
+    const uncovered: string[] = [];
+    for (const guide of ['threlte', 'r3f']) {
+      const globs = pathGlobs(readFileSync(guidePath(root, guide), 'utf8'));
+      for (const glob of globs) {
+        if (!glob.startsWith(baseDirGlob!.slice(0, -1))) {
+          uncovered.push(`${guide}: ${glob}`);
+        }
+      }
+    }
 
     expect(
       uncovered,

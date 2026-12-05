@@ -34,12 +34,42 @@ import { runIn, runScript } from '#test/run';
 import { stubRunner } from '#test/runner-stub';
 import { editHouseConfig, readJson } from '#test/installed-tree';
 
+const SCRIPT = '.claude/scripts/verify-changed.mjs';
+
+const SHARE_VARIABLES = [
+  'VITEST_MAX_WORKERS',
+  'WIREIT_PARALLEL',
+  'pnpm_config_workspace_concurrency',
+] as const;
+
+const CONFIG = '.claude/houserules.config.json';
+
+const RUN_FULL = ['--run', '--full'];
+
 interface CityvillePackageJson {
   dependencies?: Record<string, string>;
   [key: string]: unknown;
 }
 
-const SCRIPT = '.claude/scripts/verify-changed.mjs';
+interface RootScope {
+  scope: {
+    package: string;
+    reason: string;
+    commands: string[];
+    argv: string[][];
+  }[];
+}
+
+interface ScopeJson {
+  source: string;
+  degraded: boolean;
+  scope: { package: string; reason: string; argv: string[][] }[];
+}
+
+interface JobSpan {
+  start: number;
+  end: number;
+}
 
 function pkg(
   name: string,
@@ -84,12 +114,6 @@ function useStubVerifyRunner(
     if (timeoutMs !== undefined) verify.timeoutMs = timeoutMs;
   });
 }
-
-const SHARE_VARIABLES = [
-  'VITEST_MAX_WORKERS',
-  'WIREIT_PARALLEL',
-  'pnpm_config_workspace_concurrency',
-] as const;
 
 /** Swaps the stub runner for one that records each share variable, or `unset`, per call. */
 function useEnvRecordingRunner(root: string): void {
@@ -138,6 +162,150 @@ function runVerifyWithParentEnv(
     encoding: 'utf8',
     env: { ...env, ...parentEnv },
   });
+}
+
+function fakeBudgetSignals(ncpu: number, load1: number): () => BudgetSignals {
+  return () => ({ ncpu, load1, availableMemory: 0 });
+}
+
+function eighteenCores(): BudgetSignals {
+  return {
+    ncpu: 18,
+    load1: 3,
+    availableMemory: 0,
+  };
+}
+
+function setRootCommands(root: string, rootCommands: string[]): void {
+  editHouseConfig(root, (config) => {
+    (config.verify as { rootCommands?: string[] }).rootCommands = rootCommands;
+  });
+}
+
+function renameRootPackage(root: string, name: string): void {
+  const path = join(root, 'package.json');
+  const manifest = readJson<Record<string, unknown>>(path);
+  manifest['name'] = name;
+  writeFileSync(path, JSON.stringify(manifest, null, 2));
+}
+
+function scopeOf(root: string): RootScope['scope'] {
+  const r = runScript(root, SCRIPT, { args: ['--json'] });
+  expect(r.status, r.stderr).toBe(0);
+  return (JSON.parse(r.stdout) as RootScope).scope;
+}
+
+function runFrom(cwd: string, root: string, args: string[]) {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.NODE_PATH;
+  return spawnSync(process.execPath, [join(root, SCRIPT), ...args], {
+    cwd,
+    encoding: 'utf8',
+    env,
+  });
+}
+
+function scopeReasons(stdout: string): Record<string, string> {
+  const out = JSON.parse(stdout) as ScopeJson;
+  return Object.fromEntries(out.scope.map((s) => [s.package, s.reason]));
+}
+
+/** A linked worktree of `root` holding no config, as a gitignored one is never checked out. */
+function addWorktreeWithoutConfig(root: string): string {
+  const parent = mkdtempSync(join(tmpdir(), 'kit-worktree-'));
+  onTestFinished(() => rmSync(parent, { recursive: true, force: true }));
+  const worktree = join(parent, 'phase');
+  runIn(root, 'git', ['worktree', 'add', '-q', '-b', 'phase', worktree]);
+  rmSync(join(worktree, CONFIG), { force: true });
+  return worktree;
+}
+
+function runWithoutGit(root: string, args: string[]) {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    GIT_DIR: join(root, 'no-such-git-dir'),
+  };
+  delete env.NODE_PATH;
+  return spawnSync(process.execPath, [join(root, SCRIPT), ...args], {
+    cwd: root,
+    encoding: 'utf8',
+    env,
+  });
+}
+
+/**
+ * Swaps the stub runner for one that appends `start <pkg> <ms>` and `end <pkg> <ms>` to
+ * `timeline.txt` around a wait of `jobs[pkg].ms`, then fails when `jobs[pkg].fail` is set.
+ */
+function useTimelineRunner(
+  root: string,
+  jobs: Record<string, { ms: number; fail?: boolean }>,
+  { concurrent }: { concurrent?: boolean } = {},
+): void {
+  useStubVerifyRunner(root);
+  const timeline = join(root, 'timeline.txt');
+  writeFileSync(
+    join(root, 'stub-timeline.mjs'),
+    [
+      "import { appendFileSync } from 'node:fs';",
+      'const name = process.argv[3];',
+      `const { ms, fail } = ${JSON.stringify(jobs)}[name];`,
+      `appendFileSync(${JSON.stringify(timeline)}, \`start \${name} \${Date.now()}\\n\`);`,
+      'setTimeout(() => {',
+      `  appendFileSync(${JSON.stringify(timeline)}, \`end \${name} \${Date.now()}\\n\`);`,
+      '  if (fail) {',
+      '    process.stderr.write(`${name} broke: type error TS2322\\n`);',
+      '    process.exitCode = 1;',
+      '  }',
+      '}, ms);',
+      '',
+    ].join('\n'),
+  );
+  writeFileSync(
+    join(root, 'stub-runner.sh'),
+    `#!/bin/sh\nexec node ${JSON.stringify(join(root, 'stub-timeline.mjs'))} "$@"\n`,
+  );
+  if (concurrent !== undefined)
+    editHouseConfig(root, (config) => {
+      (config.verify as { concurrent?: boolean }).concurrent = concurrent;
+    });
+}
+
+/** Each package's recorded start and end, in epoch milliseconds. */
+function readTimeline(root: string): Record<string, JobSpan> {
+  const spans: Record<string, JobSpan> = {};
+  for (const line of readFileSync(join(root, 'timeline.txt'), 'utf8')
+    .trim()
+    .split('\n')) {
+    const [event, name, ms] = line.split(' ') as [
+      'start' | 'end',
+      string,
+      string,
+    ];
+    spans[name] = { ...spans[name], [event]: Number(ms) } as JobSpan;
+  }
+  return spans;
+}
+
+function repoWithIndependentPackages(): string {
+  return useInstalledRepo('pnpm-monorepo', { modules: 'verify-changed' });
+}
+
+/** The fixture plus `toolkits/shared` as `@fix/shared`, which cityville and studio both depend on. */
+function repoWithSharedDependency(): string {
+  const root = useInstalledRepo('pnpm-monorepo', { modules: 'verify-changed' });
+  mkdirSync(join(root, 'toolkits/shared'), { recursive: true });
+  writeFileSync(
+    join(root, 'toolkits/shared/package.json'),
+    JSON.stringify({ name: '@fix/shared', private: true }, null, 2),
+  );
+  for (const dir of ['games/cityville', 'apps/studio']) {
+    const path = join(root, dir, 'package.json');
+    const manifest = readJson<CityvillePackageJson>(path);
+    manifest.dependencies = { '@fix/shared': 'workspace:*' };
+    writeFileSync(path, JSON.stringify(manifest, null, 2));
+  }
+  return root;
 }
 
 describe('withDependents', () => {
@@ -360,10 +528,6 @@ describe('planLines', () => {
 });
 
 describe('budgetShareEnv', () => {
-  function fakeBudgetSignals(ncpu: number, load1: number): () => BudgetSignals {
-    return () => ({ ncpu, load1, availableMemory: 0 });
-  }
-
   it('gives a run alone on 18 cores the outer fan-out 4 and no vitest cap', () => {
     const env = budgetShareEnv({ PATH: '/bin' }, fakeBudgetSignals(18, 3), [
       'WIREIT_PARALLEL',
@@ -469,14 +633,6 @@ describe('spawnTimedOut', () => {
 });
 
 describe('jobPlan', () => {
-  function eighteenCores(): BudgetSignals {
-    return {
-      ncpu: 18,
-      load1: 3,
-      availableMemory: 0,
-    };
-  }
-
   it('runs 4 jobs on 18 cores, each child getting a fan-out of 1 and no vitest cap', () => {
     expect(
       jobPlan({ PATH: '/bin' }, eighteenCores, true, ['WIREIT_PARALLEL']),
@@ -707,36 +863,7 @@ describe('verify-changed.mjs --json', () => {
 });
 
 describe('verify-changed.mjs with verify.rootCommands', () => {
-  interface RootScope {
-    scope: {
-      package: string;
-      reason: string;
-      commands: string[];
-      argv: string[][];
-    }[];
-  }
-
-  function setRootCommands(root: string, rootCommands: string[]): void {
-    editHouseConfig(root, (config) => {
-      (config.verify as { rootCommands?: string[] }).rootCommands =
-        rootCommands;
-    });
-  }
-
   const ROOT_ID = '<root>';
-
-  function renameRootPackage(root: string, name: string): void {
-    const path = join(root, 'package.json');
-    const manifest = readJson<Record<string, unknown>>(path);
-    manifest['name'] = name;
-    writeFileSync(path, JSON.stringify(manifest, null, 2));
-  }
-
-  function scopeOf(root: string): RootScope['scope'] {
-    const r = runScript(root, SCRIPT, { args: ['--json'] });
-    expect(r.status, r.stderr).toBe(0);
-    return (JSON.parse(r.stdout) as RootScope).scope;
-  }
 
   it('lists a root entry last, with the root commands and no filter flag, after a diff under one package', () => {
     const root = repoWithStudioDependingOnCityville();
@@ -876,25 +1003,6 @@ describe('verify-changed.mjs with verify.rootCommands', () => {
     ]);
   });
 });
-
-interface ScopeJson {
-  source: string;
-  degraded: boolean;
-  scope: { package: string; reason: string; argv: string[][] }[];
-}
-
-function runWithoutGit(root: string, args: string[]) {
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    GIT_DIR: join(root, 'no-such-git-dir'),
-  };
-  delete env.NODE_PATH;
-  return spawnSync(process.execPath, [join(root, SCRIPT), ...args], {
-    cwd: root,
-    encoding: 'utf8',
-    env,
-  });
-}
 
 describe('verify-changed.mjs --paths', () => {
   let root: string;
@@ -1226,88 +1334,6 @@ describe('verify-changed.mjs --run', () => {
   });
 });
 
-interface JobSpan {
-  start: number;
-  end: number;
-}
-
-/**
- * Swaps the stub runner for one that appends `start <pkg> <ms>` and `end <pkg> <ms>` to
- * `timeline.txt` around a wait of `jobs[pkg].ms`, then fails when `jobs[pkg].fail` is set.
- */
-function useTimelineRunner(
-  root: string,
-  jobs: Record<string, { ms: number; fail?: boolean }>,
-  { concurrent }: { concurrent?: boolean } = {},
-): void {
-  useStubVerifyRunner(root);
-  const timeline = join(root, 'timeline.txt');
-  writeFileSync(
-    join(root, 'stub-timeline.mjs'),
-    [
-      "import { appendFileSync } from 'node:fs';",
-      'const name = process.argv[3];',
-      `const { ms, fail } = ${JSON.stringify(jobs)}[name];`,
-      `appendFileSync(${JSON.stringify(timeline)}, \`start \${name} \${Date.now()}\\n\`);`,
-      'setTimeout(() => {',
-      `  appendFileSync(${JSON.stringify(timeline)}, \`end \${name} \${Date.now()}\\n\`);`,
-      '  if (fail) {',
-      '    process.stderr.write(`${name} broke: type error TS2322\\n`);',
-      '    process.exitCode = 1;',
-      '  }',
-      '}, ms);',
-      '',
-    ].join('\n'),
-  );
-  writeFileSync(
-    join(root, 'stub-runner.sh'),
-    `#!/bin/sh\nexec node ${JSON.stringify(join(root, 'stub-timeline.mjs'))} "$@"\n`,
-  );
-  if (concurrent !== undefined)
-    editHouseConfig(root, (config) => {
-      (config.verify as { concurrent?: boolean }).concurrent = concurrent;
-    });
-}
-
-/** Each package's recorded start and end, in epoch milliseconds. */
-function readTimeline(root: string): Record<string, JobSpan> {
-  const spans: Record<string, JobSpan> = {};
-  for (const line of readFileSync(join(root, 'timeline.txt'), 'utf8')
-    .trim()
-    .split('\n')) {
-    const [event, name, ms] = line.split(' ') as [
-      'start' | 'end',
-      string,
-      string,
-    ];
-    spans[name] = { ...spans[name], [event]: Number(ms) } as JobSpan;
-  }
-  return spans;
-}
-
-function repoWithIndependentPackages(): string {
-  return useInstalledRepo('pnpm-monorepo', { modules: 'verify-changed' });
-}
-
-/** The fixture plus `toolkits/shared` as `@fix/shared`, which cityville and studio both depend on. */
-function repoWithSharedDependency(): string {
-  const root = useInstalledRepo('pnpm-monorepo', { modules: 'verify-changed' });
-  mkdirSync(join(root, 'toolkits/shared'), { recursive: true });
-  writeFileSync(
-    join(root, 'toolkits/shared/package.json'),
-    JSON.stringify({ name: '@fix/shared', private: true }, null, 2),
-  );
-  for (const dir of ['games/cityville', 'apps/studio']) {
-    const path = join(root, dir, 'package.json');
-    const manifest = readJson<CityvillePackageJson>(path);
-    manifest.dependencies = { '@fix/shared': 'workspace:*' };
-    writeFileSync(path, JSON.stringify(manifest, null, 2));
-  }
-  return root;
-}
-
-const RUN_FULL = ['--run', '--full'];
-
 describe('verify-changed.mjs --run jobs', () => {
   it('starts two packages with no dependency edge between them together', () => {
     const root = repoWithIndependentPackages();
@@ -1400,32 +1426,6 @@ describe('verify-changed.mjs --run jobs', () => {
 
 describe('verify-changed.mjs in a linked git worktree', () => {
   const CITY_FILE = 'games/cityville/src/game.ts';
-  const CONFIG = '.claude/houserules.config.json';
-
-  /** A linked worktree of `root` holding no config, as a gitignored one is never checked out. */
-  function addWorktreeWithoutConfig(root: string): string {
-    const parent = mkdtempSync(join(tmpdir(), 'kit-worktree-'));
-    onTestFinished(() => rmSync(parent, { recursive: true, force: true }));
-    const worktree = join(parent, 'phase');
-    runIn(root, 'git', ['worktree', 'add', '-q', '-b', 'phase', worktree]);
-    rmSync(join(worktree, CONFIG), { force: true });
-    return worktree;
-  }
-
-  function runFrom(cwd: string, root: string, args: string[]) {
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    delete env.NODE_PATH;
-    return spawnSync(process.execPath, [join(root, SCRIPT), ...args], {
-      cwd,
-      encoding: 'utf8',
-      env,
-    });
-  }
-
-  function scopeReasons(stdout: string): Record<string, string> {
-    const out = JSON.parse(stdout) as ScopeJson;
-    return Object.fromEntries(out.scope.map((s) => [s.package, s.reason]));
-  }
 
   it('names the changed package and its dependents on a bare run, exiting 0', () => {
     const root = repoWithStudioDependingOnCityville();

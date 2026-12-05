@@ -52,7 +52,11 @@ type ConnectionStatus = 'connected' | 'disconnected' | 'connecting';
 - **Members read in this order:** required readonly, optional readonly, required mutable,
   optional mutable, required functions, optional functions. It applies to interfaces, type
   literals, classes, and object literals. A getter alone counts as readonly, and a getter with
-  a setter counts as mutable. This clause is document-only. `@typescript-eslint/member-ordering`
+  a setter counts as mutable. The order is a recommendation, not a requirement, because member
+  order can change behavior. An object literal's key order shows through `Object.keys`,
+  `JSON.stringify`, and `for...in`, a key written after a spread overrides it, and class field
+  initializers run top to bottom. Where a reorder would change what the code does, keep the
+  order the code needs. This clause is document-only. `@typescript-eslint/member-ordering`
   cannot express it, because `optionalityOrder` splits the whole list once and counts a
   function-typed property as a field.
 - **A file reads in this order:** values, then types, then functions. Exported comes before

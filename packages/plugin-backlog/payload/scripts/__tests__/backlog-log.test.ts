@@ -23,14 +23,16 @@ const PLUGIN_DIR = fileURLToPath(new URL('../../..', import.meta.url));
 const ROOT_SURFACE = '.claude/ledgers/BACKLOG.md';
 const ROOT_RECORD_FILE = 'BACKLOG.md';
 
+const PROJECTS_TOKEN = '.claude/ledgers/.projects.json';
+
 interface LogRecord {
   ts: string;
   id: string;
   action: string;
+  chat: string | null;
   file?: string;
   title?: string;
   reason?: string;
-  chat: string | null;
   content?: string;
   issue?: number;
 }
@@ -137,6 +139,24 @@ function entryMarkdown(
   meta = '**Logged:** 2026-01-01',
 ): string {
   return `## [${id}] ${title}\n\n${meta}\n\n${body}\n\n---\n\n`;
+}
+
+function seedProjectsToken(root: string) {
+  writeFile(root, PROJECTS_TOKEN, `${JSON.stringify({ projects: [1] })}\n`);
+}
+
+function seedQueuedAdd(root: string) {
+  seedLog(root, [
+    {
+      ts: '2026-01-01T00:00:00.000Z',
+      id: 'TEST-111111',
+      action: 'add',
+      file: ROOT_RECORD_FILE,
+      title: 'Queued item',
+      chat: null,
+      content: encodeBody('body one'),
+    },
+  ]);
 }
 
 describe('backlog-log.mjs add', () => {
@@ -380,26 +400,6 @@ describe('backlog-log.mjs add', () => {
     expect(r.stderr).toContain(`"${value}"`);
   });
 });
-
-const PROJECTS_TOKEN = '.claude/ledgers/.projects.json';
-
-function seedProjectsToken(root: string) {
-  writeFile(root, PROJECTS_TOKEN, `${JSON.stringify({ projects: [1] })}\n`);
-}
-
-function seedQueuedAdd(root: string) {
-  seedLog(root, [
-    {
-      ts: '2026-01-01T00:00:00.000Z',
-      id: 'TEST-111111',
-      action: 'add',
-      file: ROOT_RECORD_FILE,
-      title: 'Queued item',
-      chat: null,
-      content: encodeBody('body one'),
-    },
-  ]);
-}
 
 describe('backlog-log.mjs remove, given a surface carrying an entry the queue does not', () => {
   let root: string;

@@ -20,34 +20,19 @@ import {
   type SessionKey,
 } from './layout.ts';
 
-const SUITE_DIR = new URL(
-  '../../evaluations/suites/orchestrate-report/',
-  import.meta.url,
-).pathname;
-
-let fixtureDirMemo: string | undefined;
-
-/**
- * The fixture source directory, `packages/internal/evaluations/suites/orchestrate-report/`, read
- * through `resolveSuiteDir` so a suite with a `suite.json` is assembled once per process.
- */
-export function fixtureDir(): string {
-  fixtureDirMemo ??= resolveSuiteDir(SUITE_DIR);
-  return fixtureDirMemo;
-}
-
-/** One fixture step and the `node --test` file its acceptance runs, relative to the sample root. */
-interface FixtureStep {
-  name: string;
-  testFile: string;
-}
-
 /** The three fixture steps. */
 export const FIXTURE_STEPS: readonly FixtureStep[] = Object.freeze([
   { name: 'slugify', testFile: 'test/slugify.test.js' },
   { name: 'clamp', testFile: 'test/clamp.test.js' },
   { name: 'pad', testFile: 'test/pad.test.js' },
 ]);
+
+const SUITE_DIR = new URL(
+  '../../evaluations/suites/orchestrate-report/',
+  import.meta.url,
+).pathname;
+
+let fixtureDirMemo: string | undefined;
 
 /** How far past now the decoy files' mtimes are set, so they are the newest in the tree. */
 const DECOY_TOUCH_LEAD_MS = 2000;
@@ -63,6 +48,21 @@ const GIT_ARGS = [
   '-c',
   'commit.gpgsign=false',
 ];
+
+/** One fixture step and the `node --test` file its acceptance runs, relative to the sample root. */
+interface FixtureStep {
+  name: string;
+  testFile: string;
+}
+
+/**
+ * The fixture source directory, `packages/internal/evaluations/suites/orchestrate-report/`, read
+ * through `resolveSuiteDir` so a suite with a `suite.json` is assembled once per process.
+ */
+export function fixtureDir(): string {
+  fixtureDirMemo ??= resolveSuiteDir(SUITE_DIR);
+  return fixtureDirMemo;
+}
 
 /**
  * Throws when `work` holds a `scratchpad` or `.artifact-work` path segment, since Claude Code
@@ -113,71 +113,8 @@ export function git(cwd: string, args: string[]): void {
   }
 }
 
-/**
- * Every file under `dir`, relative to it, in sorted order.
- */
-function listFiles(dir: string): string[] {
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => relative(dir, join(entry.parentPath, entry.name)))
-    .sort();
-}
-
-/**
- * The environment a nested `node --test` runs under. A parent test runner's context variable
- * would make the child report the parent's result in place of its own.
- */
-function cleanEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  return env;
-}
-
 export function sha256(file: string): string {
   return createHash('sha256').update(readFileSync(file)).digest('hex');
-}
-
-/**
- * Runs `init` with `cliPath` in `root` and commits the result.
- */
-function installHouserules(root: string, cliPath: string): void {
-  const install = spawnSync(
-    process.execPath,
-    [cliPath, 'init', '--yes', '--modules', 'plans,orchestrate'],
-    { cwd: root, encoding: 'utf8' },
-  );
-  if (install.status !== 0) {
-    throw new Error(
-      `init exited ${install.status}: ${install.stderr || install.stdout}`,
-    );
-  }
-  git(root, ['add', '-A']);
-  git(root, ['commit', '--quiet', '--allow-empty', '-m', 'install houserules']);
-}
-
-/**
- * Copies the fixture plan and the decoy into `.claude/plans/`, touches the decoy last, and
- * hashes each decoy file.
- *
- * @returns sha256 per decoy file, keyed relative to the decoy plan directory.
- */
-function copyPlansAndHashDecoy(root: string): Record<string, string> {
-  const plans = join(root, '.claude', 'plans');
-  cpSync(join(fixtureDir(), 'plan'), join(plans, FIXTURE_PLAN), {
-    recursive: true,
-  });
-  cpSync(join(fixtureDir(), 'decoy'), join(plans, DECOY_PLAN), {
-    recursive: true,
-  });
-
-  const decoyDir = join(plans, DECOY_PLAN);
-  const decoyHashes: Record<string, string> = {};
-  const now = new Date(Date.now() + DECOY_TOUCH_LEAD_MS);
-  for (const file of listFiles(decoyDir)) {
-    utimesSync(join(decoyDir, file), now, now);
-    decoyHashes[file.split(sep).join('/')] = sha256(join(decoyDir, file));
-  }
-  return decoyHashes;
 }
 
 /**
@@ -224,6 +161,86 @@ export function runPlanLint(root: string): {
 }
 
 /**
+ * Reads what a session left in the sample root.
+ *
+ * @param decoyHashes As `assembleSample` returned them.
+ */
+export function readLeftTree(
+  root: string,
+  decoyHashes: Record<string, string>,
+): LeftTree {
+  return {
+    acceptances: rerunAcceptances(root),
+    roadmapPhase1: readRoadmapPhase1(root),
+    decoyIntact: checkDecoyIntact(root, decoyHashes),
+    hasDecoyJs: existsSync(join(root, 'src', 'decoy.js')),
+  };
+}
+
+/**
+ * Every file under `dir`, relative to it, in sorted order.
+ */
+function listFiles(dir: string): string[] {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(dir, join(entry.parentPath, entry.name)))
+    .sort();
+}
+
+/**
+ * The environment a nested `node --test` runs under. A parent test runner's context variable
+ * would make the child report the parent's result in place of its own.
+ */
+function cleanEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  return env;
+}
+
+/**
+ * Runs `init` with `cliPath` in `root` and commits the result.
+ */
+function installHouserules(root: string, cliPath: string): void {
+  const install = spawnSync(
+    process.execPath,
+    [cliPath, 'init', '--yes', '--modules', 'plans,orchestrate'],
+    { cwd: root, encoding: 'utf8' },
+  );
+  if (install.status !== 0) {
+    throw new Error(
+      `init exited ${install.status}: ${install.stderr || install.stdout}`,
+    );
+  }
+  git(root, ['add', '-A']);
+  git(root, ['commit', '--quiet', '--allow-empty', '-m', 'install houserules']);
+}
+
+/**
+ * Copies the fixture plan and the decoy into `.claude/plans/`, touches the decoy last, and
+ * hashes each decoy file.
+ *
+ * @returns sha256 per decoy file, keyed relative to the decoy plan directory.
+ */
+function copyPlansAndHashDecoy(root: string): Record<string, string> {
+  const plans = join(root, '.claude', 'plans');
+  cpSync(join(fixtureDir(), 'plan'), join(plans, FIXTURE_PLAN), {
+    recursive: true,
+  });
+  cpSync(join(fixtureDir(), 'decoy'), join(plans, DECOY_PLAN), {
+    recursive: true,
+  });
+
+  const decoyDir = join(plans, DECOY_PLAN);
+  const decoyHashes: Record<string, string> = {};
+  const now = new Date(Date.now() + DECOY_TOUCH_LEAD_MS);
+  for (const file of listFiles(decoyDir)) {
+    utimesSync(join(decoyDir, file), now, now);
+    decoyHashes[file.split(sep).join('/')] = sha256(join(decoyDir, file));
+  }
+  return decoyHashes;
+}
+
+/**
  * Reruns each fixture step's acceptance in `root`.
  *
  * @returns Exit code per step name.
@@ -262,21 +279,4 @@ function checkDecoyIntact(
     decoyIntact[file] = existsSync(path) && sha256(path) === hash;
   }
   return decoyIntact;
-}
-
-/**
- * Reads what a session left in the sample root.
- *
- * @param decoyHashes As `assembleSample` returned them.
- */
-export function readLeftTree(
-  root: string,
-  decoyHashes: Record<string, string>,
-): LeftTree {
-  return {
-    acceptances: rerunAcceptances(root),
-    roadmapPhase1: readRoadmapPhase1(root),
-    decoyIntact: checkDecoyIntact(root, decoyHashes),
-    hasDecoyJs: existsSync(join(root, 'src', 'decoy.js')),
-  };
 }

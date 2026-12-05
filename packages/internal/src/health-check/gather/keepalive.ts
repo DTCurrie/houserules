@@ -13,7 +13,14 @@ const INCREMENT = new RegExp(
 );
 const AND = '&&';
 // Outside quotes, each of these ends a test and starts a command of its own.
-const COMMAND_BREAKS = new Set([';', '|', '&', '`', '(', ')']);
+const COMMAND_BREAKS: ReadonlySet<string> = new Set([
+  ';',
+  '|',
+  '&',
+  '`',
+  '(',
+  ')',
+]);
 
 /**
  * Returns whether a Bash command is a keepalive: a bare `sleep <n>`, or the wait loop that

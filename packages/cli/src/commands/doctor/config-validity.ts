@@ -13,7 +13,7 @@ import {
 import { validateHouseConfig } from '@houserules/api/internal';
 import type { CheckResult, Finding, HouseConfig } from '@houserules/api';
 import type { Ctx } from '../../detect.js';
-import { MODULES } from '../../plan.js';
+import { builtInModules } from '../../plan.js';
 import {
   PluginResolutionError,
   type BuildRegistryOptions,
@@ -34,6 +34,108 @@ export interface ConfigValidity extends CheckResult {
    * stopped early, which is also every case where `configProblems` is non-empty.
    */
   registry: Registry | null;
+}
+
+/**
+ * Whether `.claude/houserules.config.json` satisfies the schema and describes a repo that
+ * actually exists: every target's paths, package, and named scripts, plus any workspace
+ * package no target covers.
+ *
+ * The schema gate is absolute. A config the schema rejects is one whose fields cannot be
+ * trusted to be the types this function reads them as, so a rejection returns
+ * immediately rather than walking `targets` that may not be an array. Reporting what a
+ * malformed config "says" about the repo would be reporting noise, and the user's next
+ * action is the same either way: fix the config and run doctor again.
+ */
+export function checkConfigValidity(root: string, ctx: Ctx): ConfigValidity {
+  const findings: Finding[] = [];
+  const configProblems: string[] = [];
+  const config = ctx.claude.houseConfig;
+  const manifest = ctx.claude.manifest;
+
+  if (!config) {
+    findings.push({
+      level: manifest ? 'ERROR' : 'WARN',
+      msg: 'no .claude/houserules.config.json',
+    });
+    return { findings, readouts: [], configProblems, registry: null };
+  }
+
+  // Schema validation runs first: a rejected config is one the hooks are silently
+  // misreading, and the field name beats the downstream symptom.
+  const raw = readFileSync(
+    join(root, '.claude', 'houserules.config.json'),
+    'utf8',
+  );
+  configProblems.push(...validateHouseConfig(raw));
+  for (const problem of configProblems) {
+    findings.push({
+      level: 'ERROR',
+      msg: `houserules.config.json: ${problem}`,
+    });
+  }
+  if (configProblems.length)
+    return { findings, readouts: [], configProblems, registry: null };
+
+  // A plugin that cannot load gates exactly like a schema rejection: every later
+  // check would read a tree it cannot attribute, and `--fix` would plan writes from
+  // it. Recorded as a config problem, not just a finding, so `doctor()`'s existing
+  // `configProblems.length` gate stops the run before drift reconciliation can write.
+  // A peer range the CLI does not satisfy is the exception and only warns. Doctor is the
+  // command that diagnoses a stale install, so a hard fail here left the repo unobservable.
+  // A 0.x minor stays breaking for the commands that write, which keep the throw.
+  const degradeToWarn: BuildRegistryOptions = {
+    onPeerMismatch: (pluginName, message) => {
+      findings.push({
+        level: 'WARN',
+        msg: `plugin "${pluginName}": ${message}`,
+      });
+    },
+  };
+  let registry: Registry;
+  try {
+    registry = buildRegistry(root, config, builtInModules, degradeToWarn);
+  } catch (error) {
+    if (!(error instanceof PluginResolutionError)) throw error;
+    const msg = `plugin "${error.pluginName}": ${error.message}`;
+    configProblems.push(msg);
+    findings.push({ level: 'ERROR', msg });
+    return { findings, readouts: [], configProblems, registry: null };
+  }
+
+  const workspacePackages = listWorkspacePackages(root);
+  const workspaceNames = new Set(workspacePackages.map((p) => p.name));
+  const verifyInstalled = Boolean(
+    installedModuleIds(config, manifest)?.includes('verify-changed'),
+  );
+
+  const targetResult = checkTargetScripts(
+    root,
+    config,
+    workspaceNames,
+    verifyInstalled,
+  );
+  findings.push(...targetResult.findings);
+  findings.push(
+    ...checkRootScripts(
+      root,
+      targetResult.rootFixCommands,
+      targetResult.rootVerifyCommands,
+    ),
+  );
+
+  // The per-target loop above walks only NAMED verify commands, so a repo that names none
+  // anywhere is exactly the repo it says nothing about. That repo's verify-changed.mts
+  // --run degrades to a no-op message instead of failing, so doctor is what catches it.
+  if (verifyInstalled && !targetResult.anyVerifyCommand)
+    findings.push({
+      level: 'WARN',
+      msg: 'verify-changed is installed but no verify command is configured — add a "verify" block to .claude/houserules.config.json, or "verifyCommands" to each target. Without one --run has nothing to run.',
+    });
+
+  findings.push(...checkWorkspaceCoverage(config, registry, workspacePackages));
+
+  return { findings, readouts: [], configProblems, registry };
 }
 
 /**
@@ -191,106 +293,4 @@ function checkWorkspaceCoverage(
       });
   }
   return findings;
-}
-
-/**
- * Whether `.claude/houserules.config.json` satisfies the schema and describes a repo that
- * actually exists: every target's paths, package, and named scripts, plus any workspace
- * package no target covers.
- *
- * The schema gate is absolute. A config the schema rejects is one whose fields cannot be
- * trusted to be the types this function reads them as, so a rejection returns
- * immediately rather than walking `targets` that may not be an array. Reporting what a
- * malformed config "says" about the repo would be reporting noise, and the user's next
- * action is the same either way: fix the config and run doctor again.
- */
-export function checkConfigValidity(root: string, ctx: Ctx): ConfigValidity {
-  const findings: Finding[] = [];
-  const configProblems: string[] = [];
-  const config = ctx.claude.houseConfig;
-  const manifest = ctx.claude.manifest;
-
-  if (!config) {
-    findings.push({
-      level: manifest ? 'ERROR' : 'WARN',
-      msg: 'no .claude/houserules.config.json',
-    });
-    return { findings, readouts: [], configProblems, registry: null };
-  }
-
-  // Schema validation runs first: a rejected config is one the hooks are silently
-  // misreading, and the field name beats the downstream symptom.
-  const raw = readFileSync(
-    join(root, '.claude', 'houserules.config.json'),
-    'utf8',
-  );
-  configProblems.push(...validateHouseConfig(raw));
-  for (const problem of configProblems) {
-    findings.push({
-      level: 'ERROR',
-      msg: `houserules.config.json: ${problem}`,
-    });
-  }
-  if (configProblems.length)
-    return { findings, readouts: [], configProblems, registry: null };
-
-  // A plugin that cannot load gates exactly like a schema rejection: every later
-  // check would read a tree it cannot attribute, and `--fix` would plan writes from
-  // it. Recorded as a config problem, not just a finding, so `doctor()`'s existing
-  // `configProblems.length` gate stops the run before drift reconciliation can write.
-  // A peer range the CLI does not satisfy is the exception and only warns. Doctor is the
-  // command that diagnoses a stale install, so a hard fail here left the repo unobservable.
-  // A 0.x minor stays breaking for the commands that write, which keep the throw.
-  const degradeToWarn: BuildRegistryOptions = {
-    onPeerMismatch: (pluginName, message) => {
-      findings.push({
-        level: 'WARN',
-        msg: `plugin "${pluginName}": ${message}`,
-      });
-    },
-  };
-  let registry: Registry;
-  try {
-    registry = buildRegistry(root, config, MODULES, degradeToWarn);
-  } catch (error) {
-    if (!(error instanceof PluginResolutionError)) throw error;
-    const msg = `plugin "${error.pluginName}": ${error.message}`;
-    configProblems.push(msg);
-    findings.push({ level: 'ERROR', msg });
-    return { findings, readouts: [], configProblems, registry: null };
-  }
-
-  const workspacePackages = listWorkspacePackages(root);
-  const workspaceNames = new Set(workspacePackages.map((p) => p.name));
-  const verifyInstalled = Boolean(
-    installedModuleIds(config, manifest)?.includes('verify-changed'),
-  );
-
-  const targetResult = checkTargetScripts(
-    root,
-    config,
-    workspaceNames,
-    verifyInstalled,
-  );
-  findings.push(...targetResult.findings);
-  findings.push(
-    ...checkRootScripts(
-      root,
-      targetResult.rootFixCommands,
-      targetResult.rootVerifyCommands,
-    ),
-  );
-
-  // The per-target loop above walks only NAMED verify commands, so a repo that names none
-  // anywhere is exactly the repo it says nothing about. That repo's verify-changed.mts
-  // --run degrades to a no-op message instead of failing, so doctor is what catches it.
-  if (verifyInstalled && !targetResult.anyVerifyCommand)
-    findings.push({
-      level: 'WARN',
-      msg: 'verify-changed is installed but no verify command is configured — add a "verify" block to .claude/houserules.config.json, or "verifyCommands" to each target. Without one --run has nothing to run.',
-    });
-
-  findings.push(...checkWorkspaceCoverage(config, registry, workspacePackages));
-
-  return { findings, readouts: [], configProblems, registry };
 }

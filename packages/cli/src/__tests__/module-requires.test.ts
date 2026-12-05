@@ -10,6 +10,8 @@ import {
 } from '../module-requires.js';
 import type { RegisteredModule, Registry } from '../plugin-registry.js';
 
+const noOptions = { moduleOptions: () => ({}) };
+
 interface Spec {
   id: string;
   alias?: string;
@@ -47,8 +49,6 @@ function registryOf(specs: Spec[]): Registry {
     get: (id) => modules.find((module) => module.id === id),
   };
 }
-
-const noOptions = { moduleOptions: () => ({}) };
 
 describe('closeRequirements', () => {
   it('adds a directly required module', () => {

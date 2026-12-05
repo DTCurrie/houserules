@@ -32,6 +32,9 @@ import { init } from '../init.js';
 import type { Flags } from '../../cli-contract.js';
 import type { RegisteredModule } from '../../plugin-registry.js';
 
+const KIT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const FIXTURE_PLUGIN = join(KIT_ROOT, 'test/plugin-fixture');
+
 function optionlessModule(id: string): RegisteredModule {
   const def: ModuleDef = {
     id,
@@ -84,6 +87,30 @@ function seedUserSettings(root: string): void {
     )}\n`,
   );
 }
+
+function seedConfig(root: string, config: object): void {
+  mkdirSync(join(root, '.claude'), { recursive: true });
+  writeFileSync(houseConfigPath(root), `${JSON.stringify(config)}\n`);
+}
+
+function ensureFixtureSelfLink(): void {
+  const link = join(FIXTURE_PLUGIN, 'node_modules', '@houserules', 'cli');
+  if (existsSync(link)) return;
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(KIT_ROOT, link, 'dir');
+}
+
+vi.mock('../../ui.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../ui.js')>();
+  return {
+    ...actual,
+    selectModules: vi.fn(actual.selectModules),
+    confirmTargets: vi.fn(actual.confirmTargets),
+    selectModuleOptions: vi.fn(actual.selectModuleOptions),
+    confirm: vi.fn(actual.confirm),
+    message: vi.fn(actual.message),
+  };
+});
 
 describe('init --yes on a pnpm monorepo', () => {
   let root: string;
@@ -513,11 +540,6 @@ describe('init on a repo with AGENTS.md and no CLAUDE.md', () => {
 });
 
 describe('init with a partial pre-seeded config', () => {
-  function seedConfig(root: string, config: object): void {
-    mkdirSync(join(root, '.claude'), { recursive: true });
-    writeFileSync(houseConfigPath(root), `${JSON.stringify(config)}\n`);
-  }
-
   it('fills the missing required keys and keeps the keys the user set', () => {
     const root = useRepo('npm-single');
     writeFileSync(join(root, 'AGENTS.md'), '# agents\n');
@@ -738,16 +760,6 @@ describe('init settings signature recorded in the manifest', () => {
   });
 });
 
-const KIT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const FIXTURE_PLUGIN = join(KIT_ROOT, 'test/plugin-fixture');
-
-function ensureFixtureSelfLink(): void {
-  const link = join(FIXTURE_PLUGIN, 'node_modules', '@houserules', 'cli');
-  if (existsSync(link)) return;
-  mkdirSync(dirname(link), { recursive: true });
-  symlinkSync(KIT_ROOT, link, 'dir');
-}
-
 describe('init --module-option against a houserules.config.json that already exists', () => {
   const OPTION_MODULE = 'fixture/fixture-langs';
   let root: string;
@@ -901,18 +913,6 @@ describe('init with module requirements', () => {
     );
     expect(treeHash(root)).toBe(before);
   });
-});
-
-vi.mock('../../ui.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../ui.js')>();
-  return {
-    ...actual,
-    selectModules: vi.fn(actual.selectModules),
-    confirmTargets: vi.fn(actual.confirmTargets),
-    selectModuleOptions: vi.fn(actual.selectModuleOptions),
-    confirm: vi.fn(actual.confirm),
-    message: vi.fn(actual.message),
-  };
 });
 
 describe('init interactive option choice that declares a requirement', () => {

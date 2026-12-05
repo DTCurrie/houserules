@@ -13,6 +13,12 @@ import {
 import { parseOptions, runBench, runProfile } from '../run.ts';
 import { GATE } from '../stats.ts';
 
+const RUN_PATH = fileURLToPath(new URL('../run.ts', import.meta.url));
+const CLI_SPAWN_TIMEOUT_MS = 120_000;
+const FAKE_COMMIT = 'a'.repeat(40);
+const NOISY_SAMPLES_MS = [10, 10, 10, 10, 10, 20, 30, 40, 50, 60];
+const scratch = mkdtempSync(join(tmpdir(), 'bench-run-test-'));
+
 type RunOptions = Parameters<typeof runBench>[0];
 type Deps = NonNullable<Parameters<typeof runBench>[1]>;
 
@@ -50,13 +56,6 @@ function readResult(path: string): ResultFile {
   return parsed;
 }
 
-const RUN_PATH = fileURLToPath(new URL('../run.ts', import.meta.url));
-const CLI_SPAWN_TIMEOUT_MS = 120_000;
-const FAKE_COMMIT = 'a'.repeat(40);
-const NOISY_SAMPLES_MS = [10, 10, 10, 10, 10, 20, 30, 40, 50, 60];
-const scratch = mkdtempSync(join(tmpdir(), 'bench-run-test-'));
-after(() => rmSync(scratch, { recursive: true, force: true }));
-
 function fakeCase(name: string, script = 'process.exit(0)'): BenchCase {
   return {
     name,
@@ -68,14 +67,14 @@ function fakeCase(name: string, script = 'process.exit(0)'): BenchCase {
 
 function fakeDeps(cases: BenchCase[], overrides: Deps = {}): Deps {
   return {
+    suites: { fake: async () => ({ cases: async () => cases }) },
+    repoDir: scratch,
     ensureBuild: (rev: string) => ({
       commit: FAKE_COMMIT,
       root: scratch,
       cached: true,
       rev,
     }),
-    SUITES: { fake: async () => ({ cases: async () => cases }) },
-    repoDir: scratch,
     log: () => {},
     ...overrides,
   };
@@ -92,6 +91,7 @@ function options(name: string, extra: Partial<RunOptions> = {}): RunOptions {
     ...extra,
   };
 }
+after(() => rmSync(scratch, { recursive: true, force: true }));
 
 describe('runBench', () => {
   it('writes schema-shaped JSON in smoke mode and exits 0', async () => {

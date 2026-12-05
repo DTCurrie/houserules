@@ -45,12 +45,12 @@ const USER_SLUG = /^-(Users|home)-[^-]+/;
 const ERROR_PREFIX_OPEN = '[';
 const ERROR_PREFIX_CLOSE = ']: ';
 
-const FIXER_MESSAGES = new Set([
+const FIXER_MESSAGES: ReadonlySet<string> = new Set([
   'Running lint/format auto-fix',
   'Running lint:fix + format:fix',
 ]);
 const FIXER_SCRIPT = 'lint-format-fix';
-const EDIT_TOOLS = new Map([
+const EDIT_TOOLS: ReadonlyMap<string, string> = new Map([
   ['Edit', 'file_path'],
   ['MultiEdit', 'file_path'],
   ['Write', 'file_path'],
@@ -697,11 +697,16 @@ function cliHistory(root: string): CliVersion[] {
     try {
       const pkg: unknown = JSON.parse(v.text);
       if (!isObject(pkg)) throw new Error('package.json is not an object');
-      version =
-        [pkg.dependencies, pkg.devDependencies, pkg.peerDependencies]
-          .map((deps) => (isObject(deps) ? deps[CLI_PACKAGE] : undefined))
-          .find((declared) => declared !== undefined && declared !== null) ??
-        null;
+      for (const deps of [
+        pkg.dependencies,
+        pkg.devDependencies,
+        pkg.peerDependencies,
+      ]) {
+        const declared = isObject(deps) ? deps[CLI_PACKAGE] : undefined;
+        if (declared === undefined || declared === null) continue;
+        version = declared;
+        break;
+      }
     } catch {
       // Unparseable package.json at that commit.
     }
@@ -816,27 +821,37 @@ function targetsOf(facts: RepoFacts, paths: string[]): string[] {
   const prefixes = facts.targets
     .map((target) => (isObject(target) ? target.pathPrefix : undefined))
     .filter((prefix): prefix is string => typeof prefix === 'string');
-  return prefixes.filter((prefix) =>
-    paths.some((editedPath) => editedPath.startsWith(prefix)),
-  );
+  const matched: string[] = [];
+  for (const prefix of prefixes) {
+    if (paths.some((editedPath) => editedPath.startsWith(prefix)))
+      matched.push(prefix);
+  }
+  return matched;
 }
 
 function overlapCounts(runs: StopRun[]): number[] {
   function span(tsMs: number, durationMs: number | null): [number, number] {
     return [tsMs - (durationMs ?? 0), tsMs];
   }
-  return runs.map((run) => {
+  const counts: number[] = [];
+  for (const run of runs) {
     const runTsMs = run.tsMs;
-    if (runTsMs === null) return 0;
+    if (runTsMs === null) {
+      counts.push(0);
+      continue;
+    }
     const [start, end] = span(runTsMs, run.durationMs);
-    return runs.filter((other) => {
+    let overlapping = 0;
+    for (const other of runs) {
       const otherTsMs = other.tsMs;
-      if (other === run || otherTsMs === null) return false;
-      if (other.session === run.session) return false;
+      if (other === run || otherTsMs === null) continue;
+      if (other.session === run.session) continue;
       const [oStart, oEnd] = span(otherTsMs, other.durationMs);
-      return oStart <= end && start <= oEnd;
-    }).length;
-  });
+      if (oStart <= end && start <= oEnd) overlapping += 1;
+    }
+    counts.push(overlapping);
+  }
+  return counts;
 }
 
 function groupByRoot(

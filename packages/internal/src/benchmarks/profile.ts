@@ -7,6 +7,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { measureCase, type BenchCase } from './timing.ts';
 
+const MICROSECONDS_PER_MILLISECOND = 1000;
+const PERCENT = 100;
+const ROUND_FACTOR = 1000;
+const FRAME_KEY_SEPARATOR = '\u0000';
+const UNTIMED_WARMUP_SETTINGS = { warmup: 0, runs: 1 };
+const ANONYMOUS = '(anonymous)';
+const PROFILE_SUFFIX = '.cpuprofile';
+const PROFILE_DIR_PREFIX = 'profile-';
+
 /** One call-graph node of a V8 cpuprofile. */
 interface ProfileNode {
   id: number;
@@ -41,24 +50,6 @@ interface ProfileOptions {
   top: number;
   interval: number;
   profilesRoot?: string | undefined;
-}
-
-const MICROSECONDS_PER_MILLISECOND = 1000;
-const PERCENT = 100;
-const ROUND_FACTOR = 1000;
-const FRAME_KEY_SEPARATOR = '\u0000';
-const UNTIMED_WARMUP_SETTINGS = { warmup: 0, runs: 1 };
-const ANONYMOUS = '(anonymous)';
-const PROFILE_SUFFIX = '.cpuprofile';
-const PROFILE_DIR_PREFIX = 'profile-';
-
-/** Default profile root: `<os.tmpdir()>/houserules-bench/profiles`. */
-function defaultProfilesRoot(): string {
-  return join(tmpdir(), 'houserules-bench', 'profiles');
-}
-
-function round(value: number): number {
-  return Math.round(value * ROUND_FACTOR) / ROUND_FACTOR;
 }
 
 /**
@@ -136,43 +127,6 @@ export function mergeProfiles(
   return { totalSelfMs: round(totalSelfMs), totalsMs, topFrames };
 }
 
-/** The profiler flags appended to `NODE_OPTIONS`, so child node processes profile too. */
-function profilerFlags(dir: string, interval: number): string {
-  return `--cpu-prof --cpu-prof-dir=${dir} --cpu-prof-interval=${interval}`;
-}
-
-function isCpuProfile(value: unknown): value is CpuProfile {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'nodes' in value &&
-    Array.isArray(value.nodes) &&
-    'samples' in value &&
-    Array.isArray(value.samples) &&
-    'timeDeltas' in value &&
-    Array.isArray(value.timeDeltas)
-  );
-}
-
-function parseCpuProfile(text: string): CpuProfile {
-  const parsed: unknown = JSON.parse(text);
-  if (!isCpuProfile(parsed)) throw new Error('not a V8 cpuprofile');
-  return parsed;
-}
-
-function readProfiles(profileDir: string): {
-  files: string[];
-  parsed: CpuProfile[];
-} {
-  const files = readdirSync(profileDir)
-    .filter((file) => file.endsWith(PROFILE_SUFFIX))
-    .sort();
-  const parsed = files.map((file) =>
-    parseCpuProfile(readFileSync(join(profileDir, file), 'utf8')),
-  );
-  return { files, parsed };
-}
-
 /**
  * Run one case under the profiler and return the merged result. One untimed warmup runs without
  * the profiler, then `runs` runs write `.cpuprofile` files into a fresh directory under
@@ -210,4 +164,50 @@ export function profileCase(benchCase: BenchCase, options: ProfileOptions) {
     totalSelfMs: merged.totalSelfMs,
     topFrames: merged.topFrames,
   };
+}
+
+/** Default profile root: `<os.tmpdir()>/houserules-bench/profiles`. */
+function defaultProfilesRoot(): string {
+  return join(tmpdir(), 'houserules-bench', 'profiles');
+}
+
+function round(value: number): number {
+  return Math.round(value * ROUND_FACTOR) / ROUND_FACTOR;
+}
+
+/** The profiler flags appended to `NODE_OPTIONS`, so child node processes profile too. */
+function profilerFlags(dir: string, interval: number): string {
+  return `--cpu-prof --cpu-prof-dir=${dir} --cpu-prof-interval=${interval}`;
+}
+
+function isCpuProfile(value: unknown): value is CpuProfile {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'nodes' in value &&
+    Array.isArray(value.nodes) &&
+    'samples' in value &&
+    Array.isArray(value.samples) &&
+    'timeDeltas' in value &&
+    Array.isArray(value.timeDeltas)
+  );
+}
+
+function parseCpuProfile(text: string): CpuProfile {
+  const parsed: unknown = JSON.parse(text);
+  if (!isCpuProfile(parsed)) throw new Error('not a V8 cpuprofile');
+  return parsed;
+}
+
+function readProfiles(profileDir: string): {
+  files: string[];
+  parsed: CpuProfile[];
+} {
+  const files = readdirSync(profileDir)
+    .filter((file) => file.endsWith(PROFILE_SUFFIX))
+    .sort();
+  const parsed = files.map((file) =>
+    parseCpuProfile(readFileSync(join(profileDir, file), 'utf8')),
+  );
+  return { files, parsed };
 }

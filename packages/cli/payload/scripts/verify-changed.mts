@@ -78,6 +78,14 @@ const SHARE_VARIABLES = [
   'pnpm_config_workspace_concurrency',
 ] as const;
 
+/**
+ * The root entry's key in every map keyed by `package`. No npm package name can contain `<` or
+ * `>`, so a workspace package never takes it, even one named like the root `package.json`.
+ */
+const ROOT_ENTRY_ID = '<root>';
+
+const CONFIG_PATH = '.claude/houserules.config.json';
+
 /** Where the changed-path list came from. */
 export type ScopeSource = 'git' | 'paths' | 'full';
 
@@ -89,41 +97,48 @@ export interface ScopeEntry {
   argv?: string[][];
 }
 
-// Working-tree dirty paths + everything committed since the base branch, when it
-// resolves. This is the same baseline the changeset nudge uses.
-function changedPaths(root: string, base: string): string[] {
-  const out = new Set<string>();
-  const status = git(root, ['status', '--porcelain']);
-  if (status === null) throw new Error('git status failed');
-  for (const line of status.split('\n').filter(Boolean))
-    out.add(
-      line
-        .slice(3)
-        .trim()
-        .replace(/^"|"$/g, '')
-        .replace(/^.*\s->\s/, ''),
-    );
-  const branch = git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim();
-  if (
-    branch &&
-    branch !== base &&
-    git(root, ['rev-parse', '--verify', '--quiet', base]) !== null
-  ) {
-    const committed = git(root, ['diff', '--name-only', `${base}...HEAD`]);
-    if (committed === null) throw new Error('git diff failed');
-    for (const p of committed.split('\n').filter(Boolean)) out.add(p);
-  }
-  return [...out];
+/**
+ * The fields of a finished step that {@link spawnTimedOut} reads. A step the cap killed
+ * carries an `ETIMEDOUT` error and its signal, the same shape `spawnSync` gives.
+ */
+export interface FinishedSpawn {
+  signal: NodeJS.Signals | null;
+  error?: Error;
 }
 
-/** Every package name `p`'s manifest lists in any of its four dependency fields. */
-function manifestDependencyNames(workspacePackage: WorkspacePackage): string[] {
-  return Object.keys({
-    ...workspacePackage.pkg.dependencies,
-    ...workspacePackage.pkg.devDependencies,
-    ...workspacePackage.pkg.peerDependencies,
-    ...workspacePackage.pkg.optionalDependencies,
-  });
+/** The flags `verify-changed` reads. `paths` is `undefined` when `--paths` is absent. */
+interface ParsedArgs {
+  mode: 'run' | 'json' | 'plan';
+  isFullScope: boolean;
+  paths: string[] | undefined;
+}
+
+/** The root entry's scripts, from `verify.rootCommands`. */
+interface RootEntrySpec {
+  commands: string[];
+}
+
+/** How many verify jobs may run at once, and the environment every job's children get. */
+interface JobPlan {
+  limit: number;
+  childEnv: NodeJS.ProcessEnv;
+}
+
+interface Residue {
+  pkg: string;
+  step: string;
+  output: string;
+}
+
+interface StepResult extends FinishedSpawn {
+  status: number | null;
+  output: string;
+}
+
+/** One finished job: its verdict line, and the residue when it failed. */
+interface JobResult {
+  verdict: string;
+  residue?: Residue;
 }
 
 // Seed with the changed package names, then pull in every package that transitively
@@ -151,19 +166,6 @@ export function withDependents(
     }
   }
   return inScope;
-}
-
-/** Each package target's `pathPrefix` and name, longest prefix first so a nested target wins over its ancestor. */
-function ownersByLongestPrefix(
-  targets: ConfigTarget[],
-): { prefix: string; name: string }[] {
-  return targets
-    .filter((t) => t.pathPrefix && t.packageName && t.packageName !== '.')
-    .map((t) => ({
-      prefix: t.pathPrefix as string,
-      name: t.packageName as string,
-    }))
-    .sort((a, b) => b.prefix.length - a.prefix.length);
 }
 
 /**
@@ -232,11 +234,230 @@ export function verifyArgv(
   return filterFlag ? [filterFlag, name, script] : [...runPrefix, script];
 }
 
-/** The flags `verify-changed` reads. `paths` is `undefined` when `--paths` is absent. */
-interface ParsedArgs {
-  mode: 'run' | 'json' | 'plan';
-  isFullScope: boolean;
-  paths: string[] | undefined;
+/** The `--run`-less plan output: a summary line, one command line per step, a closing note. */
+export function planLines(
+  scope: ScopeEntry[],
+  runner: string,
+  filterFlag: string,
+  runPrefix: string[],
+  base: string,
+  degraded: boolean,
+  source: ScopeSource,
+): string[] {
+  const changedCount = scope.filter((s) => s.reason === 'changed').length;
+  const dependentCount = scope.filter((s) => s.reason === 'dependent').length;
+  let summary: string;
+  if (degraded) {
+    summary = `${scope.length} package(s), FULL SCOPE (git/config unavailable)`;
+  } else if (source === 'full') {
+    summary = `${scope.length} package(s), FULL SCOPE (--full)`;
+  } else {
+    summary =
+      `${scope.length} package(s) in scope (${changedCount} changed` +
+      (dependentCount ? ` + ${dependentCount} dependent` : '') +
+      `) vs base \`${base}\``;
+  }
+  const lines = [`verify-changed: ${summary}`];
+  for (const s of scope) {
+    if (!s.commands?.length)
+      lines.push(`  ${s.package}  [${s.reason}]  SKIPPED (no verify commands)`);
+    (s.commands ?? []).forEach((script, index) => {
+      const argv =
+        s.argv?.[index] ?? verifyArgv(s.package, script, filterFlag, runPrefix);
+      lines.push(`  ${s.package}  [${s.reason}]  ${runner} ${argv.join(' ')}`);
+    });
+  }
+  if (source === 'paths')
+    lines.push(
+      "Note: --paths selects packages, not tests. Each selected package still runs its steps package-wide, so a run can test a sibling's in-progress edit in the same package.",
+    );
+  lines.push(
+    'Run each command; report one compact line per package: "<pkg>: PASS" or "<pkg>: FAIL (<step>)".',
+  );
+  return lines;
+}
+
+/**
+ * The environment for each verify child: `parentEnv` plus the share variables for a run
+ * alone, whose share is the whole budget. That share never falls under vitest's default
+ * pool, so `VITEST_MAX_WORKERS` is left to the caller. A variable the caller already set
+ * passes through unchanged, so a run inside a wave keeps the wave's share. Signals that
+ * cannot be read return `parentEnv` as it is. `toolShareVariables` are the variables the
+ * installed tool fragments declare, each set to the outer fan-out like the pnpm one.
+ */
+export function budgetShareEnv(
+  parentEnv: NodeJS.ProcessEnv,
+  readBudgetSignals: () => BudgetSignals,
+  toolShareVariables: string[],
+): NodeJS.ProcessEnv {
+  let signals: BudgetSignals;
+  try {
+    signals = readBudgetSignals();
+  } catch {
+    return parentEnv;
+  }
+  const share = budgetFor({ ncpu: signals.ncpu, load1: signals.load1 });
+  const { outer } = divideShare(share, vitestDefaultPool(signals.ncpu));
+  const env = { ...parentEnv };
+  for (const name of toolShareVariables) env[name] ??= String(outer);
+  env.pnpm_config_workspace_concurrency ??= String(outer);
+  return env;
+}
+
+/**
+ * The job limit and child environment for `--run`, from signals read once. Concurrent, the
+ * limit is the outer fan-out of the run-alone share, and each child gets `shareFor(budget,
+ * limit)` divided the same way. That share never falls under vitest's default pool at the
+ * computed limit, so `VITEST_MAX_WORKERS` is left to the caller. The plan falls back to one job with
+ * {@link budgetShareEnv}'s environment when `isConcurrent` is false or the caller set any
+ * share variable, since the run then sits inside someone else's budget. Signals that cannot
+ * be read give one job and `parentEnv` as it is.
+ */
+export function jobPlan(
+  parentEnv: NodeJS.ProcessEnv,
+  readBudgetSignals: () => BudgetSignals,
+  isConcurrent: boolean,
+  toolShareVariables: string[],
+): JobPlan {
+  let signals: BudgetSignals;
+  try {
+    signals = readBudgetSignals();
+  } catch {
+    return { limit: 1, childEnv: parentEnv };
+  }
+  const isInsideCallerBudget = [...SHARE_VARIABLES, ...toolShareVariables].some(
+    (name) => parentEnv[name] !== undefined,
+  );
+  if (!isConcurrent || isInsideCallerBudget)
+    return {
+      limit: 1,
+      childEnv: budgetShareEnv(parentEnv, () => signals, toolShareVariables),
+    };
+  const budget = budgetFor({ ncpu: signals.ncpu, load1: signals.load1 });
+  const pool = vitestDefaultPool(signals.ncpu);
+  const limit = divideShare(budget, pool).outer;
+  const { outer } = divideShare(shareFor(budget, limit), pool);
+  const childEnv: NodeJS.ProcessEnv = {
+    ...parentEnv,
+    pnpm_config_workspace_concurrency: String(outer),
+  };
+  for (const name of toolShareVariables) childEnv[name] = String(outer);
+  return { limit, childEnv };
+}
+
+/**
+ * Each scope entry's in-scope dependencies: the other scope packages its manifest lists in
+ * any dependency field. An entry with no workspace manifest, such as a single-package
+ * repo's, has none.
+ */
+export function jobEdges(
+  scope: ScopeEntry[],
+  packages: WorkspacePackage[],
+): Map<string, string[]> {
+  const inScope = new Set(scope.map((s) => s.package));
+  const byName = new Map(packages.map((p) => [p.name, p]));
+  const edges = new Map<string, string[]>();
+  for (const s of scope) {
+    if (s.reason === 'root') {
+      const others: string[] = [];
+      for (const other of scope) if (other !== s) others.push(other.package);
+      edges.set(s.package, others);
+      continue;
+    }
+    const manifest = byName.get(s.package);
+    const deps: string[] = [];
+    if (manifest) {
+      for (const d of manifestDependencyNames(manifest))
+        if (d !== s.package && inScope.has(d)) deps.push(d);
+    }
+    edges.set(s.package, deps);
+  }
+  return edges;
+}
+
+/**
+ * The next job to start from `pending`, which is in scope order: the first whose every
+ * in-scope dependency has exited. When none is ready and `runningCount` is 0, the first
+ * pending job, so a dependency cycle never deadlocks the run. `undefined` means wait for a
+ * running job to exit.
+ */
+export function nextJob(
+  pending: string[],
+  edges: Map<string, string[]>,
+  exited: Set<string>,
+  runningCount: number,
+): string | undefined {
+  for (const name of pending) {
+    const deps = edges.get(name) ?? [];
+    if (deps.every((dep) => exited.has(dep))) return name;
+  }
+  return runningCount === 0 ? pending[0] : undefined;
+}
+
+/**
+ * Whether a failed step ended because `cap` killed it. An uncapped step is never timed
+ * out, since nothing here sent the signal.
+ */
+export function spawnTimedOut(
+  result: FinishedSpawn,
+  cap: number | undefined,
+): boolean {
+  return (
+    cap !== undefined &&
+    ((result.error as NodeJS.ErrnoException | undefined)?.code ===
+      'ETIMEDOUT' ||
+      result.signal !== null)
+  );
+}
+
+// Working-tree dirty paths + everything committed since the base branch, when it
+// resolves. This is the same baseline the changeset nudge uses.
+function changedPaths(root: string, base: string): string[] {
+  const out = new Set<string>();
+  const status = git(root, ['status', '--porcelain']);
+  if (status === null) throw new Error('git status failed');
+  for (const line of status.split('\n').filter(Boolean))
+    out.add(
+      line
+        .slice(3)
+        .trim()
+        .replace(/^"|"$/g, '')
+        .replace(/^.*\s->\s/, ''),
+    );
+  const branch = git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim();
+  if (
+    branch &&
+    branch !== base &&
+    git(root, ['rev-parse', '--verify', '--quiet', base]) !== null
+  ) {
+    const committed = git(root, ['diff', '--name-only', `${base}...HEAD`]);
+    if (committed === null) throw new Error('git diff failed');
+    for (const p of committed.split('\n').filter(Boolean)) out.add(p);
+  }
+  return [...out];
+}
+
+/** Every package name `p`'s manifest lists in any of its four dependency fields. */
+function manifestDependencyNames(workspacePackage: WorkspacePackage): string[] {
+  return Object.keys({
+    ...workspacePackage.pkg.dependencies,
+    ...workspacePackage.pkg.devDependencies,
+    ...workspacePackage.pkg.peerDependencies,
+    ...workspacePackage.pkg.optionalDependencies,
+  });
+}
+
+/** Each package target's `pathPrefix` and name, longest prefix first so a nested target wins over its ancestor. */
+function ownersByLongestPrefix(
+  targets: ConfigTarget[],
+): { prefix: string; name: string }[] {
+  return targets
+    .filter((t) => t.pathPrefix && t.packageName && t.packageName !== '.')
+    .map((t) => ({
+      prefix: t.pathPrefix as string,
+      name: t.packageName as string,
+    }))
+    .sort((a, b) => b.prefix.length - a.prefix.length);
 }
 
 /** Parses argv (without node and script). `--paths` takes the next token as a comma list, empty entries dropped. */
@@ -246,12 +467,11 @@ function parseArgs(argv: string[]): ParsedArgs {
     pathsAt === -1
       ? undefined
       : (argv[pathsAt + 1] ?? '').split(',').filter(Boolean);
+  let mode: ParsedArgs['mode'] = 'plan';
+  if (argv.includes('--run')) mode = 'run';
+  else if (argv.includes('--json')) mode = 'json';
   return {
-    mode: argv.includes('--run')
-      ? 'run'
-      : argv.includes('--json')
-        ? 'json'
-        : 'plan',
+    mode,
     isFullScope: argv.includes('--full'),
     paths,
   };
@@ -300,45 +520,6 @@ function relatedArgv(
   return filterFlag ? [filterFlag, name, ...expanded] : expanded;
 }
 
-/** The `--run`-less plan output: a summary line, one command line per step, a closing note. */
-export function planLines(
-  scope: ScopeEntry[],
-  runner: string,
-  filterFlag: string,
-  runPrefix: string[],
-  base: string,
-  degraded: boolean,
-  source: ScopeSource,
-): string[] {
-  const changedCount = scope.filter((s) => s.reason === 'changed').length;
-  const dependentCount = scope.filter((s) => s.reason === 'dependent').length;
-  const summary = degraded
-    ? `${scope.length} package(s), FULL SCOPE (git/config unavailable)`
-    : source === 'full'
-      ? `${scope.length} package(s), FULL SCOPE (--full)`
-      : `${scope.length} package(s) in scope (${changedCount} changed` +
-        (dependentCount ? ` + ${dependentCount} dependent` : '') +
-        `) vs base \`${base}\``;
-  const lines = [`verify-changed: ${summary}`];
-  for (const s of scope) {
-    if (!s.commands?.length)
-      lines.push(`  ${s.package}  [${s.reason}]  SKIPPED (no verify commands)`);
-    (s.commands ?? []).forEach((script, index) => {
-      const argv =
-        s.argv?.[index] ?? verifyArgv(s.package, script, filterFlag, runPrefix);
-      lines.push(`  ${s.package}  [${s.reason}]  ${runner} ${argv.join(' ')}`);
-    });
-  }
-  if (source === 'paths')
-    lines.push(
-      "Note: --paths selects packages, not tests. Each selected package still runs its steps package-wide, so a run can test a sibling's in-progress edit in the same package.",
-    );
-  lines.push(
-    'Run each command; report one compact line per package: "<pkg>: PASS" or "<pkg>: FAIL (<step>)".',
-  );
-  return lines;
-}
-
 /** Whether `script` runs the `relatedCommand` template: the `test` step of a changed package under `--paths`, with the key set. */
 function usesRelatedCommand(
   script: string,
@@ -352,17 +533,6 @@ function usesRelatedCommand(
     entry.reason === 'changed' &&
     relatedCommand !== undefined
   );
-}
-
-/**
- * The root entry's key in every map keyed by `package`. No npm package name can contain `<` or
- * `>`, so a workspace package never takes it, even one named like the root `package.json`.
- */
-const ROOT_ENTRY_ID = '<root>';
-
-/** The root entry's scripts, from `verify.rootCommands`. */
-interface RootEntrySpec {
-  commands: string[];
 }
 
 /**
@@ -445,8 +615,6 @@ function selectScope(
   }
 }
 
-const CONFIG_PATH = '.claude/houserules.config.json';
-
 /**
  * The directory whose config applies to the work tree at `root`. A linked worktree does not
  * carry the gitignored config, so it falls back to the main checkout's, found through the git
@@ -487,7 +655,9 @@ async function main() {
   const packages = listWorkspacePackages(root);
 
   const rootCommands = verify.rootCommands ?? [];
-  const source: ScopeSource = isFullScope ? 'full' : paths ? 'paths' : 'git';
+  let source: ScopeSource = 'git';
+  if (isFullScope) source = 'full';
+  else if (paths) source = 'paths';
   const { scope, degraded, selected } = selectScope(
     source,
     paths,
@@ -567,164 +737,6 @@ async function main() {
 }
 
 /**
- * The environment for each verify child: `parentEnv` plus the share variables for a run
- * alone, whose share is the whole budget. That share never falls under vitest's default
- * pool, so `VITEST_MAX_WORKERS` is left to the caller. A variable the caller already set
- * passes through unchanged, so a run inside a wave keeps the wave's share. Signals that
- * cannot be read return `parentEnv` as it is. `toolShareVariables` are the variables the
- * installed tool fragments declare, each set to the outer fan-out like the pnpm one.
- */
-export function budgetShareEnv(
-  parentEnv: NodeJS.ProcessEnv,
-  readBudgetSignals: () => BudgetSignals,
-  toolShareVariables: string[],
-): NodeJS.ProcessEnv {
-  let signals: BudgetSignals;
-  try {
-    signals = readBudgetSignals();
-  } catch {
-    return parentEnv;
-  }
-  const share = budgetFor({ ncpu: signals.ncpu, load1: signals.load1 });
-  const { outer } = divideShare(share, vitestDefaultPool(signals.ncpu));
-  const env = { ...parentEnv };
-  for (const name of toolShareVariables) env[name] ??= String(outer);
-  env.pnpm_config_workspace_concurrency ??= String(outer);
-  return env;
-}
-
-/** How many verify jobs may run at once, and the environment every job's children get. */
-interface JobPlan {
-  limit: number;
-  childEnv: NodeJS.ProcessEnv;
-}
-
-/**
- * The job limit and child environment for `--run`, from signals read once. Concurrent, the
- * limit is the outer fan-out of the run-alone share, and each child gets `shareFor(budget,
- * limit)` divided the same way. That share never falls under vitest's default pool at the
- * computed limit, so `VITEST_MAX_WORKERS` is left to the caller. The plan falls back to one job with
- * {@link budgetShareEnv}'s environment when `isConcurrent` is false or the caller set any
- * share variable, since the run then sits inside someone else's budget. Signals that cannot
- * be read give one job and `parentEnv` as it is.
- */
-export function jobPlan(
-  parentEnv: NodeJS.ProcessEnv,
-  readBudgetSignals: () => BudgetSignals,
-  isConcurrent: boolean,
-  toolShareVariables: string[],
-): JobPlan {
-  let signals: BudgetSignals;
-  try {
-    signals = readBudgetSignals();
-  } catch {
-    return { limit: 1, childEnv: parentEnv };
-  }
-  const isInsideCallerBudget = [...SHARE_VARIABLES, ...toolShareVariables].some(
-    (name) => parentEnv[name] !== undefined,
-  );
-  if (!isConcurrent || isInsideCallerBudget)
-    return {
-      limit: 1,
-      childEnv: budgetShareEnv(parentEnv, () => signals, toolShareVariables),
-    };
-  const budget = budgetFor({ ncpu: signals.ncpu, load1: signals.load1 });
-  const pool = vitestDefaultPool(signals.ncpu);
-  const limit = divideShare(budget, pool).outer;
-  const { outer } = divideShare(shareFor(budget, limit), pool);
-  const childEnv: NodeJS.ProcessEnv = {
-    ...parentEnv,
-    pnpm_config_workspace_concurrency: String(outer),
-  };
-  for (const name of toolShareVariables) childEnv[name] = String(outer);
-  return { limit, childEnv };
-}
-
-/**
- * Each scope entry's in-scope dependencies: the other scope packages its manifest lists in
- * any dependency field. An entry with no workspace manifest, such as a single-package
- * repo's, has none.
- */
-export function jobEdges(
-  scope: ScopeEntry[],
-  packages: WorkspacePackage[],
-): Map<string, string[]> {
-  const inScope = new Set(scope.map((s) => s.package));
-  const byName = new Map(packages.map((p) => [p.name, p]));
-  return new Map(
-    scope.map((s) => {
-      if (s.reason === 'root')
-        return [
-          s.package,
-          scope.filter((other) => other !== s).map((other) => other.package),
-        ];
-      const manifest = byName.get(s.package);
-      const deps = manifest
-        ? manifestDependencyNames(manifest).filter(
-            (d) => d !== s.package && inScope.has(d),
-          )
-        : [];
-      return [s.package, deps];
-    }),
-  );
-}
-
-/**
- * The next job to start from `pending`, which is in scope order: the first whose every
- * in-scope dependency has exited. When none is ready and `runningCount` is 0, the first
- * pending job, so a dependency cycle never deadlocks the run. `undefined` means wait for a
- * running job to exit.
- */
-export function nextJob(
-  pending: string[],
-  edges: Map<string, string[]>,
-  exited: Set<string>,
-  runningCount: number,
-): string | undefined {
-  const ready = pending.find((name) =>
-    (edges.get(name) ?? []).every((dep) => exited.has(dep)),
-  );
-  if (ready !== undefined) return ready;
-  return runningCount === 0 ? pending[0] : undefined;
-}
-
-/**
- * The fields of a finished step that {@link spawnTimedOut} reads. A step the cap killed
- * carries an `ETIMEDOUT` error and its signal, the same shape `spawnSync` gives.
- */
-export interface FinishedSpawn {
-  error?: Error;
-  signal: NodeJS.Signals | null;
-}
-
-/**
- * Whether a failed step ended because `cap` killed it. An uncapped step is never timed
- * out, since nothing here sent the signal.
- */
-export function spawnTimedOut(
-  result: FinishedSpawn,
-  cap: number | undefined,
-): boolean {
-  return (
-    cap !== undefined &&
-    ((result.error as NodeJS.ErrnoException | undefined)?.code ===
-      'ETIMEDOUT' ||
-      result.signal !== null)
-  );
-}
-
-interface Residue {
-  pkg: string;
-  step: string;
-  output: string;
-}
-
-interface StepResult extends FinishedSpawn {
-  status: number | null;
-  output: string;
-}
-
-/**
  * Runs one step as a child and resolves once it closes, never rejecting. With `cap` set, a
  * step still running after `cap` ms is sent SIGTERM and resolves with an `ETIMEDOUT` error.
  * `output` is the step's stdout followed by its stderr.
@@ -779,12 +791,6 @@ function runStep(
     });
     child.on('close', finish);
   });
-}
-
-/** One finished job: its verdict line, and the residue when it failed. */
-interface JobResult {
-  verdict: string;
-  residue?: Residue;
 }
 
 /** Runs `entry`'s steps in order, stopping at the first failure. */

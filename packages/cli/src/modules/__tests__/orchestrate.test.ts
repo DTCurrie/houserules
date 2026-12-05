@@ -38,6 +38,28 @@ function baseAnswers(overrides: Partial<Answers> = {}): Answers {
   };
 }
 
+function unwrapped(text: string): string {
+  return text.replace(/\s+/g, ' ');
+}
+
+function tempRootWithAgent(toolsLine: string, name = 'task-worker'): string {
+  const root = mkdtempSync(join(tmpdir(), 'orchestrate-check-'));
+  mkdirSync(join(root, '.claude', 'agents'), { recursive: true });
+  writeFileSync(
+    join(root, '.claude', 'agents', `${name}.md`),
+    `---\nname: ${name}\n${toolsLine}\nmodel: sonnet\n---\nbody\n`,
+  );
+  return root;
+}
+
+/** The agent files a plan writes, leaving out the self-gitignore and every other write. */
+function agentWrites(actions: Action[]) {
+  return actions.filter(
+    (a): a is Extract<Action, { kind: 'write' }> =>
+      a.kind === 'write' && a.dest.startsWith('.claude/agents/'),
+  );
+}
+
 describe('orchestrate', () => {
   it('uses the reviewers module', () => {
     expect(uses).toContainEqual({ id: 'reviewers' });
@@ -388,9 +410,6 @@ describe('orchestrate', () => {
     });
 
     describe('a phase close and the milestone step barrier', () => {
-      function unwrapped(text: string): string {
-        return text.replace(/\s+/g, ' ');
-      }
       let phaseClose: string;
       let milestone: string;
 
@@ -692,14 +711,6 @@ describe('renderTaskWorkerBase, given a server pattern', () => {
   });
 });
 
-/** The agent files a plan writes, leaving out the self-gitignore and every other write. */
-function agentWrites(actions: Action[]) {
-  return actions.filter(
-    (a): a is Extract<Action, { kind: 'write' }> =>
-      a.kind === 'write' && a.dest.startsWith('.claude/agents/'),
-  );
-}
-
 describe('orchestrate plan(), variant selection', () => {
   const ctx = {} as Ctx;
 
@@ -976,16 +987,6 @@ describe('orchestrate plan(), orchestrate.workerTools', () => {
 });
 
 describe('check', () => {
-  function tempRootWithAgent(toolsLine: string, name = 'task-worker'): string {
-    const root = mkdtempSync(join(tmpdir(), 'orchestrate-check-'));
-    mkdirSync(join(root, '.claude', 'agents'), { recursive: true });
-    writeFileSync(
-      join(root, '.claude', 'agents', `${name}.md`),
-      `---\nname: ${name}\n${toolsLine}\nmodel: sonnet\n---\nbody\n`,
-    );
-    return root;
-  }
-
   it('warns when phase-orchestrator lacks a tool orchestrate.orchestratorTools names', () => {
     const root = tempRootWithAgent('tools: Read, Agent', 'phase-orchestrator');
     const ctx = {

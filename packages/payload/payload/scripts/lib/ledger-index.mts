@@ -1,6 +1,14 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+/**
+ * Bumped whenever the stored shape changes.
+ *
+ * An index written by an older version is discarded rather than migrated. It costs one `pull` to
+ * rebuild and a migration path for a cache is work that buys nothing.
+ */
+const INDEX_VERSION = 1;
+
 /** The two ledgers houserules keeps. */
 export type LedgerKind = 'backlog' | 'decisions';
 
@@ -31,14 +39,6 @@ export interface LedgerEntry {
   supersedes: string[];
   supersededBy: string | null;
 }
-
-/**
- * Bumped whenever the stored shape changes.
- *
- * An index written by an older version is discarded rather than migrated. It costs one `pull` to
- * rebuild and a migration path for a cache is work that buys nothing.
- */
-const INDEX_VERSION = 1;
 
 export interface LedgerIndex {
   version: number;

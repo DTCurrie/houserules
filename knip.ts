@@ -30,7 +30,7 @@ const config: KnipConfig = {
         // Compiled to payload-dist/ and copied into a user's .claude/scripts/, where hooks and
         // skills invoke them by path, never by import. See CLAUDE.md's payload/ section.
         'payload/scripts/**/*.mts',
-        // The built-in modules from src/plan.ts's `MODULES`. plan.ts consumes each as a
+        // The built-in modules from src/plan.ts's `builtInModules`. plan.ts consumes each as a
         // namespace object satisfying `ModuleDef`, so knip sees the namespace used but not the
         // named exports inside it.
         'src/modules/ci-settings.ts',

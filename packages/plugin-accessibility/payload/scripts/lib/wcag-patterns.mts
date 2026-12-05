@@ -1,25 +1,3 @@
-/** One markup pattern and the criteria a change touching it is subject to. */
-export interface MarkupPattern {
-  /** Stable kebab-case handle, used in output and in tests. */
-  id: string;
-  /** What the pattern looks for, phrased as the thing in the markup, not the regex. */
-  label: string;
-  /** Success criterion numbers, in ascending order, as they appear in wcag22.md. */
-  criteria: string[];
-  /**
-   * Matched against the file's raw source. Must carry the `g` flag so the matcher can count
-   * occurrences, and must be stateless between calls, which the matcher guarantees by
-   * resetting `lastIndex`.
-   */
-  test: RegExp;
-}
-
-/** One pattern that fired, with how many times it matched. */
-export interface PatternHit {
-  pattern: MarkupPattern;
-  count: number;
-}
-
 /**
  * The markup-pattern to success-criterion map, matched by {@link matchPatterns}.
  *
@@ -32,7 +10,7 @@ export interface PatternHit {
  * Over-inclusion is the cheap failure. Naming a criterion that turns out not to apply costs one
  * read. Missing one costs a defect. Prefer a loose pattern.
  */
-export const MARKUP_PATTERNS: MarkupPattern[] = [
+export const markupPatterns: MarkupPattern[] = [
   {
     id: 'image-icon-or-svg',
     label: 'an image, icon, or svg element',
@@ -175,6 +153,28 @@ export const MARKUP_PATTERNS: MarkupPattern[] = [
   },
 ];
 
+/** One markup pattern and the criteria a change touching it is subject to. */
+export interface MarkupPattern {
+  /** Stable kebab-case handle, used in output and in tests. */
+  id: string;
+  /** What the pattern looks for, phrased as the thing in the markup, not the regex. */
+  label: string;
+  /** Success criterion numbers, in ascending order, as they appear in wcag22.md. */
+  criteria: string[];
+  /**
+   * Matched against the file's raw source. Must carry the `g` flag so the matcher can count
+   * occurrences, and must be stateless between calls, which the matcher guarantees by
+   * resetting `lastIndex`.
+   */
+  test: RegExp;
+}
+
+/** One pattern that fired, with how many times it matched. */
+export interface PatternHit {
+  pattern: MarkupPattern;
+  count: number;
+}
+
 /**
  * Every pattern that fires against `source`, in table order.
  *
@@ -183,7 +183,7 @@ export const MARKUP_PATTERNS: MarkupPattern[] = [
  */
 export function matchPatterns(source: string): PatternHit[] {
   const hits: PatternHit[] = [];
-  for (const pattern of MARKUP_PATTERNS) {
+  for (const pattern of markupPatterns) {
     pattern.test.lastIndex = 0;
     const count = (source.match(pattern.test) ?? []).length;
     if (count > 0) hits.push({ pattern, count });

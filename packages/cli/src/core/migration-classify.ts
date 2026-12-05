@@ -16,52 +16,6 @@ import { classifiedDests } from './local-edit-hints.js';
 
 const RULE_DEST = /^\.claude\/rules\/(.+)\.md$/;
 
-function readOrNull(path: string): string | null {
-  try {
-    return readFileSync(path, 'utf8');
-  } catch {
-    return null;
-  }
-}
-
-/** How a classified rule's disk frontmatter stands against the one houserules ships. */
-type RuleFrontmatter =
-  | { kind: 'unedited' }
-  | { kind: 'paths-only'; ruleId: string; paths: string[] }
-  | { kind: 'other' };
-
-function judgeRuleFrontmatter(
-  root: string,
-  action: BodyAction,
-  rulePaths: Readonly<Record<string, readonly string[]>>,
-): RuleFrontmatter {
-  const source = readOrNull(action.src);
-  const disk = readOrNull(join(root, action.dest));
-  // A missing payload file or a deleted dest is drift's to report, not a frontmatter edit.
-  if (source === null || disk === null) return { kind: 'unedited' };
-  const ruleId = RULE_DEST.exec(action.dest)?.[1];
-  const configPaths =
-    ruleId !== undefined && Object.hasOwn(rulePaths, ruleId)
-      ? rulePaths[ruleId]
-      : undefined;
-  const rawShipped = splitFrontmatter(source).frontmatter;
-  const shipped =
-    configPaths === undefined
-      ? rawShipped
-      : renderFrontmatterPaths(rawShipped, configPaths);
-  const diskFrontmatter = splitFrontmatter(disk).frontmatter;
-  if (diskFrontmatter === shipped) return { kind: 'unedited' };
-  if (ruleId === undefined) return { kind: 'other' };
-  const diskPaths = parseFrontmatterPaths(diskFrontmatter);
-  if (
-    diskPaths !== null &&
-    renderFrontmatterPaths(shipped, diskPaths) === diskFrontmatter
-  ) {
-    return { kind: 'paths-only', ruleId, paths: diskPaths };
-  }
-  return { kind: 'other' };
-}
-
 /** What the payload migration found in an install that committed its payload. */
 export interface MigrationClassification {
   /**
@@ -86,6 +40,12 @@ export interface MigrationClassification {
    */
   rulePaths: Record<string, string[]>;
 }
+
+/** How a classified rule's disk frontmatter stands against the one houserules ships. */
+type RuleFrontmatter =
+  | { kind: 'unedited' }
+  | { kind: 'paths-only'; ruleId: string; paths: string[] }
+  | { kind: 'other' };
 
 /**
  * Classifies a committed install for the payload migration. Reads the tree and the index and
@@ -137,4 +97,44 @@ export function classifyMigration(
     toEject: [...toEject].sort(),
     rulePaths,
   };
+}
+
+function readOrNull(path: string): string | null {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function judgeRuleFrontmatter(
+  root: string,
+  action: BodyAction,
+  rulePaths: Readonly<Record<string, readonly string[]>>,
+): RuleFrontmatter {
+  const source = readOrNull(action.src);
+  const disk = readOrNull(join(root, action.dest));
+  // A missing payload file or a deleted dest is drift's to report, not a frontmatter edit.
+  if (source === null || disk === null) return { kind: 'unedited' };
+  const ruleId = RULE_DEST.exec(action.dest)?.[1];
+  const configPaths =
+    ruleId !== undefined && Object.hasOwn(rulePaths, ruleId)
+      ? rulePaths[ruleId]
+      : undefined;
+  const rawShipped = splitFrontmatter(source).frontmatter;
+  const shipped =
+    configPaths === undefined
+      ? rawShipped
+      : renderFrontmatterPaths(rawShipped, configPaths);
+  const diskFrontmatter = splitFrontmatter(disk).frontmatter;
+  if (diskFrontmatter === shipped) return { kind: 'unedited' };
+  if (ruleId === undefined) return { kind: 'other' };
+  const diskPaths = parseFrontmatterPaths(diskFrontmatter);
+  if (
+    diskPaths !== null &&
+    renderFrontmatterPaths(shipped, diskPaths) === diskFrontmatter
+  ) {
+    return { kind: 'paths-only', ruleId, paths: diskPaths };
+  }
+  return { kind: 'other' };
 }

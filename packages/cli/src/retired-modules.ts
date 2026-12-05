@@ -42,33 +42,10 @@ const RENAMED_MODULES: Readonly<Record<string, string>> = {
   'terse-style': 'output-prose',
 };
 
-/** The id a recorded module id is known by today, unchanged when it was never renamed. */
-function currentId(recordedId: string): string {
-  return RENAMED_MODULES[recordedId] ?? recordedId;
-}
-
 /** One retired id and the package that would bring it back. */
 export interface RetiredModule {
   id: string;
   packageName: string;
-}
-
-/**
- * The plugin modules that answer to a bare module id recorded before the plugin split.
- *
- * A pre-split manifest recorded `backlog`. That module now ships from a plugin and registers as
- * `namespacedId(alias, 'backlog')`, so a lookup by the recorded id finds nothing no matter which
- * alias the repo picked. Matching on the module's own `def.id` is what bridges the two, and it
- * is the only bridge available: the alias is the repo's free choice and is not recoverable from
- * the recorded id.
- */
-function suppliersOf(
-  registry: Registry,
-  recordedId: string,
-): RegisteredModule[] {
-  return registry.modules.filter(
-    (module) => module.source !== null && module.def.id === recordedId,
-  );
 }
 
 /**
@@ -90,23 +67,9 @@ export function resolveRecordedModuleIds(
   moduleIds: readonly string[],
   registry: Registry,
 ): string[] {
-  return moduleIds.map((recordedId) => {
-    if (registry.get(recordedId)) return recordedId;
-    const today = currentId(recordedId);
-    if (today !== recordedId && registry.get(today)) return today;
-    const suppliers = suppliersOf(registry, today);
-    if (suppliers.length === 0) return recordedId;
-    if (suppliers.length > 1) {
-      throw new HouseError(
-        `Module "${recordedId}" is supplied by more than one plugin: ` +
-          `${suppliers.map((module) => module.id).join(', ')}.\n` +
-          'Nothing was changed. Remove one of those plugins from the "plugins" array in ' +
-          '.claude/houserules.config.json, or rename its alias, so the recorded module resolves to one.',
-      );
-    }
-    // Reached only when suppliers.length is exactly 1: the 0 and >1 cases both returned above.
-    return suppliers[0]!.id;
-  });
+  return moduleIds.map((recordedId) =>
+    resolveRecordedModuleId(recordedId, registry),
+  );
 }
 
 /**
@@ -180,4 +143,48 @@ export function assertNoRetiredModules(
       `${retiredModuleAdvice(retired)}\n` +
       'Nothing was changed. Installing the plugin restores the module and its files.',
   );
+}
+
+/** The id a recorded module id is known by today, unchanged when it was never renamed. */
+function currentId(recordedId: string): string {
+  return RENAMED_MODULES[recordedId] ?? recordedId;
+}
+
+/**
+ * The plugin modules that answer to a bare module id recorded before the plugin split.
+ *
+ * A pre-split manifest recorded `backlog`. That module now ships from a plugin and registers as
+ * `namespacedId(alias, 'backlog')`, so a lookup by the recorded id finds nothing no matter which
+ * alias the repo picked. Matching on the module's own `def.id` is what bridges the two, and it
+ * is the only bridge available: the alias is the repo's free choice and is not recoverable from
+ * the recorded id.
+ */
+function suppliersOf(
+  registry: Registry,
+  recordedId: string,
+): RegisteredModule[] {
+  return registry.modules.filter(
+    (module) => module.source !== null && module.def.id === recordedId,
+  );
+}
+
+function resolveRecordedModuleId(
+  recordedId: string,
+  registry: Registry,
+): string {
+  if (registry.get(recordedId)) return recordedId;
+  const today = currentId(recordedId);
+  if (today !== recordedId && registry.get(today)) return today;
+  const suppliers = suppliersOf(registry, today);
+  if (suppliers.length === 0) return recordedId;
+  if (suppliers.length > 1) {
+    throw new HouseError(
+      `Module "${recordedId}" is supplied by more than one plugin: ` +
+        `${suppliers.map((module) => module.id).join(', ')}.\n` +
+        'Nothing was changed. Remove one of those plugins from the "plugins" array in ' +
+        '.claude/houserules.config.json, or rename its alias, so the recorded module resolves to one.',
+    );
+  }
+  // Reached only when suppliers.length is exactly 1: the 0 and >1 cases both returned above.
+  return suppliers[0]!.id;
 }

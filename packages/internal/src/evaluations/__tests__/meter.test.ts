@@ -75,6 +75,15 @@ function meterOptions(
   };
 }
 
+function appendLedger(out: string, costs: number[]) {
+  for (const costUsd of costs) {
+    appendFileSync(
+      join(out, LEDGER),
+      `${JSON.stringify({ sample: 0, sessionId: null, costUsd })}\n`,
+    );
+  }
+}
+
 describe('meter: budget', () => {
   it('starts exactly 5 sessions at $2.50 with budget 15 and per-run 3', async () => {
     const out = freshOut();
@@ -153,15 +162,6 @@ describe('meter: budget', () => {
     assert.equal(readLedger(out).length, 1);
   });
 });
-
-function appendLedger(out: string, costs: number[]) {
-  for (const costUsd of costs) {
-    appendFileSync(
-      join(out, LEDGER),
-      `${JSON.stringify({ sample: 0, sessionId: null, costUsd })}\n`,
-    );
-  }
-}
 
 describe('meter: paid flags', () => {
   it('throws naming the missing margin', () => {

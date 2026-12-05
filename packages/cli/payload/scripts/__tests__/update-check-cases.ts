@@ -5,12 +5,6 @@
  * these tables.
  */
 
-interface SkipCase {
-  name: string;
-  env: Record<string, string>;
-  skipped: boolean;
-}
-
 export const SKIP_CASES: SkipCase[] = [
   { name: 'no variables', env: {}, skipped: false },
   {
@@ -62,18 +56,7 @@ export const SKIP_CASES: SkipCase[] = [
   },
 ];
 
-interface UpgradeCase {
-  name: string;
-  /** Repo-relative path to file content, written into an empty repo root. */
-  files: Record<string, string>;
-  command: string;
-}
-
 const PLAIN_PACKAGE = JSON.stringify({ name: 'host' });
-
-function declaring(packageManager: string): string {
-  return JSON.stringify({ name: 'host', packageManager });
-}
 
 const WORKSPACE_FILES = {
   'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
@@ -204,3 +187,20 @@ export const UPGRADE_CASES: UpgradeCase[] = [
     command: 'yarn add -D @houserules/cli@latest',
   },
 ];
+
+interface SkipCase {
+  name: string;
+  env: Record<string, string>;
+  skipped: boolean;
+}
+
+interface UpgradeCase {
+  name: string;
+  /** Repo-relative path to file content, written into an empty repo root. */
+  files: Record<string, string>;
+  command: string;
+}
+
+function declaring(packageManager: string): string {
+  return JSON.stringify({ name: 'host', packageManager });
+}

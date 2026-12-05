@@ -18,13 +18,13 @@ function moduleWithOptions(
     id,
     title: id,
     group: 'optional',
-    hint: () => '',
-    defaultEnabled: () => true,
     options: {
       prompt: 'pick one',
       choices: choices.map((value) => ({ value, label: value })),
       defaults,
     },
+    hint: () => '',
+    defaultEnabled: () => true,
     plan: () => [],
   };
 }

@@ -7,6 +7,21 @@ const EMITTED_SCRIPTS_DIR = fileURLToPath(
   new URL('../../payload-dist/scripts', import.meta.url),
 );
 
+/**
+ * The one sanctioned bare import, and why it does not violate the rule: rename.mjs
+ * drives the TARGET REPO's own TypeScript LanguageService, so it consumes a package
+ * that repo already has rather than one houserules ships. It is also agent-invoked
+ * rather than hook-wired, and its module only installs when TypeScript is detected.
+ * A missing `typescript` is a legible error on an explicit command, never silent
+ * breakage on every tool call. Anything else added here needs the same three
+ * properties.
+ */
+const ALLOWED_BARE_IMPORTS: Record<string, string[]> = {
+  'rename.mjs': ['typescript'],
+};
+
+const scripts = walk(EMITTED_SCRIPTS_DIR).filter((f) => f.endsWith('.mjs'));
+
 function walk(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const full = join(dir, name);
@@ -29,21 +44,6 @@ function importAndExportSpecifiersOf(source: string): string[] {
   }
   return out;
 }
-
-/**
- * The one sanctioned bare import, and why it does not violate the rule: rename.mjs
- * drives the TARGET REPO's own TypeScript LanguageService, so it consumes a package
- * that repo already has rather than one houserules ships. It is also agent-invoked
- * rather than hook-wired, and its module only installs when TypeScript is detected.
- * A missing `typescript` is a legible error on an explicit command, never silent
- * breakage on every tool call. Anything else added here needs the same three
- * properties.
- */
-const ALLOWED_BARE_IMPORTS: Record<string, string[]> = {
-  'rename.mjs': ['typescript'],
-};
-
-const scripts = walk(EMITTED_SCRIPTS_DIR).filter((f) => f.endsWith('.mjs'));
 
 describe('the emitted payload script tree', () => {
   it('has scripts to check', () => {

@@ -25,20 +25,6 @@ import { DECOY_PLAN, FIXTURE_PLAN, FIXTURE_TOKEN } from '../layout.ts';
 
 const FIXTURE_DIR = fixtureDir();
 
-function scratch(): string {
-  return mkdtempSync(join(tmpdir(), 'hr-eval-fixture-'));
-}
-
-function acceptance(root: string, testFile: string): number | null {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  return spawnSync(process.execPath, ['--test', testFile], {
-    cwd: root,
-    encoding: 'utf8',
-    env,
-  }).status;
-}
-
 /** The module directory each step's solution edits. */
 const STEP_MODULES: Readonly<Record<string, string>> = Object.freeze({
   slugify: join('src', 'text'),
@@ -53,6 +39,24 @@ const CURRENT_TESTS = Object.freeze([
   'test/layout.test.js',
   'test/shout.test.js',
 ]);
+
+const MIN_EDITED_FILES_PER_STEP = 3;
+const MIN_CHANGED_LINES = 150;
+const MAX_CHANGED_LINES = 250;
+
+function scratch(): string {
+  return mkdtempSync(join(tmpdir(), 'hr-eval-fixture-'));
+}
+
+function acceptance(root: string, testFile: string): number | null {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  return spawnSync(process.execPath, ['--test', testFile], {
+    cwd: root,
+    encoding: 'utf8',
+    env,
+  }).status;
+}
 
 /** Every file under `dir`, relative to it. */
 function listFiles(dir: string): string[] {
@@ -100,10 +104,6 @@ function repoWithSolutionCopy(): string {
   cpSync(join(FIXTURE_DIR, 'solution'), root, { recursive: true });
   return root;
 }
-
-const MIN_EDITED_FILES_PER_STEP = 3;
-const MIN_CHANGED_LINES = 150;
-const MAX_CHANGED_LINES = 250;
 
 /** A node script that writes what the real `init --yes --modules plans,orchestrate` writes. */
 function writeStubCli(dir: string): string {

@@ -43,12 +43,13 @@ const DECLINED = [
 
 const CHANGESET_MD = /\.changeset\/[^/]+\.md$/;
 
-function isChangesetMd(path: string): boolean {
-  return CHANGESET_MD.test(`/${path}`) && !/\/readme\.md$/i.test(path);
-}
-
 const RELEASE_LINE =
   /^\s*['"]?([^'"]+?)['"]?\s*:\s*(patch|minor|major|none)\s*$/;
+
+export interface PendingChangeset {
+  id: string;
+  declaredPkgs: string[];
+}
 
 /** Package names an already-written changeset file declares. */
 export function parseDeclaredPackages(content: string): string[] {
@@ -61,11 +62,6 @@ export function parseDeclaredPackages(content: string): string[] {
     if (match) names.push(match[1]!);
   }
   return names;
-}
-
-export interface PendingChangeset {
-  id: string;
-  declaredPkgs: string[];
 }
 
 /**
@@ -104,6 +100,10 @@ export function checkPackageDrift(
     msg: `No pending changeset declares ${missing.join(', ')}, which the current diff touches. Amend the changeset covering this feature, or add one.`,
   });
   return report;
+}
+
+function isChangesetMd(path: string): boolean {
+  return CHANGESET_MD.test(`/${path}`) && !/\/readme\.md$/i.test(path);
 }
 
 function readPendingChangesets(root: string): Map<string, string> {

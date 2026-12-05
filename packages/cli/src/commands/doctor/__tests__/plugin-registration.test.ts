@@ -16,6 +16,13 @@ const KIT_ROOT = resolve(
 );
 const ACCESSIBILITY = join(dirname(KIT_ROOT), 'plugin-accessibility');
 
+const MANIFEST: HouseManifest = {
+  kitVersion: '1.0.0',
+  installedAt: '2026-01-01T00:00:00.000Z',
+  modules: ['core'],
+  files: {},
+};
+
 /**
  * A synthetic dependency plugin shaped like a published one: its `exports` map declares `"."`
  * and nothing else, and its entry sits under `dist/`, so Node refuses to resolve
@@ -46,13 +53,6 @@ function hostRootDependingOnFakePlugin(): { root: string; pluginDir: string } {
   writeFileSync(join(pluginDir, 'dist', 'index.js'), 'module.exports = {};\n');
   return { root, pluginDir };
 }
-
-const MANIFEST: HouseManifest = {
-  kitVersion: '1.0.0',
-  installedAt: '2026-01-01T00:00:00.000Z',
-  modules: ['core'],
-  files: {},
-};
 
 function ctxWith(
   plugins: Array<{ name: string; alias: string }>,

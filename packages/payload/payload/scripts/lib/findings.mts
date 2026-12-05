@@ -88,12 +88,6 @@ export function exitCodeFor(report: Report): number {
   return hasErrors(report) ? 1 : 0;
 }
 
-function formatLocation(finding: Finding): string {
-  return finding.line === null
-    ? finding.file
-    : `${finding.file}:${finding.line}`;
-}
-
 /**
  * One finding per line, `file:line  LEVEL  [rule]  message`, then the declined list.
  *
@@ -112,4 +106,10 @@ export function renderReport(report: Report): string {
     for (const item of report.declined) lines.push(`  - ${item}`);
   }
   return lines.join('\n');
+}
+
+function formatLocation(finding: Finding): string {
+  return finding.line === null
+    ? finding.file
+    : `${finding.file}:${finding.line}`;
 }

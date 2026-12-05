@@ -3,6 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { findSurfaceOrphans, surfaceEntries } from '../surface-orphans.mjs';
 import type { SurfaceEntry } from '../surface-orphans.mjs';
 
+function entry(id: string): SurfaceEntry {
+  return { id, title: 'Title', body: 'Body.', surface: 'BACKLOG.md' };
+}
+
 describe('surfaceEntries', () => {
   it('parses multiple entries in order with id, title, verbatim body, and surface name', () => {
     const content = `# Backlog
@@ -114,10 +118,6 @@ Body.
 });
 
 describe('findSurfaceOrphans', () => {
-  function entry(id: string): SurfaceEntry {
-    return { id, title: 'Title', body: 'Body.', surface: 'BACKLOG.md' };
-  }
-
   it('excludes an entry whose id is in the queue only', () => {
     const entries = [entry('HOUSERULES-aaa111')];
 

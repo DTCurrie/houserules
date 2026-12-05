@@ -36,6 +36,51 @@ type PackageResolution =
   | ({ status: 'resolved' } & ResolvedPackage);
 
 /**
+ * Reports whether the host repo has the Tailwind packages `design-tailwind` needs.
+ *
+ * `tailwindcss` and `@tailwindcss/oxide` are reported independently: `@tailwindcss/oxide` is
+ * not a dependency of `tailwindcss` and arrives separately with `@tailwindcss/vite`,
+ * `@tailwindcss/postcss`, or the CLI, so a repo can have one without the other. Every finding
+ * is a WARN, never an ERROR, since a repo without Tailwind is a reduced install rather than a
+ * broken one, and the plugin's other checks work without it.
+ */
+export function checkTailwindAvailable(ctx: Ctx): CheckResult {
+  const findings: Finding[] = [];
+  const readouts: string[] = [];
+
+  for (const tailwindPackage of TAILWIND_PACKAGES) {
+    const resolved = resolvePackageVersion(ctx.root, tailwindPackage.name);
+    if (resolved.status === 'not-found') {
+      findings.push({
+        level: 'WARN',
+        msg: `design: ${tailwindPackage.name} not found, so ${tailwindPackage.purpose} is unavailable to design-tailwind. Install it: ${tailwindPackage.installHint}`,
+      });
+      continue;
+    }
+
+    if (resolved.status === 'unreadable') {
+      findings.push({
+        level: 'WARN',
+        msg: `design: ${tailwindPackage.name}'s package.json at ${resolved.manifestPath} could not be parsed, so its version could not be confirmed. Reinstall it: ${tailwindPackage.installHint}`,
+      });
+      continue;
+    }
+
+    if (resolved.major !== TAILWIND_MAJOR) {
+      findings.push({
+        level: 'WARN',
+        msg: `design: ${tailwindPackage.name}@${resolved.version} found, but design-tailwind only supports major ${TAILWIND_MAJOR}. Install it: ${tailwindPackage.installHint}`,
+      });
+      continue;
+    }
+
+    readouts.push(`design: ${tailwindPackage.name}@${resolved.version} found`);
+  }
+
+  return { findings, readouts };
+}
+
+/**
  * Finds `node_modules/<packageName>/package.json` by walking from `root` up through its
  * ancestor directories, stopping at the filesystem root.
  *
@@ -86,49 +131,4 @@ function resolvePackageVersion(
   } catch {
     return { status: 'unreadable', manifestPath };
   }
-}
-
-/**
- * Reports whether the host repo has the Tailwind packages `design-tailwind` needs.
- *
- * `tailwindcss` and `@tailwindcss/oxide` are reported independently: `@tailwindcss/oxide` is
- * not a dependency of `tailwindcss` and arrives separately with `@tailwindcss/vite`,
- * `@tailwindcss/postcss`, or the CLI, so a repo can have one without the other. Every finding
- * is a WARN, never an ERROR, since a repo without Tailwind is a reduced install rather than a
- * broken one, and the plugin's other checks work without it.
- */
-export function checkTailwindAvailable(ctx: Ctx): CheckResult {
-  const findings: Finding[] = [];
-  const readouts: string[] = [];
-
-  for (const tailwindPackage of TAILWIND_PACKAGES) {
-    const resolved = resolvePackageVersion(ctx.root, tailwindPackage.name);
-    if (resolved.status === 'not-found') {
-      findings.push({
-        level: 'WARN',
-        msg: `design: ${tailwindPackage.name} not found, so ${tailwindPackage.purpose} is unavailable to design-tailwind. Install it: ${tailwindPackage.installHint}`,
-      });
-      continue;
-    }
-
-    if (resolved.status === 'unreadable') {
-      findings.push({
-        level: 'WARN',
-        msg: `design: ${tailwindPackage.name}'s package.json at ${resolved.manifestPath} could not be parsed, so its version could not be confirmed. Reinstall it: ${tailwindPackage.installHint}`,
-      });
-      continue;
-    }
-
-    if (resolved.major !== TAILWIND_MAJOR) {
-      findings.push({
-        level: 'WARN',
-        msg: `design: ${tailwindPackage.name}@${resolved.version} found, but design-tailwind only supports major ${TAILWIND_MAJOR}. Install it: ${tailwindPackage.installHint}`,
-      });
-      continue;
-    }
-
-    readouts.push(`design: ${tailwindPackage.name}@${resolved.version} found`);
-  }
-
-  return { findings, readouts };
 }

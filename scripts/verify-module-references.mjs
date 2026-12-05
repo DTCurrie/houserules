@@ -250,14 +250,14 @@ function firstPartyPlugins() {
 async function gatherModules() {
   const dist = (file) =>
     pathToFileURL(join(repoRoot, 'packages/cli/dist', file)).href;
-  const { MODULES } = await import(dist('plan.js'));
+  const { builtInModules } = await import(dist('plan.js'));
   const { buildRegistry } = await import(dist('plugin-resolver.js'));
   const { detect } = await import(dist('detect.js'));
 
   const registry = buildRegistry(
     repoRoot,
     { plugins: firstPartyPlugins() },
-    MODULES,
+    builtInModules,
   );
   const ctx = detect(repoRoot);
   const answers = everythingSelected(registry, ctx);

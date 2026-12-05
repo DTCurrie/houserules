@@ -25,12 +25,7 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'ExitPlanMode',
 ]);
 
-interface ContentBlock {
-  type?: string;
-  name?: string;
-  id?: string;
-  tool_use_id?: string;
-}
+const USER_REJECTED_DENIAL_KIND = 'user-rejected';
 
 /** The fields of a transcript record this module reads. Every other record type is skipped. */
 export interface TurnRecord {
@@ -44,7 +39,68 @@ export interface TurnRecord {
   toolDenialKind?: string;
 }
 
-const USER_REJECTED_DENIAL_KIND = 'user-rejected';
+interface ContentBlock {
+  type?: string;
+  name?: string;
+  id?: string;
+  tool_use_id?: string;
+}
+
+/**
+ * The name of every tool the assistant used since the last human prompt in `records`, in
+ * transcript order, leaving out any use the user rejected, since a rejected edit never
+ * reached the working tree. A record with no permission decision counts as written. Null
+ * when no assistant record follows that prompt. Null is the lag case: the harness writes the
+ * transcript asynchronously, so a file with no assistant record since the prompt may not
+ * have caught up yet, and a caller must not read it as "no tools used".
+ *
+ * @param records Transcript records oldest first, as the `.jsonl` file holds them.
+ */
+export function toolUsesSinceLastPrompt(
+  records: readonly TurnRecord[],
+): string[] | null {
+  return collectNewestFirst(reversed(records));
+}
+
+/**
+ * Whether the turn that just ended may have written to the working tree, judged from the
+ * tool uses recorded since the last human prompt in the transcript at `transcriptPath`.
+ *
+ * `false` means every tool use was in {@link READ_ONLY_TOOLS}, or there were none, so a Stop
+ * hook that reacts to edits can exit before spawning anything. `true` means at least one
+ * tool use could have written and the user kept it: a rejected tool use is not counted,
+ * because it changed nothing. `undefined` means the question has no answer: no path, an
+ * unreadable file, or no assistant record since the prompt, which is how a lagging write
+ * looks. A caller treats `undefined` exactly as it behaved before this gate existed.
+ */
+export function turnTouchedFiles(
+  transcriptPath: string | undefined,
+): boolean | undefined {
+  const lines = readTranscriptLines(transcriptPath);
+  if (!lines) return undefined;
+  const uses = collectNewestFirst(parsedFromEnd(lines));
+  if (uses === null) return undefined;
+  return uses.some((name) => !READ_ONLY_TOOLS.has(name));
+}
+
+/**
+ * When the turn that just ended began, as epoch milliseconds: the `timestamp` of the last
+ * human prompt in the transcript at `transcriptPath`. Undefined when there is no path, the
+ * file is unreadable, or no prompt carries a parseable timestamp. A lagging transcript can
+ * only yield an earlier prompt, which widens the turn rather than narrowing it.
+ */
+export function turnStartedAt(
+  transcriptPath: string | undefined,
+): number | undefined {
+  const lines = readTranscriptLines(transcriptPath);
+  if (!lines) return undefined;
+  for (const record of parsedFromEnd(lines)) {
+    if (!isHumanPrompt(record)) continue;
+    const startedAt = Date.parse(record.timestamp ?? '');
+    return Number.isNaN(startedAt) ? undefined : startedAt;
+  }
+  return undefined;
+}
 
 /**
  * Whether a `user` record carries a human prompt rather than a tool result. A meta record
@@ -137,60 +193,4 @@ function* parsedFromEnd(lines: readonly string[]): Iterable<TurnRecord> {
       // A truncated or malformed line is skipped, never fatal: a hook reads this on every stop.
     }
   }
-}
-
-/**
- * The name of every tool the assistant used since the last human prompt in `records`, in
- * transcript order, leaving out any use the user rejected, since a rejected edit never
- * reached the working tree. A record with no permission decision counts as written. Null
- * when no assistant record follows that prompt. Null is the lag case: the harness writes the
- * transcript asynchronously, so a file with no assistant record since the prompt may not
- * have caught up yet, and a caller must not read it as "no tools used".
- *
- * @param records Transcript records oldest first, as the `.jsonl` file holds them.
- */
-export function toolUsesSinceLastPrompt(
-  records: readonly TurnRecord[],
-): string[] | null {
-  return collectNewestFirst(reversed(records));
-}
-
-/**
- * Whether the turn that just ended may have written to the working tree, judged from the
- * tool uses recorded since the last human prompt in the transcript at `transcriptPath`.
- *
- * `false` means every tool use was in {@link READ_ONLY_TOOLS}, or there were none, so a Stop
- * hook that reacts to edits can exit before spawning anything. `true` means at least one
- * tool use could have written and the user kept it: a rejected tool use is not counted,
- * because it changed nothing. `undefined` means the question has no answer: no path, an
- * unreadable file, or no assistant record since the prompt, which is how a lagging write
- * looks. A caller treats `undefined` exactly as it behaved before this gate existed.
- */
-export function turnTouchedFiles(
-  transcriptPath: string | undefined,
-): boolean | undefined {
-  const lines = readTranscriptLines(transcriptPath);
-  if (!lines) return undefined;
-  const uses = collectNewestFirst(parsedFromEnd(lines));
-  if (uses === null) return undefined;
-  return uses.some((name) => !READ_ONLY_TOOLS.has(name));
-}
-
-/**
- * When the turn that just ended began, as epoch milliseconds: the `timestamp` of the last
- * human prompt in the transcript at `transcriptPath`. Undefined when there is no path, the
- * file is unreadable, or no prompt carries a parseable timestamp. A lagging transcript can
- * only yield an earlier prompt, which widens the turn rather than narrowing it.
- */
-export function turnStartedAt(
-  transcriptPath: string | undefined,
-): number | undefined {
-  const lines = readTranscriptLines(transcriptPath);
-  if (!lines) return undefined;
-  for (const record of parsedFromEnd(lines)) {
-    if (!isHumanPrompt(record)) continue;
-    const startedAt = Date.parse(record.timestamp ?? '');
-    return Number.isNaN(startedAt) ? undefined : startedAt;
-  }
-  return undefined;
 }

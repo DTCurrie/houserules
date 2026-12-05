@@ -18,6 +18,10 @@ import {
   makeLintScriptStale,
 } from './update-test-support.js';
 
+function unwrapped(text: string): string {
+  return text.replace(/\s+/g, ' ');
+}
+
 describe('update without --force on a committed houserules script with a local edit', () => {
   let root: string;
   let guardPath: string;
@@ -66,10 +70,6 @@ describe('update without --force on a self-gitignored houserules script with a l
 
 describe('update reporting the local edits it kept, in a repo that commits its scripts', () => {
   let root: string;
-
-  function unwrapped(text: string): string {
-    return text.replace(/\s+/g, ' ');
-  }
 
   function editKitScripts(count: number): void {
     for (const name of [

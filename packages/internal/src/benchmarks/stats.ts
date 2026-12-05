@@ -1,5 +1,3 @@
-const P95_QUANTILE = 0.95;
-
 /** The noise gate: a case whose relMad exceeds `threshold` fails once it has `minSamples` runs. */
 export const GATE: Readonly<{
   statistic: string;
@@ -11,12 +9,7 @@ export const GATE: Readonly<{
   minSamples: 10,
 });
 
-/** Median of an already sorted array. */
-function medianSorted(sorted: readonly number[]): number {
-  const n = sorted.length;
-  const mid = Math.floor(n / 2);
-  return n % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
-}
+const P95_QUANTILE = 0.95;
 
 /** The statistics {@link summarize} computes over one case's samples. */
 export interface Summary {
@@ -68,4 +61,11 @@ export function gateVerdict(
   if (stats.n < gate.minSamples) return 'insufficient';
   if (stats.relMad > gate.threshold) return 'fail';
   return 'pass';
+}
+
+/** Median of an already sorted array. */
+function medianSorted(sorted: readonly number[]): number {
+  const n = sorted.length;
+  const mid = Math.floor(n / 2);
+  return n % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }

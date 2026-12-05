@@ -37,6 +37,12 @@ export const KIT_HOOK_SCRIPT_RE = new RegExp(
     .join('|')})\\.mjs`,
 );
 
+/** The dispatcher's wiring file as doctor found it. */
+type HookWiringRead =
+  | { kind: 'absent' }
+  | { kind: 'unparseable'; reason: string }
+  | { kind: 'read'; wiring: HookWiring };
+
 export function allHookCommands(
   settings: Settings | null | undefined,
 ): string[] {
@@ -48,28 +54,6 @@ export function allHookCommands(
     }
   }
   return commands;
-}
-
-/** The dispatcher's wiring file as doctor found it. */
-type HookWiringRead =
-  | { kind: 'absent' }
-  | { kind: 'unparseable'; reason: string }
-  | { kind: 'read'; wiring: HookWiring };
-
-function isHookWiring(value: unknown): value is HookWiring {
-  if (typeof value !== 'object' || value === null) return false;
-  const events = (value as { events?: unknown }).events;
-  if (typeof events !== 'object' || events === null) return false;
-  return Object.values(events).every(
-    (entries) =>
-      Array.isArray(entries) &&
-      entries.every(
-        (entry) =>
-          typeof entry === 'object' &&
-          entry !== null &&
-          typeof (entry as { script?: unknown }).script === 'string',
-      ),
-  );
 }
 
 /** Reads {@link HOOK_WIRING_PATH}. Never throws: a missing or malformed file is a result. */
@@ -92,22 +76,67 @@ export function readHookWiring(root: string): HookWiringRead {
 /** Every script the wiring file dispatches, across events. */
 export function wiredScripts(read: HookWiringRead): Set<string> {
   if (read.kind !== 'read') return new Set();
-  return new Set(
-    Object.values(read.wiring.events).flatMap((entries) =>
-      entries.map((entry) => entry.script),
-    ),
-  );
+  const scripts = new Set<string>();
+  for (const entries of Object.values(read.wiring.events))
+    for (const entry of entries) scripts.add(entry.script);
+  return scripts;
+}
+
+/**
+ * Whether every installed module's hook scripts are wired, either directly in
+ * .claude/settings.json or through the dispatcher's {@link HOOK_WIRING_PATH}.
+ */
+export function checkSettingsWiring(root: string, ctx: Ctx): CheckResult {
+  const findings: Finding[] = [];
+  const manifest = ctx.claude.manifest;
+  const wiringRead = readHookWiring(root);
+  const dispatched = wiredScripts(wiringRead);
+
+  if (manifest && ctx.claude.settingsExists && !ctx.claude.settingsParseError) {
+    findings.push(...moduleScriptFindings(ctx, wiringRead, dispatched));
+  } else if (manifest && !ctx.claude.settingsExists) {
+    findings.push({
+      level: 'ERROR',
+      msg: 'houserules installed but .claude/settings.json is missing (hooks unwired) — rerun init',
+    });
+  }
+
+  if (ctx.claude.settingsParseError)
+    findings.push({
+      level: 'ERROR',
+      msg: `.claude/settings.json unparseable: ${ctx.claude.settingsParseError}`,
+    });
+
+  if (ctx.claude.settingsLocalExists)
+    findings.push(...settingsLocalDriftFindings(root, ctx, dispatched));
+
+  return { findings, readouts: [] };
+}
+
+function isHookWiring(value: unknown): value is HookWiring {
+  if (typeof value !== 'object' || value === null) return false;
+  const events = (value as { events?: unknown }).events;
+  if (typeof events !== 'object' || events === null) return false;
+  for (const entries of Object.values(events)) {
+    if (!Array.isArray(entries)) return false;
+    for (const entry of entries) {
+      if (typeof entry !== 'object' || entry === null) return false;
+      if (typeof (entry as { script?: unknown }).script !== 'string')
+        return false;
+    }
+  }
+  return true;
 }
 
 function eventHasDispatcher(
   settings: Settings | null | undefined,
   event: string,
 ): boolean {
-  return (settings?.hooks?.[event] ?? []).some((group) =>
-    (group?.hooks ?? []).some((hook) =>
-      String(hook.command ?? '').includes(HOOK_DISPATCH_SCRIPT),
-    ),
-  );
+  for (const group of settings?.hooks?.[event] ?? [])
+    for (const hook of group?.hooks ?? [])
+      if (String(hook.command ?? '').includes(HOOK_DISPATCH_SCRIPT))
+        return true;
+  return false;
 }
 
 /**
@@ -198,10 +227,13 @@ function settingsLocalDriftFindings(
       if (!scriptName) return false;
       // A script the dispatcher runs has no managed settings command, so any local one runs beside it.
       if (dispatched.has(scriptName)) return true;
-      const managed = kitCommands.filter((command) =>
-        command.includes(scriptName),
-      );
-      return managed.length > 0 && !managed.includes(localCommand);
+      let managedCount = 0;
+      for (const command of kitCommands) {
+        if (!command.includes(scriptName)) continue;
+        if (command === localCommand) return false;
+        managedCount += 1;
+      }
+      return managedCount > 0;
     });
     if (!drifted.length) return [];
     return [
@@ -214,35 +246,4 @@ function settingsLocalDriftFindings(
     // local file is the user's business
     return [];
   }
-}
-
-/**
- * Whether every installed module's hook scripts are wired, either directly in
- * .claude/settings.json or through the dispatcher's {@link HOOK_WIRING_PATH}.
- */
-export function checkSettingsWiring(root: string, ctx: Ctx): CheckResult {
-  const findings: Finding[] = [];
-  const manifest = ctx.claude.manifest;
-  const wiringRead = readHookWiring(root);
-  const dispatched = wiredScripts(wiringRead);
-
-  if (manifest && ctx.claude.settingsExists && !ctx.claude.settingsParseError) {
-    findings.push(...moduleScriptFindings(ctx, wiringRead, dispatched));
-  } else if (manifest && !ctx.claude.settingsExists) {
-    findings.push({
-      level: 'ERROR',
-      msg: 'houserules installed but .claude/settings.json is missing (hooks unwired) — rerun init',
-    });
-  }
-
-  if (ctx.claude.settingsParseError)
-    findings.push({
-      level: 'ERROR',
-      msg: `.claude/settings.json unparseable: ${ctx.claude.settingsParseError}`,
-    });
-
-  if (ctx.claude.settingsLocalExists)
-    findings.push(...settingsLocalDriftFindings(root, ctx, dispatched));
-
-  return { findings, readouts: [] };
 }

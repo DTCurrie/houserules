@@ -7,6 +7,12 @@ import type {
   PluginApi,
 } from '@houserules/cli/plugin';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  buildCopyModule(api),
+  buildRawModule(api),
+  buildOptionsModule(api),
+]);
+
 interface FixtureConfig {
   note?: string;
   /** Wires a second Stop hook, so a test can add a hook without editing this file. */
@@ -175,9 +181,3 @@ function buildOptionsModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  buildCopyModule(api),
-  buildRawModule(api),
-  buildOptionsModule(api),
-]);

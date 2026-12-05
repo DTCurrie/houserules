@@ -236,7 +236,7 @@ All times are milliseconds, unrounded.
 | `timing.ts`           | `measureCase`, `CaseError`                                                                           |
 | `profile.ts`          | `profileCase`, `mergeProfiles`, `selfTimeByFrame`                                                    |
 | `verify-jobs.ts`      | the verify jobs probe above                                                                          |
-| `suites/index.mjs`     | `SUITES`, a map from suite name to a lazy import                                                     |
+| `suites/index.mjs`     | `suites`, a map from suite name to a lazy import                                                     |
 | `suites/<name>.mjs`    | `cases`                                                                                              |
 | `fixtures/<name>/`     | static fixture files for that suite only                                                             |
 | `__tests__/*.test.ts` | one test file per module, run by `test:scripts`                                                      |

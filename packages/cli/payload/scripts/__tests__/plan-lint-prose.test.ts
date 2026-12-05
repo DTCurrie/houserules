@@ -11,7 +11,15 @@ import {
   type ProseChecker,
 } from '../plan-lint.mjs';
 
-const STUB_CHECKER: ProseChecker = (file, markdown) => {
+const STUB_PROSE_LINT = `export function checkProse(file, markdown) {
+  return { findings: [], declined: [] };
+}
+`;
+
+let root: string;
+let plansDir: string;
+
+const stubChecker: ProseChecker = (file, markdown) => {
   const findings: ReturnType<ProseChecker>['findings'] = [];
   markdown.split('\n').forEach((line, index) => {
     if (line.includes(';')) {
@@ -36,24 +44,6 @@ const STUB_CHECKER: ProseChecker = (file, markdown) => {
   return { findings, declined: [] };
 };
 
-const STUB_PROSE_LINT = `export function checkProse(file, markdown) {
-  return { findings: [], declined: [] };
-}
-`;
-
-let root: string;
-let plansDir: string;
-
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'plan-lint-prose-'));
-  plansDir = join(root, '.claude/plans');
-  mkdirSync(plansDir, { recursive: true });
-});
-
-afterEach(() => {
-  rmSync(root, { recursive: true, force: true });
-});
-
 function write(relativePath: string, content: string): string {
   const path = join(plansDir, relativePath);
   mkdirSync(join(path, '..'), { recursive: true });
@@ -72,6 +62,16 @@ function phase(status: string): string {
 function relativeFiles(): string[] {
   return proseLintFiles(plansDir).map((file) => relative(plansDir, file));
 }
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'plan-lint-prose-'));
+  plansDir = join(root, '.claude/plans');
+  mkdirSync(plansDir, { recursive: true });
+});
+
+afterEach(() => {
+  rmSync(root, { recursive: true, force: true });
+});
 
 describe('proseLintFiles', () => {
   it('lists PLAN.md, ROADMAP.md and an open phase file of an open workspace', () => {
@@ -134,7 +134,7 @@ describe('proseLintFiles', () => {
 describe('checkPlanProse', () => {
   it('yields one error for an open phase with a semicolon, relative to root', () => {
     const file = write('alpha/phase-1-open.md', phase('TODO'));
-    const report = checkPlanProse(root, [file], STUB_CHECKER);
+    const report = checkPlanProse(root, [file], stubChecker);
     expect(report.findings).toHaveLength(1);
     expect(report.findings[0]).toMatchObject({
       rule: 'prose-voice/semicolon',
@@ -145,7 +145,7 @@ describe('checkPlanProse', () => {
 
   it('keeps no warning, so a dash-only file yields nothing', () => {
     const file = write('alpha/PLAN.md', 'One — two.\n');
-    expect(checkPlanProse(root, [file], STUB_CHECKER).findings).toEqual([]);
+    expect(checkPlanProse(root, [file], stubChecker).findings).toEqual([]);
   });
 
   it('fails a milestone member open phase while its closed phases pass', () => {
@@ -153,7 +153,7 @@ describe('checkPlanProse', () => {
     write('ms/api/ROADMAP.md', roadmap('IN PROGRESS'));
     write('ms/api/phase-1-closed.md', phase('DONE'));
     write('ms/api/phase-2-open.md', phase('TODO'));
-    const report = checkPlanProse(root, proseLintFiles(plansDir), STUB_CHECKER);
+    const report = checkPlanProse(root, proseLintFiles(plansDir), stubChecker);
     expect(report.findings.map((finding) => finding.file)).toEqual([
       '.claude/plans/ms/api/phase-2-open.md',
     ]);
@@ -162,7 +162,7 @@ describe('checkPlanProse', () => {
   it('reports nothing for the same sentence in a DONE workspace', () => {
     write('done/ROADMAP.md', roadmap('DONE'));
     write('done/phase-1-x.md', phase('TODO'));
-    const report = checkPlanProse(root, proseLintFiles(plansDir), STUB_CHECKER);
+    const report = checkPlanProse(root, proseLintFiles(plansDir), stubChecker);
     expect(report.findings).toEqual([]);
   });
 });

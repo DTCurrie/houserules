@@ -20,6 +20,11 @@ import {
 } from '../hook-wiring.js';
 import { mergeSettings } from '../merge-settings.js';
 
+function commandFor(event: string): string {
+  return hookFragment(event, null, 'x.mjs').hooks![event]![0]!.hooks[0]!
+    .command;
+}
+
 describe('hookFragment', () => {
   it('carries only type, command, and statusMessage when no options are given', () => {
     const fragment = hookFragment('PreToolUse', 'Bash', 'guard-bash.mjs');
@@ -87,11 +92,6 @@ describe('hookFragment', () => {
 });
 
 describe('hookFragment fallback by event', () => {
-  function commandFor(event: string): string {
-    return hookFragment(event, null, 'x.mjs').hooks![event]![0]!.hooks[0]!
-      .command;
-  }
-
   it('writes the stderr notice and exit 1 for PreToolUse', () => {
     expect(commandFor('PreToolUse')).toMatch(
       / \|\| \{ echo "\[houserules\] x\.mjs: this install's generated files are not synced yet\. Run your dependency install \(npm install, pnpm install, or yarn\), or houserules update for a global CLI\. This call is blocked until then\." >&2; exit 1; \}$/,

@@ -10,6 +10,8 @@ const SESSION = 'abcdef1234567890';
 const MINUTE = 60_000;
 const START = Date.parse('2026-11-01T10:00:00.000Z');
 
+let nextId = 0;
+
 interface Turn {
   minute: number;
   model?: string;
@@ -17,8 +19,6 @@ interface Turn {
   tool?: { name: string; input?: Record<string, unknown> };
   sidechain?: boolean;
 }
-
-let nextId = 0;
 
 function turnLine(turn: Turn): string {
   nextId += 1;

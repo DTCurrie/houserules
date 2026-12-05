@@ -22,9 +22,13 @@ import {
   settingsOf,
 } from '#test/installed-tree';
 import { optionBearingAdditions, parseRequested } from '../modules.js';
-import { MODULES } from '../../plan.js';
+import { builtInModules } from '../../plan.js';
 import type { ModuleDef } from '@houserules/api';
 import type { Registry, RegisteredModule } from '../../plugin-registry.js';
+
+const KIT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const FIXTURE_PLUGIN = join(KIT_ROOT, 'test/plugin-fixture');
+const OPTION_MODULE = 'fixture/fixture-langs';
 
 function installedWithReadGuard(): string {
   const root = useInstalledRepo('npm-single', { modules: 'read-guard' });
@@ -77,6 +81,28 @@ function registryOf(modules: RegisteredModule[]): Registry {
     plugins: [],
     get: (id) => modules.find((m) => m.id === id),
   };
+}
+
+function withOptions(id: string): RegisteredModule {
+  return {
+    id,
+    def: {
+      ...moduleDef(id),
+      options: {
+        prompt: 'Which?',
+        choices: [{ value: 'alpha', label: 'Alpha' }],
+        defaults: ['alpha'],
+      },
+    },
+    source: null,
+  };
+}
+
+function ensureFixtureSelfLink(): void {
+  const link = join(FIXTURE_PLUGIN, 'node_modules', '@houserules', 'cli');
+  if (existsSync(link)) return;
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(KIT_ROOT, link, 'dir');
 }
 
 describe('parseRequested', () => {
@@ -260,7 +286,7 @@ describe('modules command on an initialized pnpm monorepo', () => {
 describe('modules given an id the registry cannot resolve', () => {
   it('exits 1 naming the id even when every module is already installed', () => {
     const root = useInstalledRepo('npm-single', {
-      modules: MODULES.map((m) => m.id).join(','),
+      modules: builtInModules.map((m) => m.id).join(','),
     });
 
     const r = runCli(['modules', '--yes', '--modules=bogus/nope', root]);
@@ -531,17 +557,6 @@ describe('modules --disable', () => {
   });
 });
 
-const KIT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const FIXTURE_PLUGIN = join(KIT_ROOT, 'test/plugin-fixture');
-const OPTION_MODULE = 'fixture/fixture-langs';
-
-function ensureFixtureSelfLink(): void {
-  const link = join(FIXTURE_PLUGIN, 'node_modules', '@houserules', 'cli');
-  if (existsSync(link)) return;
-  mkdirSync(dirname(link), { recursive: true });
-  symlinkSync(KIT_ROOT, link, 'dir');
-}
-
 describe('modules --yes --module-option, adding a module that declares options', () => {
   let root: string;
 
@@ -620,21 +635,6 @@ describe('modules --yes --module-option, adding a module that declares options',
 });
 
 describe('optionBearingAdditions', () => {
-  function withOptions(id: string): RegisteredModule {
-    return {
-      id,
-      def: {
-        ...moduleDef(id),
-        options: {
-          prompt: 'Which?',
-          choices: [{ value: 'alpha', label: 'Alpha' }],
-          defaults: ['alpha'],
-        },
-      },
-      source: null,
-    };
-  }
-
   it('returns a chosen module that declares options', () => {
     const registry = registryOf([withOptions('langs')]);
 

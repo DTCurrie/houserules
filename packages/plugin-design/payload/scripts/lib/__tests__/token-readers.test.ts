@@ -26,6 +26,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { onTestFinished } from 'vitest';
 
+const CHMOD_ENFORCES_UNREADABLE = chmodMakesFileUnreadable();
+
 function chmodMakesFileUnreadable(): boolean {
   const dir = mkdtempSync(join(tmpdir(), 'token-readers-chmod-'));
   const probe = join(dir, 'probe.css');
@@ -42,7 +44,13 @@ function chmodMakesFileUnreadable(): boolean {
   }
 }
 
-const CHMOD_ENFORCES_UNREADABLE = chmodMakesFileUnreadable();
+function styleFile(cssText: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'token-readers-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'styles.css');
+  writeFileSync(path, cssText);
+  return path;
+}
 
 describe('parseColor', () => {
   it('expands a 3-digit hex to its 6-digit srgb components', () => {
@@ -392,14 +400,6 @@ describe('readCssCustomProperties', () => {
     },
   );
 });
-
-function styleFile(cssText: string): string {
-  const dir = mkdtempSync(join(tmpdir(), 'token-readers-'));
-  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, 'styles.css');
-  writeFileSync(path, cssText);
-  return path;
-}
 
 describe('collectStyleTokenCandidates', () => {
   it('drops a value that appears only once', () => {

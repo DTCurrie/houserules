@@ -38,6 +38,8 @@ const NEWLINE_BYTE = 0x0a;
 /** A rename entry's old and new paths follow its counts as two more NUL-separated fields. */
 const RENAME_PATH_FIELDS = 2;
 
+const POSITIVE_INTEGER = /^[1-9][0-9]*$/;
+
 interface RunResult {
   status: 0 | 1 | 2;
   stdout: string;
@@ -56,8 +58,6 @@ interface Size {
   lines: number;
   files: number;
 }
-
-const POSITIVE_INTEGER = /^[1-9][0-9]*$/;
 
 /** Parses the flags, or returns the message for a malformed one. */
 function parseArgs(args: string[]): Options | string {

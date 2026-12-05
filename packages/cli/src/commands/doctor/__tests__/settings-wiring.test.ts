@@ -14,6 +14,8 @@ import {
   KIT_HOOK_SCRIPT_RE,
 } from '../settings-wiring.js';
 
+const DISPATCHER = 'node .claude/scripts/hook-dispatch.mjs';
+
 function installedCtx(overrides: {
   modules: string[];
   claude?: Partial<Ctx['claude']>;
@@ -60,6 +62,25 @@ function writeSettingsLocal(root: string, content: unknown): void {
     join(root, '.claude', 'settings.local.json'),
     JSON.stringify(content),
   );
+}
+
+function writeWiring(root: string, content: unknown): void {
+  mkdirSync(join(root, '.claude', 'scripts'), { recursive: true });
+  writeFileSync(
+    join(root, '.claude', 'scripts', 'hook-wiring.json'),
+    typeof content === 'string' ? content : JSON.stringify(content),
+  );
+}
+
+function dispatchedSettings(...events: string[]): Settings {
+  return {
+    hooks: Object.fromEntries(
+      events.map((event) => [
+        event,
+        [{ hooks: [{ type: 'command' as const, command: DISPATCHER }] }],
+      ]),
+    ),
+  };
 }
 
 describe('allHookCommands', () => {
@@ -260,27 +281,6 @@ describe('checkSettingsWiring', () => {
 });
 
 describe('checkSettingsWiring, given an install whose settings.json runs the hook dispatcher', () => {
-  const DISPATCHER = 'node .claude/scripts/hook-dispatch.mjs';
-
-  function dispatchedSettings(...events: string[]): Settings {
-    return {
-      hooks: Object.fromEntries(
-        events.map((event) => [
-          event,
-          [{ hooks: [{ type: 'command' as const, command: DISPATCHER }] }],
-        ]),
-      ),
-    };
-  }
-
-  function writeWiring(root: string, content: unknown): void {
-    mkdirSync(join(root, '.claude', 'scripts'), { recursive: true });
-    writeFileSync(
-      join(root, '.claude', 'scripts', 'hook-wiring.json'),
-      typeof content === 'string' ? content : JSON.stringify(content),
-    );
-  }
-
   const CORE_WIRING = {
     version: 1,
     events: {

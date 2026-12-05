@@ -12,6 +12,17 @@ const SHARED_LIB_DIR = fileURLToPath(
   new URL('../../../payload/payload-dist/scripts/lib', import.meta.url),
 );
 
+let dependencyFreeDir: string;
+let stagedRoot: string;
+let stagedScripts: string;
+
+const libDir = join(SCRIPTS, 'lib');
+const hasLibDir = existsSync(libDir);
+
+const libFiles = hasLibDir
+  ? readdirSync(libDir).filter((f) => f.endsWith('.mjs'))
+  : [];
+
 function envWithoutVitestNodePath() {
   const env = { ...process.env };
   delete env.NODE_PATH;
@@ -30,9 +41,26 @@ function stageInstalledScripts(): string {
   return staged;
 }
 
-let dependencyFreeDir: string;
-let stagedRoot: string;
-let stagedScripts: string;
+function runStaged(script: string) {
+  return spawnSync(process.execPath, [join(stagedScripts, script)], {
+    cwd: dependencyFreeDir,
+    encoding: 'utf8',
+    env: envWithoutVitestNodePath(),
+  });
+}
+
+function importLibInChildProcess(file: string) {
+  const fileUrl = pathToFileURL(join(libDir, file)).href;
+  return spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', `await import('${fileUrl}')`],
+    {
+      cwd: dependencyFreeDir,
+      encoding: 'utf8',
+      env: envWithoutVitestNodePath(),
+    },
+  );
+}
 
 beforeAll(() => {
   dependencyFreeDir = mkdtempSync(join(tmpdir(), 'plugin-wireit-bare-'));
@@ -45,36 +73,8 @@ afterAll(() => {
   rmSync(stagedRoot, { recursive: true, force: true });
 });
 
-function runStaged(script: string) {
-  return spawnSync(process.execPath, [join(stagedScripts, script)], {
-    cwd: dependencyFreeDir,
-    encoding: 'utf8',
-    env: envWithoutVitestNodePath(),
-  });
-}
-
 describe('every lib module loads on bare node', () => {
-  const libDir = join(SCRIPTS, 'lib');
-  const hasLibDir = existsSync(libDir);
-
-  const libFiles = hasLibDir
-    ? readdirSync(libDir).filter((f) => f.endsWith('.mjs'))
-    : [];
-
   describe.runIf(hasLibDir)('scripts/lib', () => {
-    function importLibInChildProcess(file: string) {
-      const fileUrl = pathToFileURL(join(libDir, file)).href;
-      return spawnSync(
-        process.execPath,
-        ['--input-type=module', '-e', `await import('${fileUrl}')`],
-        {
-          cwd: dependencyFreeDir,
-          encoding: 'utf8',
-          env: envWithoutVitestNodePath(),
-        },
-      );
-    }
-
     it('has lib files to check', () => {
       expect(libFiles).toHaveLength(0);
     });

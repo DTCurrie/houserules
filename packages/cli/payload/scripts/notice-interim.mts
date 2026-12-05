@@ -12,16 +12,16 @@ import { fileURLToPath } from 'node:url';
 
 import { readStdinJson } from '@houserules/payload/proc';
 
+const NOTICE_OPENING = /^<task-notification>/;
+const noticeBlock = /<task-notification>[\s\S]*?<\/task-notification>/g;
+const INTERIM_SUMMARY =
+  /<summary>\s*Agent .* is waiting on its own background work\s*<\/summary>/;
+const TASK_ID = /<task-id>\s*([^<\s]+)\s*<\/task-id>/;
+
 interface PromptPayload {
   prompt?: string;
   prompt_text?: string;
 }
-
-const NOTICE_OPENING = /^<task-notification>/;
-const NOTICE_BLOCK = /<task-notification>[\s\S]*?<\/task-notification>/g;
-const INTERIM_SUMMARY =
-  /<summary>\s*Agent .* is waiting on its own background work\s*<\/summary>/;
-const TASK_ID = /<task-id>\s*([^<\s]+)\s*<\/task-id>/;
 
 /**
  * The task ids of the interim notices `prompt` carries, or an empty list when the prompt is
@@ -30,9 +30,9 @@ const TASK_ID = /<task-id>\s*([^<\s]+)\s*<\/task-id>/;
  */
 export function interimTaskIds(prompt: string): string[] {
   if (!NOTICE_OPENING.test(prompt)) return [];
-  const blocks = prompt.match(NOTICE_BLOCK) ?? [];
+  const blocks = prompt.match(noticeBlock) ?? [];
   if (blocks.length === 0) return [];
-  if (prompt.replace(NOTICE_BLOCK, '').trim() !== '') return [];
+  if (prompt.replace(noticeBlock, '').trim() !== '') return [];
   const ids: string[] = [];
   for (const block of blocks) {
     if (!INTERIM_SUMMARY.test(block)) return [];

@@ -26,6 +26,8 @@ const PAYLOAD_PACKAGE_DIR = fileURLToPath(
 
 const roots: string[] = [];
 
+const BIN = join(CLI_PACKAGE_DIR, 'bin/houserules-payload.mjs');
+
 function stageRoot(): string {
   const root = mkdtempSync(join(tmpdir(), 'payload-build-'));
   roots.push(root);
@@ -58,6 +60,13 @@ function writeAt(root: string, rel: string, body: string): string {
 
 function readAt(root: string, rel: string): string {
   return readFileSync(join(root, rel), 'utf8');
+}
+
+function runBinIn(cwd: string, payloadRootArg: string) {
+  return spawnSync(process.execPath, [BIN, payloadRootArg], {
+    cwd,
+    encoding: 'utf8',
+  });
 }
 
 afterEach(() => {
@@ -350,15 +359,6 @@ describe('assemblePayload', () => {
 });
 
 describe('the houserules-payload bin, invoked the way a plugin build invokes it', () => {
-  const BIN = join(CLI_PACKAGE_DIR, 'bin/houserules-payload.mjs');
-
-  function runBinIn(cwd: string, payloadRootArg: string) {
-    return spawnSync(process.execPath, [BIN, payloadRootArg], {
-      cwd,
-      encoding: 'utf8',
-    });
-  }
-
   it('rewrites and writes the sidecar when run as a child process, not only when imported', () => {
     const cwd = stageCwd();
     mkdirSync(join(cwd, 'payload'), { recursive: true });

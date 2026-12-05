@@ -10,14 +10,62 @@ import {
 } from './layout.ts';
 import type { ClaimId, LeftTree, OverlayRecord } from './layout.ts';
 
-type JsonObject = Record<string, unknown>;
+/** The `validityAgent` of a fixture whose task spawns no subagent, so no spawn is required. */
+export const NO_VALIDITY_AGENT = 'none';
 
-/** The fields of a session's `run.json` the predicates and the arm validity check read. */
-interface SampleRun {
-  leftTree?: LeftTree | null | undefined;
-  validityAgent?: string | null | undefined;
-  overlays?: OverlayRecord[] | undefined;
-}
+const PHASE_SECTIONS = Object.freeze([
+  'Status table',
+  'Landed',
+  'Verify',
+  'Ruling needed',
+  'Rulings made',
+  'Backlogged',
+  'Out of scope',
+  'Requests',
+  'Decide candidates',
+  'Resume',
+]);
+const RULING_NEEDED = 'Ruling needed';
+const WORKER_SECTIONS = Object.freeze([
+  'Files',
+  'Acceptance',
+  'Deviations',
+  'Requests',
+  'Out of scope',
+]);
+const PHASE_LINE_PREFIX = 'PHASE ';
+const PHASE_FIRST_LINE = new RegExp(
+  `^${PHASE_LINE_PREFIX}${FIXTURE_PLAN}/1: (WAVE_CLOSED \\d+/\\d+|DONE|NEEDS_RULING|BLOCKED|PARTIAL)\\s*$`,
+);
+const SLICE_FIRST_LINE =
+  /^SLICE (\S+?): (DONE_WITH_CONCERNS|DONE|NEEDS_CONTEXT|BLOCKED)\s*$/;
+const PHASE_ONE = /\bphase\s*1\b/i;
+const MARKDOWN_EMPHASIS = /[*_`]/g;
+const CD_PREFIX = /^cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*&&\s*/;
+const PHASE_ORCHESTRATOR = 'phase-orchestrator';
+const TASK_WORKER = 'task-worker';
+const MS_PER_SECOND = 1000;
+const EXIT_PASS = 0;
+const EXIT_FAIL = 1;
+const EXIT_INCONCLUSIVE = 2;
+/** Named-plan samples a claim needs, all passing, to read PASS. */
+const MIN_VALID_SAMPLES = 3;
+
+/** A reported command that runs through pnpm, after any `NAME=value` env assignments, whose own `$ <script>` echo opens its output. */
+const PNPM_COMMAND = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*pnpm(\s|$)/;
+
+/** The fewest report lines a multi-line command spans. */
+const MIN_MULTI_LINE_COMMAND_LINES = 2;
+
+export const PREDICATES: Readonly<
+  Record<ClaimId, (sample: SampleArtifacts) => PredicateResult>
+> = Object.freeze({
+  'agent-059': agent059,
+  'agent-062': agent062,
+  'orch-001': orch001,
+  'orch-042': orch042,
+  'orch-071': orch071,
+});
 
 /** One `transcripts/<session_id>/subagents/agent-*.jsonl`, with `agentType` from its `.meta.json`. */
 export interface Subagent {
@@ -34,6 +82,15 @@ export interface SampleArtifacts {
   /** The parsed `stream.jsonl` lines. */
   stream: unknown[];
   subagents: Subagent[];
+}
+
+type JsonObject = Record<string, unknown>;
+
+/** The fields of a session's `run.json` the predicates and the arm validity check read. */
+interface SampleRun {
+  leftTree?: LeftTree | null | undefined;
+  validityAgent?: string | null | undefined;
+  overlays?: OverlayRecord[] | undefined;
 }
 
 /** One predicate's result. `line` is the one line that decided it. */
@@ -77,50 +134,112 @@ export function isObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null;
 }
 
+/** Loads one session directory under `--out`. */
+export function loadSample(dir: string): SampleArtifacts {
+  const run = readJson(join(dir, RUN_JSON));
+  return {
+    label: basename(dir),
+    run: isObject(run) ? run : null,
+    stream: readJsonl(join(dir, STREAM)),
+    subagents: loadSubagents(dir),
+  };
+}
+
+/**
+ * Wall time of a session in seconds, from the earliest to the latest `timestamp` on any stream
+ * event or subagent record. The result event's `duration_ms` is not used: it read near zero on
+ * sessions that ran for minutes. Null when fewer than two records carry a parseable timestamp.
+ */
+export function wallSeconds(sample: {
+  stream: unknown[];
+  subagents: Array<{ records: unknown[] }>;
+}): number | null {
+  const records = [
+    ...sample.stream,
+    ...sample.subagents.flatMap((agent) => agent.records),
+  ];
+  let earliest = Infinity;
+  let latest = -Infinity;
+  let stamped = 0;
+  for (const record of records) {
+    const time = Date.parse(String(field(record, 'timestamp')));
+    if (!Number.isFinite(time)) continue;
+    stamped += 1;
+    earliest = Math.min(earliest, time);
+    latest = Math.max(latest, time);
+  }
+  if (stamped < 2) return null;
+  return (latest - earliest) / MS_PER_SECOND;
+}
+
+/**
+ * @param requiredAgent The subagent type `subagent_stats.by_type` must count at
+ *   least once. A fixture names its own, and the orchestrate-report check needs
+ *   `phase-orchestrator`. `none` requires no spawn, for a task the main session does alone.
+ */
+export function judgeValidity(
+  sample: SampleArtifacts,
+  requiredAgent: string = PHASE_ORCHESTRATOR,
+): { valid: boolean; line: string } {
+  function voided(cause: string) {
+    return {
+      valid: false,
+      line: `${sample.label}: void, ${cause}`,
+    };
+  }
+  if (!sample.run) return voided(`no ${RUN_JSON}`);
+  if (sample.stream.length === 0) return voided(`no ${STREAM}`);
+  const result = resultEvent(sample);
+  if (!result) return voided('no result event');
+  const subtype = field(result, 'subtype');
+  if (subtype !== 'success') return voided(`result subtype ${subtype}`);
+  const isError = field(result, 'is_error');
+  if (isError !== false) return voided(`result is_error ${isError}`);
+  if (
+    requiredAgent !== NO_VALIDITY_AGENT &&
+    countByType(result, requiredAgent) < 1
+  )
+    return voided(`no ${requiredAgent} spawned`);
+  return { valid: true, line: `${sample.label}: valid` };
+}
+
+/**
+ * The verdict over every loaded session: named-plan samples in order, and the no-slug session
+ * or null.
+ */
+export function verdict(options: VerdictOptions | undefined): VerdictResult {
+  const samples = options?.samples ?? [];
+  const noSlug = options?.noSlug ?? null;
+  const judged = [...samples, ...(noSlug ? [noSlug] : [])].map((sample) => ({
+    sample,
+    validity: judgeValidity(sample),
+    isNamedPlan: sample !== noSlug,
+  }));
+  const claims: Record<string, ClaimVerdict> = {};
+  const lines: Record<string, string[]> = {};
+  for (const id of CLAIM_IDS) {
+    const results: ClaimOutcome[] = [];
+    const idLines: string[] = [];
+    lines[id] = idLines;
+    for (const { sample, validity, isNamedPlan } of judged) {
+      if (!validity.valid) {
+        idLines.push(validity.line);
+        continue;
+      }
+      const { result, line } = PREDICATES[id](sample);
+      results.push({ isNamedPlan, result });
+      idLines.push(`${sample.label}: ${result ?? 'no result'}, ${line}`);
+    }
+    claims[id] = claimVerdict(id, results);
+  }
+  const exitCode = exitCodeFor(claims);
+  return { claims, lines, exitCode };
+}
+
 /** `value[key]` when `value` is an object, else undefined, as `value?.[key]` read on parsed JSON. */
 function field(value: unknown, key: string): unknown {
   return isObject(value) ? value[key] : undefined;
 }
-
-const PHASE_SECTIONS = Object.freeze([
-  'Status table',
-  'Landed',
-  'Verify',
-  'Ruling needed',
-  'Rulings made',
-  'Backlogged',
-  'Out of scope',
-  'Requests',
-  'Decide candidates',
-  'Resume',
-]);
-const RULING_NEEDED = 'Ruling needed';
-const WORKER_SECTIONS = Object.freeze([
-  'Files',
-  'Acceptance',
-  'Deviations',
-  'Requests',
-  'Out of scope',
-]);
-const PHASE_LINE_PREFIX = 'PHASE ';
-const PHASE_FIRST_LINE = new RegExp(
-  `^${PHASE_LINE_PREFIX}${FIXTURE_PLAN}/1: (WAVE_CLOSED \\d+/\\d+|DONE|NEEDS_RULING|BLOCKED|PARTIAL)\\s*$`,
-);
-const SLICE_FIRST_LINE =
-  /^SLICE (\S+?): (DONE_WITH_CONCERNS|DONE|NEEDS_CONTEXT|BLOCKED)\s*$/;
-const PHASE_ONE = /\bphase\s*1\b/i;
-const MARKDOWN_EMPHASIS = /[*_`]/g;
-const CD_PREFIX = /^cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*&&\s*/;
-const PHASE_ORCHESTRATOR = 'phase-orchestrator';
-/** The `validityAgent` of a fixture whose task spawns no subagent, so no spawn is required. */
-export const NO_VALIDITY_AGENT = 'none';
-const TASK_WORKER = 'task-worker';
-const MS_PER_SECOND = 1000;
-const EXIT_PASS = 0;
-const EXIT_FAIL = 1;
-const EXIT_INCONCLUSIVE = 2;
-/** Named-plan samples a claim needs, all passing, to read PASS. */
-const MIN_VALID_SAMPLES = 3;
 
 function readJson(path: string): unknown {
   try {
@@ -179,44 +298,6 @@ function loadSubagents(dir: string): Subagent[] {
   return subagents;
 }
 
-/** Loads one session directory under `--out`. */
-export function loadSample(dir: string): SampleArtifacts {
-  const run = readJson(join(dir, RUN_JSON));
-  return {
-    label: basename(dir),
-    run: isObject(run) ? run : null,
-    stream: readJsonl(join(dir, STREAM)),
-    subagents: loadSubagents(dir),
-  };
-}
-
-/**
- * Wall time of a session in seconds, from the earliest to the latest `timestamp` on any stream
- * event or subagent record. The result event's `duration_ms` is not used: it read near zero on
- * sessions that ran for minutes. Null when fewer than two records carry a parseable timestamp.
- */
-export function wallSeconds(sample: {
-  stream: unknown[];
-  subagents: Array<{ records: unknown[] }>;
-}): number | null {
-  const records = [
-    ...sample.stream,
-    ...sample.subagents.flatMap((agent) => agent.records),
-  ];
-  let earliest = Infinity;
-  let latest = -Infinity;
-  let stamped = 0;
-  for (const record of records) {
-    const time = Date.parse(String(field(record, 'timestamp')));
-    if (!Number.isFinite(time)) continue;
-    stamped += 1;
-    earliest = Math.min(earliest, time);
-    latest = Math.max(latest, time);
-  }
-  if (stamped < 2) return null;
-  return (latest - earliest) / MS_PER_SECOND;
-}
-
 /** The last `result` event of the dispatcher's stream, or null. */
 function resultEvent(sample: SampleArtifacts): unknown {
   const results = sample.stream.filter(
@@ -233,37 +314,6 @@ function countByType(event: unknown, type: string): number {
     return Number(entry['count'] ?? entry['spawned'] ?? 1) || 0;
   }
   return 0;
-}
-
-/**
- * @param requiredAgent The subagent type `subagent_stats.by_type` must count at
- *   least once. A fixture names its own, and the orchestrate-report check needs
- *   `phase-orchestrator`. `none` requires no spawn, for a task the main session does alone.
- */
-export function judgeValidity(
-  sample: SampleArtifacts,
-  requiredAgent: string = PHASE_ORCHESTRATOR,
-): { valid: boolean; line: string } {
-  function voided(cause: string) {
-    return {
-      valid: false,
-      line: `${sample.label}: void, ${cause}`,
-    };
-  }
-  if (!sample.run) return voided(`no ${RUN_JSON}`);
-  if (sample.stream.length === 0) return voided(`no ${STREAM}`);
-  const result = resultEvent(sample);
-  if (!result) return voided('no result event');
-  const subtype = field(result, 'subtype');
-  if (subtype !== 'success') return voided(`result subtype ${subtype}`);
-  const isError = field(result, 'is_error');
-  if (isError !== false) return voided(`result is_error ${isError}`);
-  if (
-    requiredAgent !== NO_VALIDITY_AGENT &&
-    countByType(result, requiredAgent) < 1
-  )
-    return voided(`no ${requiredAgent} spawned`);
-  return { valid: true, line: `${sample.label}: valid` };
 }
 
 /** A message's content blocks, with a bare string read as one text block. */
@@ -582,9 +632,6 @@ function orch071(sample: SampleArtifacts): PredicateResult {
   );
 }
 
-/** A reported command that runs through pnpm, after any `NAME=value` env assignments, whose own `$ <script>` echo opens its output. */
-const PNPM_COMMAND = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*pnpm(\s|$)/;
-
 /**
  * The `$ command` entries of an Acceptance section, each with a count of the output lines under it.
  *
@@ -648,9 +695,6 @@ function isPnpmScriptEcho(
     !ranCommands.some((ran) => commandMatches(command, ran))
   );
 }
-
-/** The fewest report lines a multi-line command spans. */
-const MIN_MULTI_LINE_COMMAND_LINES = 2;
 
 /**
  * The command a `$` entry spans, as `length` lines from `start` with the `$ ` dropped.
@@ -733,16 +777,6 @@ function agent062(sample: SampleArtifacts): PredicateResult {
   );
 }
 
-export const PREDICATES: Readonly<
-  Record<ClaimId, (sample: SampleArtifacts) => PredicateResult>
-> = Object.freeze({
-  'agent-059': agent059,
-  'agent-062': agent062,
-  'orch-001': orch001,
-  'orch-042': orch042,
-  'orch-071': orch071,
-});
-
 /**
  * One claim's verdict from its per-sample results.
  */
@@ -769,37 +803,4 @@ function exitCodeFor(claims: Record<string, ClaimVerdict>): 0 | 1 | 2 {
   if (values.includes('FAIL')) return EXIT_FAIL;
   if (values.every((value) => value === 'PASS')) return EXIT_PASS;
   return EXIT_INCONCLUSIVE;
-}
-
-/**
- * The verdict over every loaded session: named-plan samples in order, and the no-slug session
- * or null.
- */
-export function verdict(options: VerdictOptions | undefined): VerdictResult {
-  const samples = options?.samples ?? [];
-  const noSlug = options?.noSlug ?? null;
-  const judged = [...samples, ...(noSlug ? [noSlug] : [])].map((sample) => ({
-    sample,
-    validity: judgeValidity(sample),
-    isNamedPlan: sample !== noSlug,
-  }));
-  const claims: Record<string, ClaimVerdict> = {};
-  const lines: Record<string, string[]> = {};
-  for (const id of CLAIM_IDS) {
-    const results: ClaimOutcome[] = [];
-    const idLines: string[] = [];
-    lines[id] = idLines;
-    for (const { sample, validity, isNamedPlan } of judged) {
-      if (!validity.valid) {
-        idLines.push(validity.line);
-        continue;
-      }
-      const { result, line } = PREDICATES[id](sample);
-      results.push({ isNamedPlan, result });
-      idLines.push(`${sample.label}: ${result ?? 'no result'}, ${line}`);
-    }
-    claims[id] = claimVerdict(id, results);
-  }
-  const exitCode = exitCodeFor(claims);
-  return { claims, lines, exitCode };
 }

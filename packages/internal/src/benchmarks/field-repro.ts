@@ -39,18 +39,20 @@ const DEFAULT_EXTENSIONS = [
   'html',
 ];
 const SHELL_SYNTAX = /[&|;<>$`()'"\\*?{}[\]!#~]/;
-const CHECK_BINARIES = new Set(['eslint', 'prettier']);
-const WRITING_FLAGS = new Map([
-  ['eslint', new Map([['--fix', '--fix-dry-run']])],
+const CHECK_BINARIES: ReadonlySet<string> = new Set(['eslint', 'prettier']);
+const WRITING_FLAGS: ReadonlyMap<string, ReadonlyMap<string, string>> = new Map(
   [
-    'prettier',
-    new Map([
-      ['--write', '--check'],
-      ['-w', '--check'],
-    ]),
+    ['eslint', new Map([['--fix', '--fix-dry-run']])],
+    [
+      'prettier',
+      new Map([
+        ['--write', '--check'],
+        ['-w', '--check'],
+      ]),
+    ],
   ],
-]);
-const EXEC_FORMS = new Map([
+);
+const EXEC_FORMS: ReadonlyMap<string, readonly string[]> = new Map([
   ['pnpm', ['--config.verify-deps-before-run=warn', 'exec']],
   ['npm', ['exec', '--']],
   ['yarn', []],
@@ -255,9 +257,10 @@ function planSteps(paths: string[], settings: FixSettings): Step[] {
       extensions,
     ]);
   } else {
-    planned = [...byPackage].flatMap(([pkg, { commands, extensions }]) =>
-      commands.map((script): PlannedStep => [pkg, script, extensions]),
-    );
+    planned = [];
+    for (const [pkg, { commands, extensions }] of byPackage) {
+      for (const script of commands) planned.push([pkg, script, extensions]);
+    }
   }
   return planned
     .filter(([, script, extensions]) =>

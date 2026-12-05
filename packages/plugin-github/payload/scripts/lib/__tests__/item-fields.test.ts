@@ -27,6 +27,23 @@ const decisionOpBase = {
   chat: null,
 };
 
+const BASE = {
+  entryId: 'B-1',
+  kind: 'backlog' as const,
+  surface: 'cli.BACKLOG.md',
+  title: 'Fix it',
+  body: 'body',
+  date: '2026-08-08',
+  chat: 'chat-abc' as string | null,
+};
+
+function backlogOp(
+  op: 'create-issue' | 'attach-issue' | 'update-issue',
+): PushOp {
+  if (op === 'create-issue') return { ...BASE, op };
+  return { ...BASE, op, issue: 12 };
+}
+
 describe('fieldValuesFor, given a backlog op', () => {
   it('sets Status to Todo for a freshly created issue', () => {
     const op: PushOp = { ...backlogOpBase, op: 'create-issue' };
@@ -407,23 +424,6 @@ describe('mark-superseded', () => {
 });
 
 describe('provenance a pulled index cannot derive from the item', () => {
-  const BASE = {
-    entryId: 'B-1',
-    kind: 'backlog' as const,
-    surface: 'cli.BACKLOG.md',
-    title: 'Fix it',
-    body: 'body',
-    date: '2026-08-08',
-    chat: 'chat-abc' as string | null,
-  };
-
-  function backlogOp(
-    op: 'create-issue' | 'attach-issue' | 'update-issue',
-  ): PushOp {
-    if (op === 'create-issue') return { ...BASE, op };
-    return { ...BASE, op, issue: 12 };
-  }
-
   it.each(['create-issue', 'attach-issue', 'update-issue'] as const)(
     '%s writes Filed, so the entry does not read ????-??-?? once the queue drains',
     (op) => {

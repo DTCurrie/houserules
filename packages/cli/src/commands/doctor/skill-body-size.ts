@@ -9,23 +9,6 @@ import { splitFrontmatter } from '../../core/frontmatter.js';
 // (https://code.claude.com/docs/en/context-window.md). At chars/4 that is 20,000 bytes.
 const SKILL_BODY_CAP_BYTES = 20_000;
 
-function listSkills(dir: string): string[] {
-  try {
-    return readdirSync(dir).sort();
-  } catch {
-    return [];
-  }
-}
-
-function readBodyBytes(path: string): number | null {
-  try {
-    const { body } = splitFrontmatter(readFileSync(path, 'utf8'));
-    return Buffer.byteLength(body);
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Warns for each installed skill whose SKILL.md body, the bytes after the frontmatter, is
  * over the re-injection cap, since compaction then loses the tail of the skill.
@@ -51,4 +34,21 @@ export function checkSkillBodySize(root: string): CheckResult {
       `${sizes.length} installed ${sizes.length === 1 ? 'skill' : 'skills'} measured, largest body ${largest} bytes`,
     ],
   };
+}
+
+function listSkills(dir: string): string[] {
+  try {
+    return readdirSync(dir).sort();
+  } catch {
+    return [];
+  }
+}
+
+function readBodyBytes(path: string): number | null {
+  try {
+    const { body } = splitFrontmatter(readFileSync(path, 'utf8'));
+    return Buffer.byteLength(body);
+  } catch {
+    return null;
+  }
 }

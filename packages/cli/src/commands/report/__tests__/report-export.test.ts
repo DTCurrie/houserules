@@ -42,6 +42,28 @@ const SECRET_PATH = '/Users/someone/work/secret.ts';
 const SECRET_DIR =
   '/private/tmp/claude-501/-Users-someone-work/abc123/scratchpad';
 
+const record = {
+  session: 'sess-1',
+  agentId: 'aaa',
+  agentType: 'plan-reviewer',
+  model: 'model-a',
+  turns: 2,
+  firstCacheRead: 10,
+  lastCacheRead: 20,
+  nestedMemoryLoads: [{ turn: 1 }],
+};
+
+const CONFIG = {
+  version: 2,
+  guard: {
+    custom: [{ pattern: '\\bsecret-tool\\b', message: 'ask Dana' }],
+  },
+  readGuard: { enabled: true, maxBytes: 1024, denyGlobs: ['*.lock'] },
+  targets: [],
+};
+
+const USERNAME = 'alice';
+
 function bashUse(id: string, command: string): unknown {
   return {
     type: 'assistant',
@@ -120,14 +142,255 @@ function buildFixture(): ReportDocument {
   });
 }
 
-describe('fix config in the export', () => {
-  function emptyDocument(root: string): ReportDocument {
-    return buildReportDocument(emptyCorpus(['slug']), root, {
-      label: 'work',
-      cliVersion: '0.7.0',
-    });
-  }
+function emptyDocument(root: string): ReportDocument {
+  return buildReportDocument(emptyCorpus(['slug']), root, {
+    label: 'work',
+    cliVersion: '0.7.0',
+  });
+}
 
+function documentWith(subagents?: (typeof record)[]): ReportDocument {
+  const root = mkdtempSync(join(tmpdir(), 'report-export-subagents-'));
+  const document = buildReportDocument(emptyCorpus(['slug']), root, {
+    label: 'work',
+    cliVersion: '0.7.0',
+  });
+  return subagents ? { ...document, subagents } : document;
+}
+
+// 100 + (40 - 20) * 1.25 + 20 * 2 + 1000 * 0.1 = 265
+function weightedDocument(): ReportDocument {
+  const corpus = emptyCorpus(['slug']);
+  ingestTranscript(
+    corpus,
+    'sess-weighted.jsonl',
+    JSON.stringify({
+      type: 'assistant',
+      message: {
+        id: 'm1',
+        role: 'assistant',
+        model: 'opus',
+        usage: {
+          input_tokens: 100,
+          output_tokens: 5,
+          cache_read_input_tokens: 1000,
+          cache_creation_input_tokens: 40,
+          cache_creation: { ephemeral_1h_input_tokens: 20 },
+        },
+      },
+    }),
+  );
+  return buildReportDocument(
+    corpus,
+    mkdtempSync(join(tmpdir(), 'report-export-weighted-')),
+    { label: 'work', cliVersion: '0.7.0' },
+  );
+}
+
+function guardRepo(config: unknown): string {
+  const root = mkdtempSync(join(tmpdir(), 'report-export-guard-'));
+  spawnSync('git', ['init', '-q'], { cwd: root });
+  mkdirSync(join(root, '.claude'));
+  writeFileSync(
+    join(root, '.claude/houserules.config.json'),
+    JSON.stringify(config),
+  );
+  return root;
+}
+
+/** Runs a built guard and returns its first stderr line, the way a transcript records a reason. */
+function realReason(
+  script: string,
+  toolInput: Record<string, unknown>,
+  extra: Record<string, unknown> = {},
+): string {
+  const root = guardRepo(CONFIG);
+  writeFileSync(join(root, 'dep.lock'), 'x');
+  writeFileSync(join(root, 'big.txt'), 'x'.repeat(3072));
+  const run = spawnSync(process.execPath, [join(PAYLOAD_SCRIPTS, script)], {
+    cwd: root,
+    input: JSON.stringify({ tool_input: toolInput, ...extra }),
+    encoding: 'utf8',
+  });
+  expect(run.status, run.stderr).toBe(2);
+  const first = run.stderr.split('\n').find((line) => line.trim()) ?? '';
+  const prefix = 'Blocked by houserules guard: ';
+  return first.startsWith(prefix) ? first.slice(prefix.length) : first;
+}
+
+function bash(command: string) {
+  return realReason('guard-bash.mjs', { command });
+}
+
+function subagentBash(command: string) {
+  return realReason('guard-bash.mjs', { command }, { agent_id: 'agent-1' });
+}
+
+function preReadoutDocument(): ReportDocument {
+  const stripped = JSON.parse(
+    JSON.stringify(withNewFields(buildFixture())),
+    (key, value: unknown) =>
+      key === 'cacheWrite1h' ||
+      key === 'stopHooks' ||
+      key === 'weightedInput' ||
+      key === 'toolResultSizes' ||
+      key === 'artifacts' ||
+      key === 'kitVersions'
+        ? undefined
+        : value,
+  ) as ReportDocument;
+  return stripped;
+}
+
+function bashWallDocument(): ReportDocument {
+  const corpus = emptyCorpus(['slug']);
+  ingestTranscript(
+    corpus,
+    'sess-wall.jsonl',
+    [
+      {
+        type: 'assistant',
+        timestamp: '2026-10-01T10:00:00.000Z',
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'w1',
+              name: 'Bash',
+              input: { command: `FOO=1 git push ${SECRET_PATH}` },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        timestamp: '2026-10-01T10:00:03.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'w1', content: '' }],
+        },
+      },
+    ]
+      .map((record) => JSON.stringify(record))
+      .join('\n'),
+  );
+  return buildReportDocument(
+    corpus,
+    mkdtempSync(join(tmpdir(), 'report-export-wall-')),
+    { label: 'work', cliVersion: '0.7.0' },
+  );
+}
+
+function stopCorpus(hooks: { command: string; durationMs: number }[]) {
+  const corpus = emptyCorpus(['slug']);
+  ingestTranscript(
+    corpus,
+    'sess-stop.jsonl',
+    JSON.stringify({
+      type: 'system',
+      subtype: 'stop_hook_summary',
+      sessionId: 'sess-stop',
+      timestamp: '2026-11-18T10:30:00.000Z',
+      version: '2.1.327',
+      hookInfos: hooks,
+      hookErrors: [],
+      preventedContinuation: false,
+    }),
+  );
+  return corpus;
+}
+
+function withNewFields(document: ReportDocument): ReportDocument {
+  const slice = { turns: 1, input: 1, output: 1, cacheRead: 1, cacheWrite: 4 };
+  return {
+    ...document,
+    hooks: {
+      ...document.hooks,
+      stopHooks: [
+        {
+          hook: 'lint-format-fix.mjs',
+          runs: 3,
+          p50: 10,
+          p95: 20,
+          max: 30,
+          timeouts: 0,
+        },
+        {
+          hook: `/Users/${USERNAME}/work/bin/stop-check --token ${USERNAME}`,
+          runs: 2,
+          p50: 5,
+          p95: 6,
+          max: 7,
+          timeouts: 1,
+          slowRuns: 2,
+          timedOutRuns: [
+            { date: '2026-11-18T10:30:00.000Z', session: 'abc.jsonl' },
+          ],
+        },
+        {
+          hook: `node /Users/${USERNAME}/work/hooks/custom.mjs`,
+          runs: 1,
+          p50: 1,
+          p95: 1,
+          max: 1,
+          timeouts: 0,
+        },
+        {
+          hook: '(per Stop total)',
+          runs: 3,
+          p50: 12,
+          p95: 22,
+          max: 32,
+          timeouts: 1,
+        },
+      ],
+    },
+    friction: {
+      ...document.friction,
+      toolResultSizes: {
+        capBytes: 16384,
+        read: { results: 4, bytes: 90000, overCap: 2 },
+        bash: { results: 5, bytes: 1000, overCap: 0 },
+        isTrimInstalled: false,
+      },
+    },
+    artifacts: {
+      episodes: [
+        {
+          session: 'abcdef12',
+          artifactCalls: 3,
+          commentCalls: 1,
+          publishes: 2,
+          requests: 9,
+          output: 500,
+          weightedInput: 4000,
+          sessionWeightedInput: 8000,
+          model: 'claude-sonnet-5-5',
+          wallMs: 120000,
+        },
+      ],
+    },
+    tokens: {
+      ...document.tokens,
+      totals: { ...document.tokens.totals, cacheWrite1h: 3 },
+      files: [
+        {
+          ...(document.tokens
+            .files[0] as ReportDocument['tokens']['files'][number]),
+          cacheWrite1h: 3,
+          byOrigin: {
+            main: { ...slice, cacheWrite1h: 3 },
+            subagent: { ...slice, cacheWrite1h: 0 },
+          },
+          byModel: { 'claude-sonnet-5-5': { ...slice, cacheWrite1h: 3 } },
+        },
+      ],
+    },
+  };
+}
+
+describe('fix config in the export', () => {
   it('exports counts and booleans, never a command name', () => {
     const root = mkdtempSync(join(tmpdir(), 'report-export-fix-'));
     mkdirSync(join(root, '.claude'));
@@ -174,26 +437,6 @@ describe('fix config in the export', () => {
 });
 
 describe('subagent records in the export', () => {
-  const record = {
-    session: 'sess-1',
-    agentId: 'aaa',
-    agentType: 'plan-reviewer',
-    model: 'model-a',
-    turns: 2,
-    firstCacheRead: 10,
-    lastCacheRead: 20,
-    nestedMemoryLoads: [{ turn: 1 }],
-  };
-
-  function documentWith(subagents?: (typeof record)[]): ReportDocument {
-    const root = mkdtempSync(join(tmpdir(), 'report-export-subagents-'));
-    const document = buildReportDocument(emptyCorpus(['slug']), root, {
-      label: 'work',
-      cliVersion: '0.7.0',
-    });
-    return subagents ? { ...document, subagents } : document;
-  }
-
   it('passes the records through redaction unchanged', () => {
     expect(redactDocument(documentWith([record])).subagents).toEqual([record]);
   });
@@ -213,35 +456,6 @@ describe('subagent records in the export', () => {
 });
 
 describe('weighted input per session', () => {
-  // 100 + (40 - 20) * 1.25 + 20 * 2 + 1000 * 0.1 = 265
-  function weightedDocument(): ReportDocument {
-    const corpus = emptyCorpus(['slug']);
-    ingestTranscript(
-      corpus,
-      'sess-weighted.jsonl',
-      JSON.stringify({
-        type: 'assistant',
-        message: {
-          id: 'm1',
-          role: 'assistant',
-          model: 'opus',
-          usage: {
-            input_tokens: 100,
-            output_tokens: 5,
-            cache_read_input_tokens: 1000,
-            cache_creation_input_tokens: 40,
-            cache_creation: { ephemeral_1h_input_tokens: 20 },
-          },
-        },
-      }),
-    );
-    return buildReportDocument(
-      corpus,
-      mkdtempSync(join(tmpdir(), 'report-export-weighted-')),
-      { label: 'work', cliVersion: '0.7.0' },
-    );
-  }
-
   it('round-trips the field through an export file', () => {
     const path = join(
       mkdtempSync(join(tmpdir(), 'report-export-weighted-file-')),
@@ -337,58 +551,11 @@ describe('redactDocument', () => {
   });
 
   describe('against the real guard output', () => {
-    const CONFIG = {
-      version: 2,
-      guard: {
-        custom: [{ pattern: '\\bsecret-tool\\b', message: 'ask Dana' }],
-      },
-      readGuard: { enabled: true, maxBytes: 1024, denyGlobs: ['*.lock'] },
-      targets: [],
-    };
-
-    function guardRepo(config: unknown): string {
-      const root = mkdtempSync(join(tmpdir(), 'report-export-guard-'));
-      spawnSync('git', ['init', '-q'], { cwd: root });
-      mkdirSync(join(root, '.claude'));
-      writeFileSync(
-        join(root, '.claude/houserules.config.json'),
-        JSON.stringify(config),
-      );
-      return root;
-    }
-
-    /** Runs a built guard and returns its first stderr line, the way a transcript records a reason. */
-    function realReason(
-      script: string,
-      toolInput: Record<string, unknown>,
-      extra: Record<string, unknown> = {},
-    ): string {
-      const root = guardRepo(CONFIG);
-      writeFileSync(join(root, 'dep.lock'), 'x');
-      writeFileSync(join(root, 'big.txt'), 'x'.repeat(3072));
-      const run = spawnSync(process.execPath, [join(PAYLOAD_SCRIPTS, script)], {
-        cwd: root,
-        input: JSON.stringify({ tool_input: toolInput, ...extra }),
-        encoding: 'utf8',
-      });
-      expect(run.status, run.stderr).toBe(2);
-      const first = run.stderr.split('\n').find((line) => line.trim()) ?? '';
-      const prefix = 'Blocked by houserules guard: ';
-      return first.startsWith(prefix) ? first.slice(prefix.length) : first;
-    }
-
     function redacted(reason: string): string | undefined {
       return redactDocument({
         ...original,
         guard: [{ session: 's', blockedCommand: 'x', reason }],
       }).guard[0]?.reason;
-    }
-
-    function bash(command: string) {
-      return realReason('guard-bash.mjs', { command });
-    }
-    function subagentBash(command: string) {
-      return realReason('guard-bash.mjs', { command }, { agent_id: 'agent-1' });
     }
 
     it.each([
@@ -681,97 +848,6 @@ describe('token usage serialization', () => {
   });
 });
 
-const USERNAME = 'alice';
-
-function withNewFields(document: ReportDocument): ReportDocument {
-  const slice = { turns: 1, input: 1, output: 1, cacheRead: 1, cacheWrite: 4 };
-  return {
-    ...document,
-    hooks: {
-      ...document.hooks,
-      stopHooks: [
-        {
-          hook: 'lint-format-fix.mjs',
-          runs: 3,
-          p50: 10,
-          p95: 20,
-          max: 30,
-          timeouts: 0,
-        },
-        {
-          hook: `/Users/${USERNAME}/work/bin/stop-check --token ${USERNAME}`,
-          runs: 2,
-          p50: 5,
-          p95: 6,
-          max: 7,
-          timeouts: 1,
-          slowRuns: 2,
-          timedOutRuns: [
-            { date: '2026-11-18T10:30:00.000Z', session: 'abc.jsonl' },
-          ],
-        },
-        {
-          hook: `node /Users/${USERNAME}/work/hooks/custom.mjs`,
-          runs: 1,
-          p50: 1,
-          p95: 1,
-          max: 1,
-          timeouts: 0,
-        },
-        {
-          hook: '(per Stop total)',
-          runs: 3,
-          p50: 12,
-          p95: 22,
-          max: 32,
-          timeouts: 1,
-        },
-      ],
-    },
-    friction: {
-      ...document.friction,
-      toolResultSizes: {
-        capBytes: 16384,
-        read: { results: 4, bytes: 90000, overCap: 2 },
-        bash: { results: 5, bytes: 1000, overCap: 0 },
-        isTrimInstalled: false,
-      },
-    },
-    artifacts: {
-      episodes: [
-        {
-          session: 'abcdef12',
-          artifactCalls: 3,
-          commentCalls: 1,
-          publishes: 2,
-          requests: 9,
-          output: 500,
-          weightedInput: 4000,
-          sessionWeightedInput: 8000,
-          model: 'claude-sonnet-5-5',
-          wallMs: 120000,
-        },
-      ],
-    },
-    tokens: {
-      ...document.tokens,
-      totals: { ...document.tokens.totals, cacheWrite1h: 3 },
-      files: [
-        {
-          ...(document.tokens
-            .files[0] as ReportDocument['tokens']['files'][number]),
-          cacheWrite1h: 3,
-          byOrigin: {
-            main: { ...slice, cacheWrite1h: 3 },
-            subagent: { ...slice, cacheWrite1h: 0 },
-          },
-          byModel: { 'claude-sonnet-5-5': { ...slice, cacheWrite1h: 3 } },
-        },
-      ],
-    },
-  };
-}
-
 describe('redactDocument on the fields added after the first exports', () => {
   const original = withNewFields(buildFixture());
   const redacted = redactDocument(original);
@@ -819,22 +895,6 @@ describe('redactDocument on the fields added after the first exports', () => {
 });
 
 describe('a document exported before the new readouts', () => {
-  function preReadoutDocument(): ReportDocument {
-    const stripped = JSON.parse(
-      JSON.stringify(withNewFields(buildFixture())),
-      (key, value: unknown) =>
-        key === 'cacheWrite1h' ||
-        key === 'stopHooks' ||
-        key === 'weightedInput' ||
-        key === 'toolResultSizes' ||
-        key === 'artifacts' ||
-        key === 'kitVersions'
-          ? undefined
-          : value,
-    ) as ReportDocument;
-    return stripped;
-  }
-
   it('imports through readImportFiles', () => {
     const path = join(
       mkdtempSync(join(tmpdir(), 'report-export-old-')),
@@ -894,46 +954,6 @@ describe('a document exported before the new readouts', () => {
 });
 
 describe('bash wall time in the export', () => {
-  function bashWallDocument(): ReportDocument {
-    const corpus = emptyCorpus(['slug']);
-    ingestTranscript(
-      corpus,
-      'sess-wall.jsonl',
-      [
-        {
-          type: 'assistant',
-          timestamp: '2026-10-01T10:00:00.000Z',
-          message: {
-            role: 'assistant',
-            content: [
-              {
-                type: 'tool_use',
-                id: 'w1',
-                name: 'Bash',
-                input: { command: `FOO=1 git push ${SECRET_PATH}` },
-              },
-            ],
-          },
-        },
-        {
-          type: 'user',
-          timestamp: '2026-10-01T10:00:03.000Z',
-          message: {
-            role: 'user',
-            content: [{ type: 'tool_result', tool_use_id: 'w1', content: '' }],
-          },
-        },
-      ]
-        .map((record) => JSON.stringify(record))
-        .join('\n'),
-    );
-    return buildReportDocument(
-      corpus,
-      mkdtempSync(join(tmpdir(), 'report-export-wall-')),
-      { label: 'work', cliVersion: '0.7.0' },
-    );
-  }
-
   it('reduces each slowest command to its family and keeps the seconds', () => {
     const document = bashWallDocument();
     expect(document.bashWall?.slowest[0]?.command).toContain(SECRET_PATH);
@@ -956,25 +976,6 @@ describe('bash wall time in the export', () => {
 
 describe('Stop hook slow runs in an export', () => {
   const SLOW_RUNS = 200_000;
-
-  function stopCorpus(hooks: { command: string; durationMs: number }[]) {
-    const corpus = emptyCorpus(['slug']);
-    ingestTranscript(
-      corpus,
-      'sess-stop.jsonl',
-      JSON.stringify({
-        type: 'system',
-        subtype: 'stop_hook_summary',
-        sessionId: 'sess-stop',
-        timestamp: '2026-11-18T10:30:00.000Z',
-        version: '2.1.327',
-        hookInfos: hooks,
-        hookErrors: [],
-        preventedContinuation: false,
-      }),
-    );
-    return corpus;
-  }
 
   it('keeps 200,000 slow runs through compute and redaction without a spread overflow', () => {
     const root = mkdtempSync(join(tmpdir(), 'report-export-slow-'));

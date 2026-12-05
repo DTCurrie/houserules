@@ -36,8 +36,6 @@ const SVELTE_CHECK_SKIPPED =
   'the Svelte vitest project structure, since the Svelte guide (testing-svelte.md) is not ' +
   'installed and --svelte was not passed';
 
-type FileInput = CheckerInput;
-
 const DECLINED = [
   'whether a setup file that calls requireAssertions is actually wired via setupFiles, ' +
     'since this checker reads text rather than resolving the config module',
@@ -46,10 +44,6 @@ const DECLINED = [
     "object literals naming each project's `name`",
 ];
 
-function isVitestConfig(path: string): boolean {
-  return VITEST_CONFIG_NAME.test(path);
-}
-
 // Vitest turns this on two ways, both seen in the wild: an imperative call in a setup file,
 // `expect.requireAssertions()`, or the config option `expect: { requireAssertions: true }`
 // on `test`. A checker that only matched the call form reported 15 of 15 real vitest configs
@@ -57,6 +51,8 @@ function isVitestConfig(path: string): boolean {
 // vitest.config.ts files all use the config-option form.
 const REQUIRE_ASSERTIONS_CALL = /requireAssertions\s*\(/;
 const REQUIRE_ASSERTIONS_OPTION = /requireAssertions\s*:\s*true/;
+
+type FileInput = CheckerInput;
 
 /** No assertion-free test: some passed file must turn on `requireAssertions`. */
 export function checkRequireAssertions(files: FileInput[]): Report {
@@ -133,6 +129,10 @@ export function checkVitestProjectStructure(
     });
   }
   return report;
+}
+
+function isVitestConfig(path: string): boolean {
+  return VITEST_CONFIG_NAME.test(path);
 }
 
 /**

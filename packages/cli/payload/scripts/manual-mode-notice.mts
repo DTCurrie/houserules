@@ -15,6 +15,14 @@ import { fileURLToPath } from 'node:url';
 import { isManualMode } from '@houserules/payload/permission-mode';
 import { readStdinJson } from '@houserules/payload/proc';
 
+const NOTICE =
+  '[houserules] Manual mode: every edit a subagent makes raises its own permission prompt in this session.\n';
+const LEADING_INVOCATION = /^\s*\/(?:orchestrate|sweep)(?:\s|$)/;
+const COMMAND_NAME_TAG =
+  /<command-name>\s*\/?(?:orchestrate|sweep)\s*<\/command-name>/;
+
+const SKILL_NAME = /^\/?(?:[^\s:]+:)?(?:orchestrate|sweep)$/;
+
 interface PromptPayload {
   prompt?: string;
   prompt_text?: string;
@@ -23,14 +31,6 @@ interface PromptPayload {
   tool_name?: string;
   tool_input?: { skill?: unknown; name?: unknown };
 }
-
-const NOTICE =
-  '[houserules] Manual mode: every edit a subagent makes raises its own permission prompt in this session.\n';
-const LEADING_INVOCATION = /^\s*\/(?:orchestrate|sweep)(?:\s|$)/;
-const COMMAND_NAME_TAG =
-  /<command-name>\s*\/?(?:orchestrate|sweep)\s*<\/command-name>/;
-
-const SKILL_NAME = /^\/?(?:[^\s:]+:)?(?:orchestrate|sweep)$/;
 
 /** Whether `prompt` invokes the `orchestrate` or `sweep` skill. */
 function invokesSubagentSkill(prompt: string): boolean {

@@ -10,6 +10,42 @@ const PARSER = fileURLToPath(
   new URL('../gather/parse-usage-report.ts', import.meta.url),
 );
 
+const MACHINE_LINES = [
+  '## Machine context',
+  '',
+  '- **Claude Code:** 2.1.328 (Claude Code)',
+  '- **Node:** v24.16.0',
+  '- **OS:** Darwin 25.6.0',
+  '- **cleanupPeriodDays:** 365',
+  '- **disableAllHooks:** unset',
+  '- **outputStyle:** unset',
+  '- **Enabled plugins:** none',
+  '- **User skills:** retro, synced',
+  '- **User agents:** none',
+  '- **User CLAUDE.md:** 0 lines',
+  '- **houserules on PATH:** none',
+  '',
+];
+
+const SESSION_LINES = [
+  '  f6342d7c  turns 32  in 257  out 7,308  cache_read 1,336,319  cache_write 58,291  tools 62  weighted-in 250,471  wall 1m',
+  '            main weighted-in 250,471 out 7,308 | subagents weighted-in 0 out 0',
+  '            claude-haiku-4-5-20251001: weighted-in 250,471 out 7,308',
+];
+
+const TOTALS_LINES = [
+  '-- totals --',
+  '  turns 32 | fresh input 257 | output 7,308',
+  '  cache_read 1,336,319 | cache_write 58,291 | tool_results 62',
+  '  cache-read share of input: 96% (cheap tier — the higher the better)',
+  '  cache_write split: 1-hour 2,201,787 | 5-minute 1,507,828',
+  '  cost-weighted input-equivalent: 250,471 (cache_read ×0.1, 5-minute cache_write ×1.25, 1-hour cache_write ×2)',
+  '  list price: $369.36 (fresh $0.15, cache read $102.02, cache write $169.15, output $98.03)',
+  '  not priced, no list price for: claude-haiku-4-5-20251001 (2% of weighted input), <synthetic> (0% of weighted input)',
+  '  models: claude-haiku-4-5-20251001 | sidechain turns: 28%',
+  '',
+];
+
 interface UsageProject {
   name: string;
   render: string;
@@ -23,6 +59,14 @@ interface UsageProject {
 interface ParsedUsage {
   machine: unknown;
   projects: [UsageProject, ...UsageProject[]];
+}
+
+interface FullDocumentOptions {
+  name?: string;
+  reportCli?: string | null;
+  range?: boolean;
+  extraFence?: readonly string[];
+  extraSections?: readonly string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -109,82 +153,6 @@ function run(text: string) {
   return { ...result, out };
 }
 
-describe('parse-usage-report, empty projects', () => {
-  for (const { label, line } of [
-    {
-      label: 'No .jsonl transcripts in',
-      line: 'No .jsonl transcripts in ~/.claude/projects/-Users-<user>-Github-widgets.',
-    },
-    {
-      label: 'No transcripts found (looked in',
-      line: 'No transcripts found (looked in ~/.claude/projects/-Users-<user>-Github-widgets).',
-    },
-  ]) {
-    it(`reads "${label}" as an empty render`, () => {
-      const result = run(document('widgets', [line]));
-
-      assert.equal(result.status, 0, result.stderr);
-      const parsed = readUsage(result.out);
-      assert.equal(parsed.projects.length, 1);
-      assert.equal(parsed.projects[0].name, 'widgets');
-      assert.equal(parsed.projects[0].render, 'empty');
-      assert.equal(parsed.projects[0].sessions.length, 0);
-      assert.equal(parsed.projects[0].totals, null);
-    });
-  }
-
-  it('still exits 1 naming the project when the fence has neither empty line nor a session line', () => {
-    const result = run(document('widgets', ['Some other message.']));
-
-    assert.equal(result.status, 1);
-    assert.match(result.stderr, /widgets: no "N session\(s\):" line/);
-  });
-});
-
-const MACHINE_LINES = [
-  '## Machine context',
-  '',
-  '- **Claude Code:** 2.1.328 (Claude Code)',
-  '- **Node:** v24.16.0',
-  '- **OS:** Darwin 25.6.0',
-  '- **cleanupPeriodDays:** 365',
-  '- **disableAllHooks:** unset',
-  '- **outputStyle:** unset',
-  '- **Enabled plugins:** none',
-  '- **User skills:** retro, synced',
-  '- **User agents:** none',
-  '- **User CLAUDE.md:** 0 lines',
-  '- **houserules on PATH:** none',
-  '',
-];
-
-const SESSION_LINES = [
-  '  f6342d7c  turns 32  in 257  out 7,308  cache_read 1,336,319  cache_write 58,291  tools 62  weighted-in 250,471  wall 1m',
-  '            main weighted-in 250,471 out 7,308 | subagents weighted-in 0 out 0',
-  '            claude-haiku-4-5-20251001: weighted-in 250,471 out 7,308',
-];
-
-const TOTALS_LINES = [
-  '-- totals --',
-  '  turns 32 | fresh input 257 | output 7,308',
-  '  cache_read 1,336,319 | cache_write 58,291 | tool_results 62',
-  '  cache-read share of input: 96% (cheap tier — the higher the better)',
-  '  cache_write split: 1-hour 2,201,787 | 5-minute 1,507,828',
-  '  cost-weighted input-equivalent: 250,471 (cache_read ×0.1, 5-minute cache_write ×1.25, 1-hour cache_write ×2)',
-  '  list price: $369.36 (fresh $0.15, cache read $102.02, cache write $169.15, output $98.03)',
-  '  not priced, no list price for: claude-haiku-4-5-20251001 (2% of weighted input), <synthetic> (0% of weighted input)',
-  '  models: claude-haiku-4-5-20251001 | sidechain turns: 28%',
-  '',
-];
-
-interface FullDocumentOptions {
-  name?: string;
-  reportCli?: string | null;
-  range?: boolean;
-  extraFence?: readonly string[];
-  extraSections?: readonly string[];
-}
-
 function fullDocument({
   name = 'widgets',
   reportCli = '- **Report produced by CLI:** 0.15.0 (temporary install)',
@@ -231,6 +199,38 @@ function parse(text: string): ParsedUsage {
   assert.equal(result.status, 0, result.stderr);
   return readUsage(result.out);
 }
+
+describe('parse-usage-report, empty projects', () => {
+  for (const { label, line } of [
+    {
+      label: 'No .jsonl transcripts in',
+      line: 'No .jsonl transcripts in ~/.claude/projects/-Users-<user>-Github-widgets.',
+    },
+    {
+      label: 'No transcripts found (looked in',
+      line: 'No transcripts found (looked in ~/.claude/projects/-Users-<user>-Github-widgets).',
+    },
+  ]) {
+    it(`reads "${label}" as an empty render`, () => {
+      const result = run(document('widgets', [line]));
+
+      assert.equal(result.status, 0, result.stderr);
+      const parsed = readUsage(result.out);
+      assert.equal(parsed.projects.length, 1);
+      assert.equal(parsed.projects[0].name, 'widgets');
+      assert.equal(parsed.projects[0].render, 'empty');
+      assert.equal(parsed.projects[0].sessions.length, 0);
+      assert.equal(parsed.projects[0].totals, null);
+    });
+  }
+
+  it('still exits 1 naming the project when the fence has neither empty line nor a session line', () => {
+    const result = run(document('widgets', ['Some other message.']));
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /widgets: no "N session\(s\):" line/);
+  });
+});
 
 describe('parse-usage-report, sections the parser once dropped', () => {
   it('reads the Machine context bullets', () => {

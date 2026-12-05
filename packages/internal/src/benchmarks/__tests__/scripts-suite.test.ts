@@ -19,7 +19,7 @@ const REPO_DIR = resolve(
   '..',
   '..',
 );
-const BUILD = ensureNewestBuild('HEAD', { repoDir: REPO_DIR });
+const build = ensureNewestBuild('HEAD', { repoDir: REPO_DIR });
 
 const EXPECTED_NAMES = [
   'plan-lint',
@@ -33,9 +33,6 @@ const DEFAULT_CASE_TIMEOUT_MS = 60000;
 const NANOSECONDS_PER_MILLISECOND = 1e6;
 
 const workDirs: string[] = [];
-after(() => {
-  for (const dir of workDirs) rmSync(dir, { recursive: true, force: true });
-});
 
 function freshWorkDir() {
   const dir = mkdtempSync(join(tmpdir(), 'scripts-suite-'));
@@ -57,12 +54,15 @@ function runCase(benchCase: BenchCase) {
     Number(process.hrtime.bigint() - started) / NANOSECONDS_PER_MILLISECOND;
   return { ...result, wallMs };
 }
+after(() => {
+  for (const dir of workDirs) rmSync(dir, { recursive: true, force: true });
+});
 
 describe('scripts suite', () => {
   it('returns the five cases, each over fixtures under workDir', async () => {
     const workDir = freshWorkDir();
     const list = toBenchCases(
-      await cases({ root: BUILD.root, repoDir: REPO_DIR, workDir }),
+      await cases({ root: build.root, repoDir: REPO_DIR, workDir }),
     );
     assert.deepEqual(
       list.map((benchCase) => benchCase.name),
@@ -78,7 +78,7 @@ describe('scripts suite', () => {
   it('runs every case to an expected status twice in a row', async () => {
     const workDir = freshWorkDir();
     const list = toBenchCases(
-      await cases({ root: BUILD.root, repoDir: REPO_DIR, workDir }),
+      await cases({ root: build.root, repoDir: REPO_DIR, workDir }),
     );
     const outputs = new Map<string, string>();
     function output(name: string): string {

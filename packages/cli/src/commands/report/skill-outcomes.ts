@@ -16,6 +16,11 @@ const CHANGESET_MATCH_WINDOW_MS = 72 * 60 * 60 * 1000;
 // used only for entries too old to carry the `chat` session-id field.
 const LEDGER_MATCH_WINDOW_MS = 30 * 60 * 1000;
 
+const LEDGER_KIND_BY_FILE: Record<string, LedgerKind> = {
+  'backlog.jsonl': 'backlog',
+  'decisions.jsonl': 'decisions',
+};
+
 export interface ChangesetOutcome {
   fires: number;
   exact: number;
@@ -32,44 +37,9 @@ export interface LedgerOutcome {
 }
 
 interface RecordedEntry {
+  used: boolean;
   ts?: number | undefined;
   chat?: string | undefined;
-  used: boolean;
-}
-
-function readRecordedEntries(path: string): RecordedEntry[] {
-  const entries: RecordedEntry[] = [];
-  if (!existsSync(path)) return entries;
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const entry = JSON.parse(line) as { ts?: string; chat?: string };
-      entries.push({
-        ts: Date.parse(entry.ts ?? '') || undefined,
-        chat: entry.chat,
-        used: false,
-      });
-    } catch {
-      // A record line that does not parse is the writer's defect to report, not this
-      // function's to throw on.
-    }
-  }
-  return entries;
-}
-
-function findMatch(
-  entries: RecordedEntry[],
-  sessionId: string,
-  ts: number | undefined,
-): RecordedEntry | undefined {
-  return entries.find(
-    (candidate) =>
-      !candidate.used &&
-      (candidate.chat === sessionId ||
-        (candidate.ts !== undefined &&
-          ts !== undefined &&
-          Math.abs(candidate.ts - ts) <= LEDGER_MATCH_WINDOW_MS)),
-  );
 }
 
 /**
@@ -137,10 +107,88 @@ export function computeChangesetOutcome(
   };
 }
 
-const LEDGER_KIND_BY_FILE: Record<string, LedgerKind> = {
-  'backlog.jsonl': 'backlog',
-  'decisions.jsonl': 'decisions',
-};
+/**
+ * A ledger-writing skill fire landed if the ledger holds an `add` entry from the same
+ * session (`chat` field, exact) or within the match window (older entries, heuristic). Each
+ * entry matches at most one fire.
+ */
+export function computeLedgerOutcome(
+  corpus: Corpus,
+  root: string,
+  ledgerFile: string,
+  skill: string,
+): LedgerOutcome {
+  const ledgerDirectory = join(root, '.claude', 'ledgers');
+  const entries = readLedgerEntries(ledgerDirectory, ledgerFile);
+  const fires = skillFires(corpus, skill);
+  let matched = 0;
+  for (const fire of fires) {
+    const entry = findMatch(entries, fire.sessionId, fire.ts);
+    if (!entry) continue;
+    entry.used = true;
+    matched += 1;
+  }
+  return { skill, fires: fires.length, matched, totalAdds: entries.length };
+}
+
+/** The `outcomes:` block, nested under the skills section, so it renders with no header of its own. */
+export function renderSkillOutcomes(
+  changesets: ChangesetOutcome,
+  ledgers: LedgerOutcome[],
+): string[] {
+  const lines: string[] = ['  outcomes:'];
+  lines.push(
+    `    /changeset:   fired ${changesets.fires}, matched ${changesets.exact} via the outcome record` +
+      ` and ${changesets.windowed} via the 72h git window` +
+      ` (${changesets.recordEntries} record entries, ${changesets.filesAdded} files added across history)`,
+  );
+  for (const outcome of ledgers) {
+    lines.push(
+      `    /${outcome.skill}:`.padEnd(18) +
+        `fired ${outcome.fires}, matched a ledger add for ${outcome.matched}` +
+        ` (${outcome.totalAdds} adds in the local ledger)`,
+    );
+  }
+  lines.push(
+    '    (ledger counts read the local .jsonl plus the synced index, so they undercount only entries neither holds)',
+  );
+  return lines;
+}
+
+function readRecordedEntries(path: string): RecordedEntry[] {
+  const entries: RecordedEntry[] = [];
+  if (!existsSync(path)) return entries;
+  for (const line of readFileSync(path, 'utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const entry = JSON.parse(line) as { ts?: string; chat?: string };
+      entries.push({
+        ts: Date.parse(entry.ts ?? '') || undefined,
+        chat: entry.chat,
+        used: false,
+      });
+    } catch {
+      // A record line that does not parse is the writer's defect to report, not this
+      // function's to throw on.
+    }
+  }
+  return entries;
+}
+
+function findMatch(
+  entries: RecordedEntry[],
+  sessionId: string,
+  ts: number | undefined,
+): RecordedEntry | undefined {
+  return entries.find(
+    (candidate) =>
+      !candidate.used &&
+      (candidate.chat === sessionId ||
+        (candidate.ts !== undefined &&
+          ts !== undefined &&
+          Math.abs(candidate.ts - ts) <= LEDGER_MATCH_WINDOW_MS)),
+  );
+}
 
 function isAddAction(action: string | undefined, path: string): boolean {
   if (action === 'add') return true;
@@ -200,52 +248,4 @@ function readLedgerEntries(
     });
   }
   return [...entries.values()];
-}
-
-/**
- * A ledger-writing skill fire landed if the ledger holds an `add` entry from the same
- * session (`chat` field, exact) or within the match window (older entries, heuristic). Each
- * entry matches at most one fire.
- */
-export function computeLedgerOutcome(
-  corpus: Corpus,
-  root: string,
-  ledgerFile: string,
-  skill: string,
-): LedgerOutcome {
-  const ledgerDirectory = join(root, '.claude', 'ledgers');
-  const entries = readLedgerEntries(ledgerDirectory, ledgerFile);
-  const fires = skillFires(corpus, skill);
-  let matched = 0;
-  for (const fire of fires) {
-    const entry = findMatch(entries, fire.sessionId, fire.ts);
-    if (!entry) continue;
-    entry.used = true;
-    matched += 1;
-  }
-  return { skill, fires: fires.length, matched, totalAdds: entries.length };
-}
-
-/** The `outcomes:` block, nested under the skills section, so it renders with no header of its own. */
-export function renderSkillOutcomes(
-  changesets: ChangesetOutcome,
-  ledgers: LedgerOutcome[],
-): string[] {
-  const lines: string[] = ['  outcomes:'];
-  lines.push(
-    `    /changeset:   fired ${changesets.fires}, matched ${changesets.exact} via the outcome record` +
-      ` and ${changesets.windowed} via the 72h git window` +
-      ` (${changesets.recordEntries} record entries, ${changesets.filesAdded} files added across history)`,
-  );
-  for (const outcome of ledgers) {
-    lines.push(
-      `    /${outcome.skill}:`.padEnd(18) +
-        `fired ${outcome.fires}, matched a ledger add for ${outcome.matched}` +
-        ` (${outcome.totalAdds} adds in the local ledger)`,
-    );
-  }
-  lines.push(
-    '    (ledger counts read the local .jsonl plus the synced index, so they undercount only entries neither holds)',
-  );
-  return lines;
 }

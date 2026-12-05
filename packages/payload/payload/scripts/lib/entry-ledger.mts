@@ -19,9 +19,42 @@ import { loadIndex, type LedgerKind } from './ledger-index.mjs';
 
 export const SEPARATOR = '---';
 
+/** The local enable token a projects sync bootstrap writes into the ledger directory. */
+export const PROJECTS_ENABLE_TOKEN = '.projects.json';
+
+export const DEFAULT_LEDGER_DIR = '.claude/ledgers';
+
 const TRANSCRIPT_TAIL_BYTES = 16384;
 const METADATA_LINE = /^\*\*([A-Za-z][A-Za-z ]*):\*\*\s+(.+)$/;
 const METADATA_JOIN = ' · ';
+
+/**
+ * The longest project directory name Claude Code writes before it truncates, per
+ * https://code.claude.com/docs/en/sessions.md. Past this length Claude Code keeps the first
+ * 200 characters and appends a hash of the full path. The page does not name the hash, so
+ * {@link claudeProjectDir} finds the real directory by listing the projects directory for the
+ * single entry that starts with the 200-character prefix.
+ */
+const PROJECT_DIR_NAME_MAX_LENGTH = 200;
+
+interface TranscriptRecord {
+  sessionId?: string;
+  timestamp?: string;
+}
+
+interface ParsedEntry {
+  id: string;
+  title: string;
+  meta: Record<string, string>;
+  body: string;
+}
+
+interface EntryDraft {
+  id: string;
+  title: string;
+  meta: Record<string, string>;
+  body: string[];
+}
 
 export function nowIso() {
   return new Date().toISOString();
@@ -36,49 +69,6 @@ export function encodeBody(s?: string) {
 export function decodeBody(s: string) {
   return gunzipSync(Buffer.from(s, 'base64')).toString('utf8');
 }
-
-interface TranscriptRecord {
-  sessionId?: string;
-  timestamp?: string;
-}
-
-function readLastJsonRecord(file: string): TranscriptRecord | null {
-  let fd;
-  try {
-    fd = openSync(file, 'r');
-  } catch {
-    return null;
-  }
-  try {
-    const { size } = fstatSync(fd);
-    if (size === 0) return null;
-    const chunkSize = Math.min(size, TRANSCRIPT_TAIL_BYTES);
-    const buf = Buffer.alloc(chunkSize);
-    readSync(fd, buf, 0, chunkSize, size - chunkSize);
-    const lines = buf.toString('utf8').split('\n').filter(Boolean);
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i];
-      if (line === undefined) continue;
-      try {
-        return JSON.parse(line);
-      } catch {
-        // Partial JSON at the buffer head, or a malformed line — keep walking back.
-      }
-    }
-    return null;
-  } finally {
-    closeSync(fd);
-  }
-}
-
-/**
- * The longest project directory name Claude Code writes before it truncates, per
- * https://code.claude.com/docs/en/sessions.md. Past this length Claude Code keeps the first
- * 200 characters and appends a hash of the full path. The page does not name the hash, so
- * {@link claudeProjectDir} finds the real directory by listing the projects directory for the
- * single entry that starts with the 200-character prefix.
- */
-const PROJECT_DIR_NAME_MAX_LENGTH = 200;
 
 /**
  * The directory name Claude Code gives a project under `~/.claude/projects/`: the absolute
@@ -108,45 +98,6 @@ export function claudeProjectDir(
   } catch {
     return prefix;
   }
-}
-
-/**
- * The active Claude Code session. Reads `CLAUDE_SESSION_ID` first as the manual override,
- * then `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in Bash and hook subprocesses, and
- * only then the freshest transcript tail.
- * Transcripts live at `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`, where encoded-cwd
- * is {@link claudeProjectDir} of the repo root. mtime alone is not reliable when several
- * sessions share one project at once, so this compares the last record's timestamp.
- *
- * @returns null in any harness that is not Claude Code, which callers report as `chat: null`.
- */
-function detectChatId(repoRoot: string): string | null {
-  if (process.env.CLAUDE_SESSION_ID) return process.env.CLAUDE_SESSION_ID;
-  if (process.env.CLAUDE_CODE_SESSION_ID) {
-    return process.env.CLAUDE_CODE_SESSION_ID;
-  }
-  const dir = resolve(
-    homedir(),
-    '.claude/projects',
-    claudeProjectDir(repoRoot),
-  );
-  if (!existsSync(dir)) return null;
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return null;
-  }
-  let best: { ts: number; sessionId: string } | null = null;
-  for (const e of entries) {
-    if (!e.isFile() || !e.name.endsWith('.jsonl')) continue;
-    const rec = readLastJsonRecord(resolve(dir, e.name));
-    if (!rec?.sessionId || !rec?.timestamp) continue;
-    const ts = Date.parse(rec.timestamp);
-    if (!Number.isFinite(ts)) continue;
-    if (!best || ts > best.ts) best = { ts, sessionId: rec.sessionId };
-  }
-  return best?.sessionId ?? null;
 }
 
 /** Splices `--chat <id>` / `--chat=<id>` out of `argv` in place. */
@@ -267,9 +218,6 @@ export function rebuildWouldDropEntries(
   );
 }
 
-/** The local enable token a projects sync bootstrap writes into the ledger directory. */
-export const PROJECTS_ENABLE_TOKEN = '.projects.json';
-
 /**
  * Whether the pulled index, rather than the queue, is the store this ledger's surfaces render
  * from.
@@ -307,8 +255,6 @@ export function readContentArg(content: string | undefined): string {
 export function relativeToRoot(repoRoot: string, p: string): string {
   return relative(repoRoot, resolve(p));
 }
-
-export const DEFAULT_LEDGER_DIR = '.claude/ledgers';
 
 /**
  * The ledger directory, from `ledgers.dir` or the default.
@@ -402,26 +348,6 @@ export function surfaceScope(
  */
 export function surfaceRelFile(dir: string, file: string): string {
   return relative(dir, resolve(file));
-}
-
-/**
- * Collapses a surface name that carries its basename more than once down to a single copy.
- *
- * `tower-push.DECISIONS.md` is the surface for the `tower-push` area, so passing that whole
- * name where an area was expected glued a second basename on and produced
- * `tower-push.DECISIONS.md.DECISIONS.md`. Nothing rejected it, the name has no separator, and
- * a name with no separator reads as a legitimate area, so the doubled surface rendered as a
- * distinct file and split one area's entries across two.
- *
- * Only a genuine repeat is collapsed. A name carrying the basename once is already canonical,
- * and a bare area name is left alone for the caller to glue.
- */
-function collapseRepeatedSuffix(name: string, basename: string): string {
-  const suffix = `.${basename}`;
-  let collapsed = name;
-  while (collapsed.endsWith(`${suffix}${suffix}`))
-    collapsed = collapsed.slice(0, -suffix.length);
-  return collapsed;
 }
 
 /**
@@ -649,36 +575,11 @@ export function findSurfaceFiles(dir: string, basename: string): string[] {
     .sort();
 }
 
-/** `**Label:** value` pairs on one line, which may carry several joined by ` · `. */
-function metadataOf(line: string): [string, string][] {
-  const pairs: [string, string][] = [];
-  for (const segment of line.split(METADATA_JOIN)) {
-    const m = segment.trim().match(METADATA_LINE);
-    // METADATA_LINE has two non-optional capture groups, so a match always fills both.
-    if (m) pairs.push([m[1]!, m[2]!.trim()]);
-  }
-  return pairs;
-}
-
 export function renderMetadata(fields: Record<string, string | null>): string {
   return Object.entries(fields)
     .filter(([, v]) => v)
     .map(([k, v]) => `**${k}:** ${v}`)
     .join('\n');
-}
-
-interface ParsedEntry {
-  id: string;
-  title: string;
-  meta: Record<string, string>;
-  body: string;
-}
-
-interface EntryDraft {
-  id: string;
-  title: string;
-  meta: Record<string, string>;
-  body: string[];
 }
 
 /**
@@ -714,4 +615,103 @@ export function parseEntries(text: string): ParsedEntry[] {
   }
   if (current) entries.push(current);
   return entries.map((e) => ({ ...e, body: e.body.join('\n').trim() }));
+}
+
+function readLastJsonRecord(file: string): TranscriptRecord | null {
+  let fd;
+  try {
+    fd = openSync(file, 'r');
+  } catch {
+    return null;
+  }
+  try {
+    const { size } = fstatSync(fd);
+    if (size === 0) return null;
+    const chunkSize = Math.min(size, TRANSCRIPT_TAIL_BYTES);
+    const buf = Buffer.alloc(chunkSize);
+    readSync(fd, buf, 0, chunkSize, size - chunkSize);
+    const lines = buf.toString('utf8').split('\n').filter(Boolean);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (line === undefined) continue;
+      try {
+        return JSON.parse(line);
+      } catch {
+        // Partial JSON at the buffer head, or a malformed line — keep walking back.
+      }
+    }
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * The active Claude Code session. Reads `CLAUDE_SESSION_ID` first as the manual override,
+ * then `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in Bash and hook subprocesses, and
+ * only then the freshest transcript tail.
+ * Transcripts live at `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`, where encoded-cwd
+ * is {@link claudeProjectDir} of the repo root. mtime alone is not reliable when several
+ * sessions share one project at once, so this compares the last record's timestamp.
+ *
+ * @returns null in any harness that is not Claude Code, which callers report as `chat: null`.
+ */
+function detectChatId(repoRoot: string): string | null {
+  if (process.env.CLAUDE_SESSION_ID) return process.env.CLAUDE_SESSION_ID;
+  if (process.env.CLAUDE_CODE_SESSION_ID) {
+    return process.env.CLAUDE_CODE_SESSION_ID;
+  }
+  const dir = resolve(
+    homedir(),
+    '.claude/projects',
+    claudeProjectDir(repoRoot),
+  );
+  if (!existsSync(dir)) return null;
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  let best: { ts: number; sessionId: string } | null = null;
+  for (const e of entries) {
+    if (!e.isFile() || !e.name.endsWith('.jsonl')) continue;
+    const rec = readLastJsonRecord(resolve(dir, e.name));
+    if (!rec?.sessionId || !rec?.timestamp) continue;
+    const ts = Date.parse(rec.timestamp);
+    if (!Number.isFinite(ts)) continue;
+    if (!best || ts > best.ts) best = { ts, sessionId: rec.sessionId };
+  }
+  return best?.sessionId ?? null;
+}
+
+/**
+ * Collapses a surface name that carries its basename more than once down to a single copy.
+ *
+ * `tower-push.DECISIONS.md` is the surface for the `tower-push` area, so passing that whole
+ * name where an area was expected glued a second basename on and produced
+ * `tower-push.DECISIONS.md.DECISIONS.md`. Nothing rejected it, the name has no separator, and
+ * a name with no separator reads as a legitimate area, so the doubled surface rendered as a
+ * distinct file and split one area's entries across two.
+ *
+ * Only a genuine repeat is collapsed. A name carrying the basename once is already canonical,
+ * and a bare area name is left alone for the caller to glue.
+ */
+function collapseRepeatedSuffix(name: string, basename: string): string {
+  const suffix = `.${basename}`;
+  let collapsed = name;
+  while (collapsed.endsWith(`${suffix}${suffix}`))
+    collapsed = collapsed.slice(0, -suffix.length);
+  return collapsed;
+}
+
+/** `**Label:** value` pairs on one line, which may carry several joined by ` · `. */
+function metadataOf(line: string): [string, string][] {
+  const pairs: [string, string][] = [];
+  for (const segment of line.split(METADATA_JOIN)) {
+    const m = segment.trim().match(METADATA_LINE);
+    // METADATA_LINE has two non-optional capture groups, so a match always fills both.
+    if (m) pairs.push([m[1]!, m[2]!.trim()]);
+  }
+  return pairs;
 }

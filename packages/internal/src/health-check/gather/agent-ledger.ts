@@ -29,6 +29,67 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const TOKEN_FIELDS = [
+  'input',
+  'output',
+  'cacheRead',
+  'cacheWrite',
+  'cacheWrite1h',
+] as const;
+
+const SCHEMA_VERSION = 'agent-ledger@2';
+const EMBEDDED_KEYS =
+  'schema                         string        "agent-ledger@2"\nmachine                        string        fixed keyword, local | work\ngeneratedAt                    string        ISO timestamp of the run\nrepos[]                        object        one per repo walked\nrepos[].repo                   string        repo label\nrepos[].sessions               number        main transcripts walked\nrepos[].chains                 number        rows emitted for this repo\nrepos[].turns                  number        sum of rows[].turns\nrepos[].weightedInput          number        sum of rows[].weightedInput\nrepos[].placeholderTurns       number        sum of rows[].placeholderTurns\nrows[]                         object        one per chain\nrows[].id                      string        chain id\nrows[].repo                    string        repo label\nrows[].session                 string        session id prefix\nrows[].kind                    string        fixed keyword, main | subagent\nrows[].agentType               string|null   meta `agentType`, null for main\nrows[].spawnDepth              number        meta `spawnDepth`, 0 for main\nrows[].parent                  string|null   chain id, see Parent\nrows[].model                   string|null   meta `model`, null for main or when absent\nrows[].pickedEffortModel       string|null   meta `pickedEffortModel`, null when absent\nrows[].effort                  string|null   subagent: the spawning Agent call\'s `effort` input; main: the transcript\'s recorded `perTurnEffort`, most turns win; null is unknown; fixed keyword\nrows[].turns                   number\nrows[].placeholderTurns        number        turns whose usage was excluded\nrows[].turnsByModel{}          number        keys are model ids\nrows[].tokens                  object\nrows[].tokens.input            number        fresh input\nrows[].tokens.output           number\nrows[].tokens.cacheRead        number\nrows[].tokens.cacheWrite       number\nrows[].tokens.cacheWrite1h     number        1-hour part of cacheWrite\nrows[].weightedInput           number        see Shared definitions\nrows[].firstTs                 string|null   ISO timestamp of the first turn\nrows[].lastTs                  string|null   ISO timestamp of the last turn\nrows[].tools{}                 object        keys are tool names\nrows[].tools{}.uses            number        tool_use blocks emitted by this chain\nrows[].tools{}.resultBytes     number        UTF-8 bytes of the matching tool_result content\nrows[].skills{}                number        keys are skill names, value is Skill tool invocations\nrows[].ruleLoads{}             object        keys are paths under .claude/rules/\nrows[].ruleLoads{}.count       number\nrows[].ruleLoads{}.bytes       number\nrows[].series                  object        column-major per-turn series\nrows[].series.ts[]             string|null   ISO timestamp\nrows[].series.model[]          string|null   model id\nrows[].series.input[]          number\nrows[].series.output[]         number\nrows[].series.cacheRead[]      number\nrows[].series.cacheWrite[]     number\nrows[].series.cacheWrite1h[]   number        1-hour part of cacheWrite\nrows[].series.counted[]        boolean       false on a placeholder-usage turn\nrows[].series.tools[]          array         tool names called on this turn, in order\nrows[].series.tools[][]        string        tool name\nrows[].series.markers[]        array         markers on this turn, empty when none\nrows[].series.markers[][]      object        one marker\nrows[].series.markers[][].kind string        fixed keyword\nrows[].series.markers[][].status string|null report marker only\nrows[].series.markers[][].action string|null artifact marker only\nrows[].series.markers[][].intent string|null artifact marker only\nrows[].series.markers[][].edits boolean|null artifact marker only, true when the call carried `edits`\nrows[].series.markers[][].typed boolean|null artifact marker only, true when the call named a type\n';
+
+// Same constants as packages/cli/src/commands/report/token-usage.ts and transcript-events.ts.
+const CACHE_READ_WEIGHT = 0.1;
+const CACHE_WRITE_WEIGHT = 1.25;
+const CACHE_WRITE_1H_WEIGHT = 2;
+const REAL_SUBAGENT_USAGE_FROM_PARTS = [2, 1, 307];
+// Claude Code truncates an encoded project dir name at this length (entry-ledger.mts).
+const PROJECT_DIR_NAME_MAX_LENGTH = 200;
+const ID_PREFIX_LENGTH = 8;
+
+const MACHINES: ReadonlySet<string> = new Set(['local', 'work']);
+const KINDS: ReadonlySet<string> = new Set(['main', 'subagent']);
+const EFFORTS: ReadonlySet<string> = new Set([
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+const MARKER_KINDS: ReadonlySet<string> = new Set([
+  'report',
+  'continue',
+  'ruling',
+  'artifact',
+]);
+const REPORT_STATUSES: ReadonlySet<string> = new Set([
+  'WAVE_CLOSED',
+  'DONE',
+  'NEEDS_RULING',
+  'BLOCKED',
+  'PARTIAL',
+]);
+// `\b` and not `\s`: five recorded first lines end the status with a period, `NEEDS_RULING.`.
+const REPORT_LINE = /^PHASE \S+\/\d+: ([A-Z_]+)\b/;
+const ARTIFACT_VALUE = /^[a-z][a-z_-]{0,31}$/;
+// A message relayed by SendMessage arrives wrapped: a harness first line, the body, a blank
+// line, and a harness footer line.
+const RELAYED_MESSAGE_HEAD =
+  /^[^\n]*sent a message(?: while you were working)?:\n/;
+
+const NAME = /^[A-Za-z0-9_.:@-]{1,128}$/;
+const MODEL_ID = /^[A-Za-z0-9<>._:@[\]-]{1,128}$/;
+const REPO_LABEL = /^[A-Za-z0-9._-]{1,100}$/;
+const SESSION_PREFIX = /^[0-9a-f]{8}$/;
+const CHAIN_ID = /^[A-Za-z0-9._-]{1,100}\/[0-9a-f]{8}\/(?:main|[0-9a-z]{8})$/;
+const ISO_TIMESTAMP =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const RULE_PATH = /^\.claude\/rules\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/;
+const RULES_DIR_MARKER = `${sep}.claude${sep}rules${sep}`;
+
 type Json = Record<string, unknown>;
 
 /** Token counts of one turn, one chain, or one repo. */
@@ -134,13 +195,7 @@ interface Options {
   schema?: string | undefined;
 }
 
-const TOKEN_FIELDS = [
-  'input',
-  'output',
-  'cacheRead',
-  'cacheWrite',
-  'cacheWrite1h',
-] as const;
+type Policy = (value: string) => boolean;
 
 function isJson(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -154,51 +209,7 @@ function count(value: unknown): number {
   return typeof value === 'number' ? value : 0;
 }
 
-const SCHEMA_VERSION = 'agent-ledger@2';
-const EMBEDDED_KEYS =
-  'schema                         string        "agent-ledger@2"\nmachine                        string        fixed keyword, local | work\ngeneratedAt                    string        ISO timestamp of the run\nrepos[]                        object        one per repo walked\nrepos[].repo                   string        repo label\nrepos[].sessions               number        main transcripts walked\nrepos[].chains                 number        rows emitted for this repo\nrepos[].turns                  number        sum of rows[].turns\nrepos[].weightedInput          number        sum of rows[].weightedInput\nrepos[].placeholderTurns       number        sum of rows[].placeholderTurns\nrows[]                         object        one per chain\nrows[].id                      string        chain id\nrows[].repo                    string        repo label\nrows[].session                 string        session id prefix\nrows[].kind                    string        fixed keyword, main | subagent\nrows[].agentType               string|null   meta `agentType`, null for main\nrows[].spawnDepth              number        meta `spawnDepth`, 0 for main\nrows[].parent                  string|null   chain id, see Parent\nrows[].model                   string|null   meta `model`, null for main or when absent\nrows[].pickedEffortModel       string|null   meta `pickedEffortModel`, null when absent\nrows[].effort                  string|null   subagent: the spawning Agent call\'s `effort` input; main: the transcript\'s recorded `perTurnEffort`, most turns win; null is unknown; fixed keyword\nrows[].turns                   number\nrows[].placeholderTurns        number        turns whose usage was excluded\nrows[].turnsByModel{}          number        keys are model ids\nrows[].tokens                  object\nrows[].tokens.input            number        fresh input\nrows[].tokens.output           number\nrows[].tokens.cacheRead        number\nrows[].tokens.cacheWrite       number\nrows[].tokens.cacheWrite1h     number        1-hour part of cacheWrite\nrows[].weightedInput           number        see Shared definitions\nrows[].firstTs                 string|null   ISO timestamp of the first turn\nrows[].lastTs                  string|null   ISO timestamp of the last turn\nrows[].tools{}                 object        keys are tool names\nrows[].tools{}.uses            number        tool_use blocks emitted by this chain\nrows[].tools{}.resultBytes     number        UTF-8 bytes of the matching tool_result content\nrows[].skills{}                number        keys are skill names, value is Skill tool invocations\nrows[].ruleLoads{}             object        keys are paths under .claude/rules/\nrows[].ruleLoads{}.count       number\nrows[].ruleLoads{}.bytes       number\nrows[].series                  object        column-major per-turn series\nrows[].series.ts[]             string|null   ISO timestamp\nrows[].series.model[]          string|null   model id\nrows[].series.input[]          number\nrows[].series.output[]         number\nrows[].series.cacheRead[]      number\nrows[].series.cacheWrite[]     number\nrows[].series.cacheWrite1h[]   number        1-hour part of cacheWrite\nrows[].series.counted[]        boolean       false on a placeholder-usage turn\nrows[].series.tools[]          array         tool names called on this turn, in order\nrows[].series.tools[][]        string        tool name\nrows[].series.markers[]        array         markers on this turn, empty when none\nrows[].series.markers[][]      object        one marker\nrows[].series.markers[][].kind string        fixed keyword\nrows[].series.markers[][].status string|null report marker only\nrows[].series.markers[][].action string|null artifact marker only\nrows[].series.markers[][].intent string|null artifact marker only\nrows[].series.markers[][].edits boolean|null artifact marker only, true when the call carried `edits`\nrows[].series.markers[][].typed boolean|null artifact marker only, true when the call named a type\n';
-
-// Same constants as packages/cli/src/commands/report/token-usage.ts and transcript-events.ts.
-const CACHE_READ_WEIGHT = 0.1;
-const CACHE_WRITE_WEIGHT = 1.25;
-const CACHE_WRITE_1H_WEIGHT = 2;
-const REAL_SUBAGENT_USAGE_FROM_PARTS = [2, 1, 307];
-// Claude Code truncates an encoded project dir name at this length (entry-ledger.mts).
-const PROJECT_DIR_NAME_MAX_LENGTH = 200;
-const ID_PREFIX_LENGTH = 8;
-
-const MACHINES = new Set(['local', 'work']);
-const KINDS = new Set(['main', 'subagent']);
-const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
-const MARKER_KINDS = new Set(['report', 'continue', 'ruling', 'artifact']);
-const REPORT_STATUSES = new Set([
-  'WAVE_CLOSED',
-  'DONE',
-  'NEEDS_RULING',
-  'BLOCKED',
-  'PARTIAL',
-]);
-// `\b` and not `\s`: five recorded first lines end the status with a period, `NEEDS_RULING.`.
-const REPORT_LINE = /^PHASE \S+\/\d+: ([A-Z_]+)\b/;
-const ARTIFACT_VALUE = /^[a-z][a-z_-]{0,31}$/;
-// A message relayed by SendMessage arrives wrapped: a harness first line, the body, a blank
-// line, and a harness footer line.
-const RELAYED_MESSAGE_HEAD =
-  /^[^\n]*sent a message(?: while you were working)?:\n/;
-
-const NAME = /^[A-Za-z0-9_.:@-]{1,128}$/;
-const MODEL_ID = /^[A-Za-z0-9<>._:@[\]-]{1,128}$/;
-const REPO_LABEL = /^[A-Za-z0-9._-]{1,100}$/;
-const SESSION_PREFIX = /^[0-9a-f]{8}$/;
-const CHAIN_ID = /^[A-Za-z0-9._-]{1,100}\/[0-9a-f]{8}\/(?:main|[0-9a-z]{8})$/;
-const ISO_TIMESTAMP =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
-const RULE_PATH = /^\.claude\/rules\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/;
-const RULES_DIR_MARKER = `${sep}.claude${sep}rules${sep}`;
-
-type Policy = (value: string) => boolean;
-
-function isFixed(set: Set<string>): Policy {
+function isFixed(set: ReadonlySet<string>): Policy {
   return (value) => set.has(value);
 }
 function matches(pattern: RegExp): Policy {
@@ -206,11 +217,19 @@ function matches(pattern: RegExp): Policy {
 }
 const isRulePath: Policy = (value) =>
   RULE_PATH.test(value) && !value.split('/').includes('..');
+
+/** String policy for the data keys of each map path. */
+const mapKeyPolicy: Record<string, Policy> = {
+  'rows[].turnsByModel{}': matches(MODEL_ID),
+  'rows[].tools{}': matches(NAME),
+  'rows[].skills{}': matches(NAME),
+  'rows[].ruleLoads{}': isRulePath,
+};
 const isArtifactValue: Policy = (value) =>
   value === 'other' || ARTIFACT_VALUE.test(value);
 
 /** String policy: the check every string value at a schema path must pass. */
-const VALUE_POLICY: Record<string, Policy> = {
+const valuePolicy: Record<string, Policy> = {
   schema: (value) => value === SCHEMA_VERSION,
   machine: isFixed(MACHINES),
   generatedAt: matches(ISO_TIMESTAMP),
@@ -233,14 +252,6 @@ const VALUE_POLICY: Record<string, Policy> = {
   'rows[].series.markers[][].status': isFixed(REPORT_STATUSES),
   'rows[].series.markers[][].action': isArtifactValue,
   'rows[].series.markers[][].intent': isArtifactValue,
-};
-
-/** String policy for the data keys of each map path. */
-const MAP_KEY_POLICY: Record<string, Policy> = {
-  'rows[].turnsByModel{}': matches(MODEL_ID),
-  'rows[].tools{}': matches(NAME),
-  'rows[].skills{}': matches(NAME),
-  'rows[].ruleLoads{}': isRulePath,
 };
 
 class UsageError extends Error {}
@@ -949,7 +960,7 @@ function assertConforms(
   if (value === null || typeof value === 'number' || typeof value === 'boolean')
     return;
   if (typeof value === 'string') {
-    const policy = VALUE_POLICY[path];
+    const policy = valuePolicy[path];
     if (!policy)
       throw new PolicyError(`a string at ${path}, which has no string policy`);
     if (!policy(value))
@@ -967,7 +978,7 @@ function assertConforms(
     throw new PolicyError(`a value at ${path} is not a JSON value`);
   const mapPath = `${path}{}`;
   if (keyPaths.has(mapPath)) {
-    const keyPolicy = MAP_KEY_POLICY[mapPath];
+    const keyPolicy = mapKeyPolicy[mapPath];
     for (const [key, entry] of Object.entries(value)) {
       if (!keyPolicy?.(key))
         throw new PolicyError(

@@ -12,6 +12,19 @@ const SHARED_LIB_DIR = fileURLToPath(
   new URL('../../../payload/payload-dist/scripts/lib', import.meta.url),
 );
 
+let dependencyFreeDir: string;
+let stagedRoot: string;
+let stagedScripts: string;
+
+const emittedLibDir = join(SCRIPTS, 'lib');
+const hasLibDir = existsSync(emittedLibDir);
+
+const libFiles = hasLibDir
+  ? readdirSync(emittedLibDir).filter((f) => f.endsWith('.mjs'))
+  : [];
+
+const STOP_HOOKS = ['changeset-check.mjs', 'changeset-gate.mjs'];
+
 function envWithoutVitestNodePath() {
   const env = { ...process.env };
   delete env.NODE_PATH;
@@ -30,21 +43,6 @@ function stageInstalledScripts(): string {
   return staged;
 }
 
-let dependencyFreeDir: string;
-let stagedRoot: string;
-let stagedScripts: string;
-
-beforeAll(() => {
-  dependencyFreeDir = mkdtempSync(join(tmpdir(), 'plugin-changesets-bare-'));
-  stagedScripts = stageInstalledScripts();
-  stagedRoot = join(stagedScripts, '..');
-});
-
-afterAll(() => {
-  rmSync(dependencyFreeDir, { recursive: true, force: true });
-  rmSync(stagedRoot, { recursive: true, force: true });
-});
-
 function runStaged(script: string) {
   return spawnSync(process.execPath, [join(stagedScripts, script)], {
     cwd: dependencyFreeDir,
@@ -62,28 +60,32 @@ function runHook(script: string, input = '{}') {
   });
 }
 
+function importLibInChildProcess(file: string) {
+  const fileUrl = pathToFileURL(join(stagedScripts, 'lib', file)).href;
+  return spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', `await import('${fileUrl}')`],
+    {
+      cwd: dependencyFreeDir,
+      encoding: 'utf8',
+      env: envWithoutVitestNodePath(),
+    },
+  );
+}
+
+beforeAll(() => {
+  dependencyFreeDir = mkdtempSync(join(tmpdir(), 'plugin-changesets-bare-'));
+  stagedScripts = stageInstalledScripts();
+  stagedRoot = join(stagedScripts, '..');
+});
+
+afterAll(() => {
+  rmSync(dependencyFreeDir, { recursive: true, force: true });
+  rmSync(stagedRoot, { recursive: true, force: true });
+});
+
 describe('every lib module loads on bare node', () => {
-  const emittedLibDir = join(SCRIPTS, 'lib');
-  const hasLibDir = existsSync(emittedLibDir);
-
-  const libFiles = hasLibDir
-    ? readdirSync(emittedLibDir).filter((f) => f.endsWith('.mjs'))
-    : [];
-
   describe.runIf(hasLibDir)('scripts/lib', () => {
-    function importLibInChildProcess(file: string) {
-      const fileUrl = pathToFileURL(join(stagedScripts, 'lib', file)).href;
-      return spawnSync(
-        process.execPath,
-        ['--input-type=module', '-e', `await import('${fileUrl}')`],
-        {
-          cwd: dependencyFreeDir,
-          encoding: 'utf8',
-          env: envWithoutVitestNodePath(),
-        },
-      );
-    }
-
     it('has lib files to check', () => {
       expect(libFiles).toEqual([
         'changeset-owner.mjs',
@@ -97,8 +99,6 @@ describe('every lib module loads on bare node', () => {
     });
   });
 });
-
-const STOP_HOOKS = ['changeset-check.mjs', 'changeset-gate.mjs'];
 
 describe('the Stop hooks, whose own header says every failure path exits 0', () => {
   it.each(STOP_HOOKS)(

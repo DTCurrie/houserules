@@ -15,6 +15,16 @@ export interface FrontmatterSplit {
 }
 
 /**
+ * What the user has done with a body-owned file's frontmatter.
+ *
+ * - `default`      untouched, so houserules refreshes it along with the body, silently
+ * - `customized`   yours, and houserules' default has not moved, so there is nothing to say
+ * - `default-moved` yours, AND houserules shipped a different default since. The one case
+ *   worth a message, because it is the only one where you might want to look
+ */
+export type FrontmatterState = 'default' | 'customized' | 'default-moved';
+
+/**
  * Splits a file into the frontmatter you own and the body houserules owns. This is the cut
  * `BodyAction` is defined in terms of, so the two halves must concatenate back to the
  * original byte for byte. A file with no frontmatter is all body, which is what makes a
@@ -35,23 +45,6 @@ export function frontmatterBlock(text: string): string | null {
   if (!found) return null;
   const captured = found[1];
   return captured === undefined ? null : captured;
-}
-
-/** A `paths:` key in the shape shipped rules write it, one single-quoted glob per line. */
-function pathsLines(paths: readonly string[], lineEnd: string): string[] {
-  if (paths.length === 0) return [`paths: []${lineEnd}`];
-  return [
-    `paths:${lineEnd}`,
-    ...paths.map((glob) => `  - '${glob.replaceAll("'", "''")}'${lineEnd}`),
-  ];
-}
-
-/**
- * A line that continues the value of the key above it: an indented line, or a block
- * sequence item written flush with its key.
- */
-function continuesValue(line: string): boolean {
-  return /^[ \t]/.test(line) || /^-(?:[ \t]|\r?$)/.test(line);
 }
 
 /**
@@ -96,17 +89,6 @@ export function renderFrontmatterPaths(
   return opening + rendered.join('\n') + closing;
 }
 
-/** One block sequence item's scalar, or null for a shape this reader does not take. */
-function sequenceItem(raw: string): string | null {
-  const single = /^'((?:[^']|'')*)'$/.exec(raw);
-  if (single) return (single[1] ?? '').replaceAll("''", "'");
-  const double = /^"((?:[^"\\]|\\["\\])*)"$/.exec(raw);
-  if (double) return (double[1] ?? '').replace(/\\(["\\])/g, '$1');
-  if (raw === '' || /^['"[\]{}&*!|>%@`#,?:-]/.test(raw)) return null;
-  if (/[ \t]#|:[ \t]|:$/.test(raw)) return null;
-  return raw;
-}
-
 /**
  * Reads the `paths:` key from a rule's frontmatter: `paths: []`, or a block sequence whose
  * items are single-quoted (with `''` escapes), double-quoted, or bare.
@@ -137,16 +119,6 @@ export function parseFrontmatterPaths(frontmatter: string): string[] | null {
 }
 
 /**
- * What the user has done with a body-owned file's frontmatter.
- *
- * - `default`      untouched, so houserules refreshes it along with the body, silently
- * - `customized`   yours, and houserules' default has not moved, so there is nothing to say
- * - `default-moved` yours, AND houserules shipped a different default since. The one case
- *   worth a message, because it is the only one where you might want to look
- */
-export type FrontmatterState = 'default' | 'customized' | 'default-moved';
-
-/**
  * Decides which of the three states a body-owned file's frontmatter is in. Pure, and the
  * single definition both the write path in `computeEffects` and the report path in
  * `computeDrift` read, so what houserules writes and what it says can never disagree.
@@ -168,4 +140,32 @@ export function classifyFrontmatter(args: {
   if (recordedDefault === undefined) return 'customized';
   if (onDisk === recordedDefault) return 'default';
   return recordedDefault === shippedDefault ? 'customized' : 'default-moved';
+}
+
+/** A `paths:` key in the shape shipped rules write it, one single-quoted glob per line. */
+function pathsLines(paths: readonly string[], lineEnd: string): string[] {
+  if (paths.length === 0) return [`paths: []${lineEnd}`];
+  return [
+    `paths:${lineEnd}`,
+    ...paths.map((glob) => `  - '${glob.replaceAll("'", "''")}'${lineEnd}`),
+  ];
+}
+
+/**
+ * A line that continues the value of the key above it: an indented line, or a block
+ * sequence item written flush with its key.
+ */
+function continuesValue(line: string): boolean {
+  return /^[ \t]/.test(line) || /^-(?:[ \t]|\r?$)/.test(line);
+}
+
+/** One block sequence item's scalar, or null for a shape this reader does not take. */
+function sequenceItem(raw: string): string | null {
+  const single = /^'((?:[^']|'')*)'$/.exec(raw);
+  if (single) return (single[1] ?? '').replaceAll("''", "'");
+  const double = /^"((?:[^"\\]|\\["\\])*)"$/.exec(raw);
+  if (double) return (double[1] ?? '').replace(/\\(["\\])/g, '$1');
+  if (raw === '' || /^['"[\]{}&*!|>%@`#,?:-]/.test(raw)) return null;
+  if (/[ \t]#|:[ \t]|:$/.test(raw)) return null;
+  return raw;
 }

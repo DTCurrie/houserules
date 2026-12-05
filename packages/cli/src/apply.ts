@@ -50,6 +50,8 @@ export interface ApplyResult {
   manifest: HouseManifest;
 }
 
+type ManifestPlugin = NonNullable<HouseManifest['plugins']>[number];
+
 /**
  * Executes a computed plan. This is the only code in houserules that writes to a target
  * repo, and it adds no decisions of its own. Every effect here was already produced by
@@ -202,8 +204,6 @@ export function apply(
 
   return { written, manifest };
 }
-
-type ManifestPlugin = NonNullable<HouseManifest['plugins']>[number];
 
 /** Drops the absolute `dir`, so the committed manifest is the same on every machine. */
 function toManifestPlugin({

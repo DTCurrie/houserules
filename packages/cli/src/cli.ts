@@ -15,6 +15,18 @@ const { version: KIT_VERSION } = require('../package.json') as {
   version: string;
 };
 
+/** Null until a subcommand runs, which tells "no command given" apart from "exited 0". */
+let exitCode: number | null = null;
+
+const program = new Command()
+  .name('houserules')
+  .description('portable context-discipline for Claude Code')
+  .version(KIT_VERSION, '-v, --version')
+  .option('--cwd <dir>', 'target repo root (default: current directory)')
+  .option('--dry-run', 'show what would change without writing')
+  .showHelpAfterError()
+  .exitOverride();
+
 interface GlobalOptions {
   cwd?: string;
   dryRun?: boolean;
@@ -40,9 +52,6 @@ interface CommandOptions {
   label?: string;
   undo?: boolean;
 }
-
-/** Null until a subcommand runs, which tells "no command given" apart from "exited 0". */
-let exitCode: number | null = null;
 
 /**
  * The positional `[dir]` wins over `--cwd`. Both exist because every README example
@@ -82,14 +91,16 @@ function flagsFrom(options: CommandOptions, command: Command): Flags {
   };
 }
 
-const program = new Command()
-  .name('houserules')
-  .description('portable context-discipline for Claude Code')
-  .version(KIT_VERSION, '-v, --version')
-  .option('--cwd <dir>', 'target repo root (default: current directory)')
-  .option('--dry-run', 'show what would change without writing')
-  .showHelpAfterError()
-  .exitOverride();
+function finish(code: number): void {
+  finishProcess(code, {
+    stdout: process.stdout,
+    stderr: process.stderr,
+    exit: (exitCode) => process.exit(exitCode),
+    setExitCode: (exitCode) => {
+      process.exitCode = exitCode;
+    },
+  });
+}
 
 program
   .command('init')
@@ -320,17 +331,6 @@ Exit codes:
 
 Details: https://github.com/DTCurrie/houserules#readme`,
 );
-
-function finish(code: number): void {
-  finishProcess(code, {
-    stdout: process.stdout,
-    stderr: process.stderr,
-    exit: (exitCode) => process.exit(exitCode),
-    setExitCode: (exitCode) => {
-      process.exitCode = exitCode;
-    },
-  });
-}
 
 try {
   await program.parseAsync();

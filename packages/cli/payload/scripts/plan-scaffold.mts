@@ -25,13 +25,13 @@ const EXIT_USAGE = 2;
 const KEBAB = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-class UsageError extends Error {}
-
 interface ScaffoldInput {
   slug: string;
   phases: string[];
   date: string;
 }
+
+class UsageError extends Error {}
 
 function localToday(): string {
   const now = new Date();

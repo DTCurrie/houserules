@@ -42,6 +42,10 @@ const ORCHESTRATOR_PATTERN = '"agentType":"phase-orchestrator"';
 
 const USAGE =
   'usage: node check-agent-ledger.ts --ledger <file> --reports <dir> --projects-root <dir>';
+const ledgerFlag = flagValue('--ledger');
+const reportsFlag = flagValue('--reports');
+const projectsFlag = flagValue('--projects-root');
+const failures: string[] = [];
 type Json = Record<string, unknown>;
 
 interface Tokens {
@@ -130,37 +134,6 @@ function flagValue(name: string): string | undefined {
   const at = process.argv.indexOf(name);
   return at === -1 ? undefined : process.argv[at + 1];
 }
-const ledgerFlag = flagValue('--ledger');
-const reportsFlag = flagValue('--reports');
-const projectsFlag = flagValue('--projects-root');
-if (!ledgerFlag || !reportsFlag || !projectsFlag) {
-  console.error(
-    `check-agent-ledger: missing --ledger, --reports, or --projects-root\n${USAGE}`,
-  );
-  process.exit(EXIT_USAGE);
-}
-const ledgerPath: string = ledgerFlag;
-const reportsDir: string = reportsFlag;
-const projectsRoot: string = projectsFlag;
-const parsedLedger: unknown = JSON.parse(readFileSync(ledgerPath, 'utf8'));
-const ledgerSchema = isJson(parsedLedger) ? parsedLedger.schema : undefined;
-if (
-  typeof ledgerSchema !== 'string' ||
-  !ACCEPTED_LEDGER_SCHEMAS.includes(ledgerSchema)
-) {
-  console.error(`check-agent-ledger: unsupported schema ${ledgerSchema}`);
-  process.exit(EXIT_USAGE);
-}
-if (!isLedger(parsedLedger)) {
-  console.error('check-agent-ledger: the ledger file is malformed');
-  process.exit(EXIT_USAGE);
-}
-const ledger: Ledger = parsedLedger;
-const projectsDir = join(
-  process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'),
-  'projects',
-);
-const failures: string[] = [];
 
 function toNumber(text: string): number {
   return Number(text.replaceAll(',', ''));
@@ -351,6 +324,33 @@ function checkStandaloneCopy(): void {
     failures.push(`(c) standalone copy exited ${failed.status}`);
   }
 }
+if (!ledgerFlag || !reportsFlag || !projectsFlag) {
+  console.error(
+    `check-agent-ledger: missing --ledger, --reports, or --projects-root\n${USAGE}`,
+  );
+  process.exit(EXIT_USAGE);
+}
+const ledgerPath: string = ledgerFlag;
+const reportsDir: string = reportsFlag;
+const projectsRoot: string = projectsFlag;
+const parsedLedger: unknown = JSON.parse(readFileSync(ledgerPath, 'utf8'));
+const ledgerSchema = isJson(parsedLedger) ? parsedLedger.schema : undefined;
+if (
+  typeof ledgerSchema !== 'string' ||
+  !ACCEPTED_LEDGER_SCHEMAS.includes(ledgerSchema)
+) {
+  console.error(`check-agent-ledger: unsupported schema ${ledgerSchema}`);
+  process.exit(EXIT_USAGE);
+}
+if (!isLedger(parsedLedger)) {
+  console.error('check-agent-ledger: the ledger file is malformed');
+  process.exit(EXIT_USAGE);
+}
+const ledger: Ledger = parsedLedger;
+const projectsDir = join(
+  process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'),
+  'projects',
+);
 
 for (const summary of ledger.repos) checkTotals(summary);
 for (const summary of ledger.repos) checkOrchestrators(summary);

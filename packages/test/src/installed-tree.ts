@@ -2,17 +2,12 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-/**
- * Throws on a missing or malformed file, unlike the payload's defensive reader. A test that
- * cannot find the artifact it is about should fail loudly rather than assert against null.
- */
-export function readJson<T = Record<string, unknown>>(path: string): T {
-  return JSON.parse(readFileSync(path, 'utf8')) as T;
-}
+export const REGION_START = '<!-- houserules:claude-md start -->';
+export const REGION_END = '<!-- houserules:claude-md end -->';
 
-export function sha256(content: string | Buffer): string {
-  return createHash('sha256').update(content).digest('hex');
-}
+const SCRIPTS_RELATIVE_DIR = '.claude/scripts/';
+export const HOOK_WIRING_RELATIVE_PATH = `${SCRIPTS_RELATIVE_DIR}hook-wiring.json`;
+const EMPTY_WIRING_VERSION = 1;
 
 export interface Hook {
   type?: string;
@@ -32,16 +27,18 @@ export interface Settings {
   [key: string]: unknown;
 }
 
-export function settingsOf(root: string): Settings {
-  return readJson<Settings>(join(root, '.claude/settings.json'));
+export interface HouseManifestShape {
+  files: Record<string, string>;
+  modules: string[];
+  [key: string]: unknown;
 }
 
-/** Every hook command wired to one event, flattened out of its matcher groups. */
-export function hookCommandsFor(settings: Settings, event: string): string[] {
-  return (settings.hooks?.[event] ?? []).flatMap((group) =>
-    (group.hooks ?? []).map((hook) => hook.command ?? ''),
-  );
-}
+/**
+ * The config as the PAYLOAD sees it: read defensively and never zod-validated. Deliberately
+ * not the inferred `HouseConfig` from `src/core/config.ts`, which would couple the payload side
+ * of the suite to the CLI side the repo works to keep apart.
+ */
+export type InstalledHouseConfig = Record<string, unknown>;
 
 /** The shape of `.claude/scripts/hook-wiring.json`, the file the hook dispatcher reads. */
 interface HookWiringShape {
@@ -52,9 +49,35 @@ interface HookWiringShape {
   >;
 }
 
-const SCRIPTS_RELATIVE_DIR = '.claude/scripts/';
-export const HOOK_WIRING_RELATIVE_PATH = `${SCRIPTS_RELATIVE_DIR}hook-wiring.json`;
-const EMPTY_WIRING_VERSION = 1;
+interface FixTargetShape {
+  pathPrefix?: string;
+  fixCommands?: string[] | null;
+}
+
+/**
+ * Throws on a missing or malformed file, unlike the payload's defensive reader. A test that
+ * cannot find the artifact it is about should fail loudly rather than assert against null.
+ */
+export function readJson<T = Record<string, unknown>>(path: string): T {
+  return JSON.parse(readFileSync(path, 'utf8')) as T;
+}
+
+export function sha256(content: string | Buffer): string {
+  return createHash('sha256').update(content).digest('hex');
+}
+
+export function settingsOf(root: string): Settings {
+  return readJson<Settings>(join(root, '.claude/settings.json'));
+}
+
+/** Every hook command wired to one event, flattened out of its matcher groups. */
+export function hookCommandsFor(settings: Settings, event: string): string[] {
+  const commands: string[] = [];
+  for (const group of settings.hooks?.[event] ?? []) {
+    for (const hook of group.hooks ?? []) commands.push(hook.command ?? '');
+  }
+  return commands;
+}
 
 /** The installed hook wiring, or one with no events when the install wrote none. */
 export function hookWiringOf(root: string): HookWiringShape {
@@ -77,17 +100,13 @@ export function allHookCommands(root: string): string[] {
   const settingsCommands = Object.keys(settings.hooks ?? {}).flatMap((event) =>
     hookCommandsFor(settings, event),
   );
-  const dispatchedPaths = Object.values(hookWiringOf(root).events).flatMap(
-    (entries) =>
-      entries.map((entry) => `${SCRIPTS_RELATIVE_DIR}${entry.script}`),
-  );
+  const dispatchedPaths: string[] = [];
+  for (const entries of Object.values(hookWiringOf(root).events)) {
+    for (const entry of entries) {
+      dispatchedPaths.push(`${SCRIPTS_RELATIVE_DIR}${entry.script}`);
+    }
+  }
   return [...settingsCommands, ...dispatchedPaths];
-}
-
-export interface HouseManifestShape {
-  files: Record<string, string>;
-  modules: string[];
-  [key: string]: unknown;
 }
 
 export function manifestOf(root: string): HouseManifestShape {
@@ -106,13 +125,6 @@ export function writeManifest(
   );
 }
 
-/**
- * The config as the PAYLOAD sees it: read defensively and never zod-validated. Deliberately
- * not the inferred `HouseConfig` from `src/core/config.ts`, which would couple the payload side
- * of the suite to the CLI side the repo works to keep apart.
- */
-export type InstalledHouseConfig = Record<string, unknown>;
-
 export function houseConfigPath(root: string): string {
   return join(root, '.claude/houserules.config.json');
 }
@@ -124,11 +136,6 @@ export function editHouseConfig(
   const config = readJson<InstalledHouseConfig>(houseConfigPath(root));
   edit(config);
   writeFileSync(houseConfigPath(root), JSON.stringify(config, null, 2));
-}
-
-interface FixTargetShape {
-  pathPrefix?: string;
-  fixCommands?: string[] | null;
 }
 
 /**
@@ -154,9 +161,6 @@ export function givePathTakingFixScripts(root: string): void {
     edited.fix = { ...fix, passPaths: true };
   });
 }
-
-export const REGION_START = '<!-- houserules:claude-md start -->';
-export const REGION_END = '<!-- houserules:claude-md end -->';
 
 export function claudeMdPath(root: string): string {
   return join(root, 'CLAUDE.md');

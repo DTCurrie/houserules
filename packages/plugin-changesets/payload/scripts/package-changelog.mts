@@ -34,6 +34,22 @@ import {
 const REPO_ROOT = requireRepoRoot();
 const MAX_INLINE_FILES = 6;
 
+const config = loadConfig(REPO_ROOT);
+const TARGETS: Record<string, Target> = {};
+
+const [, , action, ...rest] = process.argv;
+const { values: flags, positionals: positional } = parseArgs({
+  args: rest,
+  options: {
+    changes: { type: 'string' },
+    reason: { type: 'string' },
+    backlog: { type: 'string' },
+    quiet: { type: 'boolean' },
+  },
+  allowPositionals: true,
+  strict: false,
+});
+
 interface Target {
   name: string;
   sourcePath: string;
@@ -47,19 +63,47 @@ interface ResolvedTarget extends Target {
   logFile: string;
 }
 
-const config = loadConfig(REPO_ROOT);
-const TARGETS: Record<string, Target> = {};
-for (const t of config.targets) {
-  if (!t.sourcePath) continue;
-  // Default paths live under .claude/changelogs/ so this ledger can NEVER collide
-  // with the CHANGELOG.md that `changeset version` owns.
-  TARGETS[t.name] = {
-    name: t.name,
-    sourcePath: t.sourcePath,
-    changelogPath: t.changelogPath ?? `.claude/changelogs/${t.name}.md`,
-    logPath: t.logPath ?? `.claude/changelogs/${t.name}.log`,
-    label: t.label ?? t.name,
-  };
+interface CommitInfo {
+  fullSha: string;
+  shortSha: string;
+  date: string;
+  subject: string;
+  body: string;
+}
+
+interface ChangelogEntryInput {
+  shortSha: string;
+  date: string;
+  subject: string;
+  files: string[];
+  backlog: string[];
+  reason: string;
+  changes: string;
+}
+
+interface RecordCommitOptions {
+  reason?: string;
+  backlog?: string;
+  changes?: string;
+  quiet?: boolean;
+}
+
+type RecordableCheck =
+  | { skipped: true; reason: 'no-target-files' | 'duplicate' }
+  | { skipped: false; files: string[]; changes: string };
+
+interface LogRecord {
+  ts: string;
+  action: string;
+  sha: string;
+  fullSha: string;
+  date: string;
+  subject: string;
+  body: string;
+  reason: string;
+  backlog: string[];
+  files: string[];
+  changes: string;
 }
 
 function shStr(cmd: string): string {
@@ -76,7 +120,7 @@ function tryShStr(cmd: string): string | null {
   }
 }
 
-function getTarget(name: string): ResolvedTarget {
+function resolveTarget(name: string): ResolvedTarget {
   const t = TARGETS[name];
   if (!t) {
     console.error(
@@ -98,14 +142,6 @@ function resolveSha(ref: string): string {
     process.exit(1);
   }
   return out.trim();
-}
-
-interface CommitInfo {
-  fullSha: string;
-  shortSha: string;
-  date: string;
-  subject: string;
-  body: string;
 }
 
 function gatherCommitInfo(fullSha: string): CommitInfo {
@@ -178,16 +214,6 @@ function entryExistsInChangelog(
   return new RegExp(`^## \\[${shortSha}\\] `, 'm').test(text);
 }
 
-interface ChangelogEntryInput {
-  shortSha: string;
-  date: string;
-  subject: string;
-  files: string[];
-  backlog: string[];
-  reason: string;
-  changes: string;
-}
-
 function renderChangelogEntry({
   shortSha,
   date,
@@ -229,17 +255,6 @@ function appendToChangelog(target: ResolvedTarget, entry: string) {
   );
   writeFileSync(target.changelogFile, padded + entry);
 }
-
-interface RecordCommitOptions {
-  reason?: string;
-  backlog?: string;
-  changes?: string;
-  quiet?: boolean;
-}
-
-type RecordableCheck =
-  | { skipped: true; reason: 'no-target-files' | 'duplicate' }
-  | { skipped: false; files: string[]; changes: string };
 
 // The three ways a commit is NOT recordable: it never touched the target, it is already
 // in the changelog, or the caller never supplied the required summary. Kept separate from
@@ -356,20 +371,6 @@ function recordCommit(
   return { skipped: false, sha };
 }
 
-interface LogRecord {
-  ts: string;
-  action: string;
-  sha: string;
-  fullSha: string;
-  date: string;
-  subject: string;
-  body: string;
-  reason: string;
-  backlog: string[];
-  files: string[];
-  changes: string;
-}
-
 function show(target: ResolvedTarget, ref: string) {
   if (!existsSync(target.logFile)) {
     console.error(`No ${target.label.toLowerCase()} changelog log yet.`);
@@ -461,18 +462,18 @@ function usage() {
   );
 }
 
-const [, , action, ...rest] = process.argv;
-const { values: flags, positionals: positional } = parseArgs({
-  args: rest,
-  options: {
-    changes: { type: 'string' },
-    reason: { type: 'string' },
-    backlog: { type: 'string' },
-    quiet: { type: 'boolean' },
-  },
-  allowPositionals: true,
-  strict: false,
-});
+for (const t of config.targets) {
+  if (!t.sourcePath) continue;
+  // Default paths live under .claude/changelogs/ so this ledger can NEVER collide
+  // with the CHANGELOG.md that `changeset version` owns.
+  TARGETS[t.name] = {
+    name: t.name,
+    sourcePath: t.sourcePath,
+    changelogPath: t.changelogPath ?? `.claude/changelogs/${t.name}.md`,
+    logPath: t.logPath ?? `.claude/changelogs/${t.name}.log`,
+    label: t.label ?? t.name,
+  };
+}
 
 switch (action) {
   case 'record': {
@@ -481,7 +482,7 @@ switch (action) {
       usage();
       process.exit(1);
     }
-    recordCommit(getTarget(name), ref, flags as RecordCommitOptions);
+    recordCommit(resolveTarget(name), ref, flags as RecordCommitOptions);
     break;
   }
   case 'show': {
@@ -490,7 +491,7 @@ switch (action) {
       usage();
       process.exit(1);
     }
-    show(getTarget(name), ref);
+    show(resolveTarget(name), ref);
     break;
   }
   case 'list': {
@@ -499,7 +500,7 @@ switch (action) {
       usage();
       process.exit(1);
     }
-    list(getTarget(name));
+    list(resolveTarget(name));
     break;
   }
   default:

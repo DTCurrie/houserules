@@ -37,21 +37,19 @@ const SEED_MODULE = 'core';
 /** The built `cli.js` sits in `packages/cli/dist/`, three directories below its repo root. */
 const CLI_DIR_DEPTH = 3;
 
-/** A plugin entry of a fixture: `path` relative to the built root. */
-interface ArmPlugin {
-  path: string;
-  alias: string;
-}
+/** Where a fixture the Actions workflow runs must live, relative to the repo root. */
+const COMMITTED_FIXTURES = join(
+  'packages',
+  'internal',
+  'evaluations',
+  'suites',
+);
+
+const FIXTURE_DIR_TOKEN = '{{fixtureDir}}';
+const PERMISSION_MODES = ['auto', 'default'] as const;
 
 /** The child's `--permission-mode`. */
 type PermissionMode = (typeof PERMISSION_MODES)[number];
-
-/** One overlaid file's hash after `init` and after the overlay copy. */
-interface OverlayHash {
-  path: string;
-  initSha256: string;
-  overlaySha256: string;
-}
 
 /** One fixture arm, read from `<fixture>/eval.json`, with every path resolved and the prompt read. */
 export interface ArmFixture {
@@ -81,6 +79,176 @@ export interface ArmFixture {
   isNetworkAllowed: boolean;
   /** Whether the child runs under its own config directory with the trust dialog accepted for the sample root, from the arm's `trustRunRoot`. */
   isRunRootTrusted: boolean;
+}
+
+/** A plugin entry of a fixture: `path` relative to the built root. */
+interface ArmPlugin {
+  path: string;
+  alias: string;
+}
+
+/** One overlaid file's hash after `init` and after the overlay copy. */
+interface OverlayHash {
+  path: string;
+  initSha256: string;
+  overlaySha256: string;
+}
+
+/**
+ * Refuses a fixture directory outside `packages/internal/evaluations/suites` under `repoRoot`, since a runner
+ * sees only committed files.
+ *
+ * @throws {Error} Naming the path, when it resolves outside the committed fixtures.
+ */
+export function requireCommittedFixture(
+  fixtureDir: string,
+  repoRoot: string,
+): void {
+  const fixtures = resolve(repoRoot, COMMITTED_FIXTURES);
+  const fromFixtures = relative(fixtures, resolve(repoRoot, fixtureDir));
+  if (fromFixtures === '' || !isInsideRelative(fromFixtures)) {
+    throw new Error(
+      `fixture ${fixtureDir} is not a directory under ${COMMITTED_FIXTURES}`,
+    );
+  }
+}
+
+/**
+ * Reads `<fixtureDir>/eval.json` and picks `arms.<armName>`. Throws, naming the field or path,
+ * on a missing file, a malformed field, an unknown arm, or a prompt or named overlay that is absent.
+ */
+export function loadArmFixture(
+  fixtureDir: string,
+  armName: string,
+  partsDir?: string,
+): ArmFixture {
+  const dir = resolveSuiteDir(resolve(fixtureDir), partsDir);
+  const where = join(dir, EVAL_JSON);
+  const { spec, arms } = readEvalSpec(where);
+  const arm = pickArm(arms, armName, where);
+  const armWhere = `${where} arms.${armName}`;
+  const promptPath = join(dir, requireString(arm, 'prompt', armWhere));
+  const overlayDir = readArmDir(dir, arm, 'overlay', armWhere);
+  const armRepoDir = readArmDir(dir, arm, 'repo', armWhere);
+  const armModel =
+    arm.model === undefined ? undefined : requireString(arm, 'model', armWhere);
+  requireOptionalBooleans(spec, arm, where, armWhere);
+  const permissionMode = readPermissionMode(spec, where);
+  const isNetworkAllowed = spec.network === true;
+  const settings = readArmSettings(dir, arm, armWhere, isNetworkAllowed);
+  requireEntry(join(dir, REPO_DIR), 'directory');
+  requireEntry(promptPath, 'file');
+  return {
+    dir,
+    arm: armName,
+    modules: requireString(spec, 'modules', where),
+    plugins: readPlugins(spec.plugins, where),
+    model: armModel ?? requireString(spec, 'model', where),
+    validityAgent:
+      spec.validityAgent === null
+        ? null
+        : requireString(spec, 'validityAgent', where),
+    permissionMode,
+    settings,
+    collect: readCollect(spec.collect, where),
+    prompt: readFileSync(promptPath, 'utf8'),
+    overlayDir,
+    armRepoDir,
+    isNetworkAllowed,
+    isRunRootTrusted: arm.trustRunRoot === true,
+  };
+}
+
+/**
+ * Assembles one arm sample at `<work>/<stamp>/<arm>/sample-<k>/`: copies `repo/` and the arm's
+ * own `repo` files, commits them,
+ * installs the fixture's modules, copies the arm's overlay over `.claude/`, then commits the
+ * install.
+ */
+export function assembleArmSample(options: {
+  fixture: ArmFixture;
+  cliPath: string;
+  work: string;
+  stamp: string;
+  sample: number;
+}): { root: string; overlays: OverlayHash[] } {
+  const { fixture, cliPath, work, stamp, sample } = options;
+  const root = join(work, stamp, fixture.arm, sessionDirName({ sample }));
+  mkdirSync(root, { recursive: true });
+  cpSync(join(fixture.dir, REPO_DIR), root, { recursive: true });
+  if (fixture.armRepoDir !== null) {
+    cpSync(fixture.armRepoDir, root, { recursive: true });
+  }
+
+  git(root, ['init', '--quiet', '--initial-branch=main']);
+  git(root, ['add', '-A']);
+  git(root, ['commit', '--quiet', '-m', 'fixture']);
+
+  installFixtureModules(root, cliPath, fixture);
+  const overlays = applyOverlay(root, fixture.overlayDir);
+  git(root, ['add', '-A']);
+  git(root, ['commit', '--quiet', '--allow-empty', '-m', 'install houserules']);
+  return { root, overlays };
+}
+
+/**
+ * Adds each overlaid file's sha256 at session exit, or null when the session deleted it.
+ */
+export function exitOverlayHashes(
+  root: string,
+  overlays: OverlayHash[],
+): OverlayRecord[] {
+  return overlays.map((overlay) => {
+    const path = join(root, CLAUDE_DIR, overlay.path);
+    return { ...overlay, exitSha256: existsSync(path) ? sha256(path) : null };
+  });
+}
+
+/**
+ * Copies each `collect` path that exists in the sample root into `<outDir>/tree/<path>`.
+ *
+ * @returns The paths copied.
+ */
+export function copyCollect(
+  root: string,
+  collect: string[],
+  outDir: string,
+): string[] {
+  const copied = collect.filter((path) => existsSync(join(root, path)));
+  for (const path of copied) {
+    const dest = join(outDir, TREE, path);
+    mkdirSync(dirname(dest), { recursive: true });
+    cpSync(join(root, path), dest, { recursive: true });
+  }
+  return copied;
+}
+
+/**
+ * An arm sample is valid when the dispatcher's result is a success that spawned the fixture's
+ * `validityAgent`, and every overlaid file still holds the overlay's bytes at exit.
+ *
+ * @param validityAgent Null skips the agent test.
+ */
+export function judgeArmValidity(
+  sample: SampleArtifacts,
+  validityAgent: string | null,
+): { valid: boolean; line: string } {
+  const judged = judgeValidity(sample, validityAgent ?? NO_VALIDITY_AGENT);
+  if (!judged.valid) return judged;
+  const overlays = sample.run?.overlays;
+  if (!Array.isArray(overlays)) {
+    return { valid: false, line: `${sample.label}: void, no overlays record` };
+  }
+  const rewritten = overlays
+    .filter((overlay) => overlay.exitSha256 !== overlay.overlaySha256)
+    .map((overlay) => overlay.path);
+  if (rewritten.length > 0) {
+    return {
+      valid: false,
+      line: `${sample.label}: void, overlay rewritten: ${rewritten.join(', ')}`,
+    };
+  }
+  return judged;
 }
 
 function readJsonFile(path: string): unknown {
@@ -115,33 +283,6 @@ function isInsideRelative(path: string): boolean {
   return (
     !isAbsolute(path) && !path.split(/[\\/]+/).some((part) => part === '..')
   );
-}
-
-/** Where a fixture the Actions workflow runs must live, relative to the repo root. */
-const COMMITTED_FIXTURES = join(
-  'packages',
-  'internal',
-  'evaluations',
-  'suites',
-);
-
-/**
- * Refuses a fixture directory outside `packages/internal/evaluations/suites` under `repoRoot`, since a runner
- * sees only committed files.
- *
- * @throws {Error} Naming the path, when it resolves outside the committed fixtures.
- */
-export function requireCommittedFixture(
-  fixtureDir: string,
-  repoRoot: string,
-): void {
-  const fixtures = resolve(repoRoot, COMMITTED_FIXTURES);
-  const fromFixtures = relative(fixtures, resolve(repoRoot, fixtureDir));
-  if (fromFixtures === '' || !isInsideRelative(fromFixtures)) {
-    throw new Error(
-      `fixture ${fixtureDir} is not a directory under ${COMMITTED_FIXTURES}`,
-    );
-  }
 }
 
 function readPlugins(plugins: unknown, where: string): ArmPlugin[] {
@@ -180,9 +321,6 @@ function requireEntry(path: string, kind: 'file' | 'directory'): void {
   const isKind = kind === 'file' ? stat.isFile() : stat.isDirectory();
   if (!isKind) throw new Error(`--fixture ${path} is not a ${kind}`);
 }
-
-const FIXTURE_DIR_TOKEN = '{{fixtureDir}}';
-const PERMISSION_MODES = ['auto', 'default'] as const;
 
 /** Returns `value` with the token replaced in every string, however deep. */
 function substituteFixtureDir(
@@ -308,52 +446,6 @@ function requireOptionalBooleans(
 }
 
 /**
- * Reads `<fixtureDir>/eval.json` and picks `arms.<armName>`. Throws, naming the field or path,
- * on a missing file, a malformed field, an unknown arm, or a prompt or named overlay that is absent.
- */
-export function loadArmFixture(
-  fixtureDir: string,
-  armName: string,
-  partsDir?: string,
-): ArmFixture {
-  const dir = resolveSuiteDir(resolve(fixtureDir), partsDir);
-  const where = join(dir, EVAL_JSON);
-  const { spec, arms } = readEvalSpec(where);
-  const arm = pickArm(arms, armName, where);
-  const armWhere = `${where} arms.${armName}`;
-  const promptPath = join(dir, requireString(arm, 'prompt', armWhere));
-  const overlayDir = readArmDir(dir, arm, 'overlay', armWhere);
-  const armRepoDir = readArmDir(dir, arm, 'repo', armWhere);
-  const armModel =
-    arm.model === undefined ? undefined : requireString(arm, 'model', armWhere);
-  requireOptionalBooleans(spec, arm, where, armWhere);
-  const permissionMode = readPermissionMode(spec, where);
-  const isNetworkAllowed = spec.network === true;
-  const settings = readArmSettings(dir, arm, armWhere, isNetworkAllowed);
-  requireEntry(join(dir, REPO_DIR), 'directory');
-  requireEntry(promptPath, 'file');
-  return {
-    dir,
-    arm: armName,
-    modules: requireString(spec, 'modules', where),
-    plugins: readPlugins(spec.plugins, where),
-    model: armModel ?? requireString(spec, 'model', where),
-    validityAgent:
-      spec.validityAgent === null
-        ? null
-        : requireString(spec, 'validityAgent', where),
-    permissionMode,
-    settings,
-    collect: readCollect(spec.collect, where),
-    prompt: readFileSync(promptPath, 'utf8'),
-    overlayDir,
-    armRepoDir,
-    isNetworkAllowed,
-    isRunRootTrusted: arm.trustRunRoot === true,
-  };
-}
-
-/**
  * The repo root a built `cli.js` sits in, which a fixture's `plugins` paths are relative to.
  * That is the `--rev` build's root, or the checkout `HOUSERULES_EVAL_CLI` points into.
  */
@@ -446,96 +538,4 @@ function applyOverlay(root: string, overlayDir: string | null): OverlayHash[] {
     cpSync(source, dest);
     return { path, initSha256, overlaySha256: sha256(source) };
   });
-}
-
-/**
- * Assembles one arm sample at `<work>/<stamp>/<arm>/sample-<k>/`: copies `repo/` and the arm's
- * own `repo` files, commits them,
- * installs the fixture's modules, copies the arm's overlay over `.claude/`, then commits the
- * install.
- */
-export function assembleArmSample(options: {
-  fixture: ArmFixture;
-  cliPath: string;
-  work: string;
-  stamp: string;
-  sample: number;
-}): { root: string; overlays: OverlayHash[] } {
-  const { fixture, cliPath, work, stamp, sample } = options;
-  const root = join(work, stamp, fixture.arm, sessionDirName({ sample }));
-  mkdirSync(root, { recursive: true });
-  cpSync(join(fixture.dir, REPO_DIR), root, { recursive: true });
-  if (fixture.armRepoDir !== null) {
-    cpSync(fixture.armRepoDir, root, { recursive: true });
-  }
-
-  git(root, ['init', '--quiet', '--initial-branch=main']);
-  git(root, ['add', '-A']);
-  git(root, ['commit', '--quiet', '-m', 'fixture']);
-
-  installFixtureModules(root, cliPath, fixture);
-  const overlays = applyOverlay(root, fixture.overlayDir);
-  git(root, ['add', '-A']);
-  git(root, ['commit', '--quiet', '--allow-empty', '-m', 'install houserules']);
-  return { root, overlays };
-}
-
-/**
- * Adds each overlaid file's sha256 at session exit, or null when the session deleted it.
- */
-export function exitOverlayHashes(
-  root: string,
-  overlays: OverlayHash[],
-): OverlayRecord[] {
-  return overlays.map((overlay) => {
-    const path = join(root, CLAUDE_DIR, overlay.path);
-    return { ...overlay, exitSha256: existsSync(path) ? sha256(path) : null };
-  });
-}
-
-/**
- * Copies each `collect` path that exists in the sample root into `<outDir>/tree/<path>`.
- *
- * @returns The paths copied.
- */
-export function copyCollect(
-  root: string,
-  collect: string[],
-  outDir: string,
-): string[] {
-  const copied = collect.filter((path) => existsSync(join(root, path)));
-  for (const path of copied) {
-    const dest = join(outDir, TREE, path);
-    mkdirSync(dirname(dest), { recursive: true });
-    cpSync(join(root, path), dest, { recursive: true });
-  }
-  return copied;
-}
-
-/**
- * An arm sample is valid when the dispatcher's result is a success that spawned the fixture's
- * `validityAgent`, and every overlaid file still holds the overlay's bytes at exit.
- *
- * @param validityAgent Null skips the agent test.
- */
-export function judgeArmValidity(
-  sample: SampleArtifacts,
-  validityAgent: string | null,
-): { valid: boolean; line: string } {
-  const judged = judgeValidity(sample, validityAgent ?? NO_VALIDITY_AGENT);
-  if (!judged.valid) return judged;
-  const overlays = sample.run?.overlays;
-  if (!Array.isArray(overlays)) {
-    return { valid: false, line: `${sample.label}: void, no overlays record` };
-  }
-  const rewritten = overlays
-    .filter((overlay) => overlay.exitSha256 !== overlay.overlaySha256)
-    .map((overlay) => overlay.path);
-  if (rewritten.length > 0) {
-    return {
-      valid: false,
-      line: `${sample.label}: void, overlay rewritten: ${rewritten.join(', ')}`,
-    };
-  }
-  return judged;
 }

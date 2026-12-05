@@ -15,20 +15,20 @@ export interface SubagentRecord {
   session: string;
   /** The id in `agent-<id>.jsonl`. */
   agentId: string;
-  /** From `agent-<id>.meta.json`. Absent when that file is missing or unreadable. */
-  agentType?: string;
-  /** The model of the transcript's first counted assistant turn, else the meta `model`. Absent when neither exists. */
-  model?: string;
   /** Counted assistant turns, on the same basis as the token totals. */
   turns: number;
-  /** Cache read tokens at the first and last counted turn. Absent when no turn counted. */
-  firstCacheRead?: number;
-  lastCacheRead?: number;
   /**
    * One entry per `nested_memory` load. `turn` is the 0-based index of the counted turn the
    * load preceded, so a load after the last counted turn equals `turns`.
    */
   nestedMemoryLoads: { turn: number }[];
+  /** From `agent-<id>.meta.json`. Absent when that file is missing or unreadable. */
+  agentType?: string;
+  /** The model of the transcript's first counted assistant turn, else the meta `model`. Absent when neither exists. */
+  model?: string;
+  /** Cache read tokens at the first and last counted turn. Absent when no turn counted. */
+  firstCacheRead?: number;
+  lastCacheRead?: number;
 }
 
 /**
@@ -51,7 +51,7 @@ export function createSubagentRecordCollector(
     nestedMemoryLoads: [],
   };
   return {
-    add(counted, isNestedMemoryLoad) {
+    add: (counted, isNestedMemoryLoad) => {
       if (counted) {
         record.turns += 1;
         record.firstCacheRead ??= counted.cacheRead;
@@ -61,7 +61,7 @@ export function createSubagentRecordCollector(
       if (isNestedMemoryLoad)
         record.nestedMemoryLoads.push({ turn: record.turns });
     },
-    finish() {
+    finish: () => {
       if (record.model === undefined && meta.model !== undefined)
         record.model = meta.model;
       return record;

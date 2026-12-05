@@ -57,18 +57,6 @@ export interface ModuleOptions {
   defaults: string[];
 }
 
-/**
- * Whether `moduleIds` selects the module `bareId` under any alias. A module a plugin ships is
- * selected as `<alias>/<id>`, and the alias is the installing repo's choice, so a plain
- * `includes(bareId)` answers false for every plugin-sourced module. Pass `answers.moduleIds`.
- */
-export function hasModule(
-  moduleIds: readonly string[],
-  bareId: string,
-): boolean {
-  return moduleIds.some((id) => id === bareId || id.endsWith(`/${bareId}`));
-}
-
 /** What the user chose (interactively or via flags). The second module input. */
 export interface Answers {
   moduleIds: string[];
@@ -105,9 +93,6 @@ export interface ModuleDef {
   title: string;
   group: ModuleGroup;
   locked?: boolean;
-  /** One-line rationale shown next to the checkbox. */
-  hint: (ctx: Ctx) => string;
-  defaultEnabled: (ctx: Ctx) => boolean;
   /**
    * A follow-up question asked only when this module is enabled. Omit it, which nearly every
    * module does, and the module takes no options at all.
@@ -126,17 +111,32 @@ export interface ModuleDef {
    * module's prose to it.
    */
   uses?: ModuleRequirement[];
+  /** One-line rationale shown next to the checkbox. */
+  hint: (ctx: Ctx) => string;
+  defaultEnabled: (ctx: Ctx) => boolean;
+  plan: (ctx: Ctx, answers: Answers) => Action[];
   /**
    * Markdown bullet lines this module adds to the "Skill triggers" section of the managed
    * CLAUDE.md region, already wrapped, or an empty array for none. Called only when the module
    * is selected. Read sibling modules from `answers.moduleIds`, qualified by your plugin's alias.
    */
   skillTriggers?: (answers: Answers) => string[];
-  plan: (ctx: Ctx, answers: Answers) => Action[];
   /**
    * Health check for an INSTALLED module. Pure and read-only: never writes, spawns, or
    * throws. Returns both the findings doctor should report and the module's readout
    * lines. Doctor decides the severity rollup.
    */
   check?: (ctx: Ctx) => CheckResult;
+}
+
+/**
+ * Whether `moduleIds` selects the module `bareId` under any alias. A module a plugin ships is
+ * selected as `<alias>/<id>`, and the alias is the installing repo's choice, so a plain
+ * `includes(bareId)` answers false for every plugin-sourced module. Pass `answers.moduleIds`.
+ */
+export function hasModule(
+  moduleIds: readonly string[],
+  bareId: string,
+): boolean {
+  return moduleIds.some((id) => id === bareId || id.endsWith(`/${bareId}`));
 }

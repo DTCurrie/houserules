@@ -21,7 +21,7 @@ import {
   type Report,
 } from '@houserules/payload/findings';
 
-const BLOCKED_STEMS = new Set([
+const BLOCKED_STEMS: ReadonlySet<string> = new Set([
   'types',
   'constants',
   'utils',

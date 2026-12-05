@@ -63,8 +63,8 @@ function run(args: string[], cwd: string): Promise<RunResult> {
       [SCRIPT, ...args],
       { cwd, env, encoding: 'utf8' },
       (error, stdout, stderr) => {
-        const status =
-          error && typeof error.code === 'number' ? error.code : error ? 1 : 0;
+        let status = 0;
+        if (error) status = typeof error.code === 'number' ? error.code : 1;
         resolve({ status, stdout, stderr });
       },
     );

@@ -25,14 +25,14 @@ function temp() {
   dirs.push(dir);
   return dir;
 }
-afterEach(() => {
-  for (const dir of dirs.splice(0))
-    rmSync(dir, { recursive: true, force: true });
-});
 
 function assistant(id: string, model: string, usage: Record<string, unknown>) {
   return JSON.stringify({ type: 'assistant', message: { id, model, usage } });
 }
+afterEach(() => {
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true });
+});
 
 describe('preflight priceTranscripts', () => {
   it('prices a duplicated message id once and counts a nested subagent file', () => {

@@ -12,6 +12,8 @@ const REAL_FIXTURE = new URL(
 ).pathname;
 const FIXTURE = 'packages/internal/evaluations/suites/effort-stage-a';
 
+const ROOT = makeRoot();
+
 /** A temp root holding a copy of the real arm fixture and one bench file. */
 function makeRoot() {
   const root = mkdtempSync(join(tmpdir(), 'actions-plan-'));
@@ -25,8 +27,6 @@ function makeRoot() {
   writeFileSync(join(root, 'scripts/other.mjs'), '');
   return root;
 }
-
-const ROOT = makeRoot();
 
 function plan(args: string[]) {
   const result = spawnSync(

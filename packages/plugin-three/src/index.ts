@@ -1,12 +1,23 @@
 import { definePlugin } from '@houserules/api';
 import type { Action, ModuleDef, PluginApi } from '@houserules/api';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  threeModule(api),
+]);
+
 const FRAMEWORK_GUIDES = ['threlte', 'r3f'];
 
 const FRAMEWORK_TITLES: Record<string, string> = {
   threlte: 'Threlte',
   r3f: 'React Three Fiber',
 };
+
+/**
+ * Option values that install a pull-only reference rather than a path-scoped rule. Renderer
+ * performance is reference material because it is read when a frame budget is the problem, not
+ * on every turn that touches the Three.js layer.
+ */
+const REFERENCE_GUIDES = ['performance'];
 
 /**
  * The section appended below `three-upstream-docs.md` linking each chosen framework's own
@@ -23,13 +34,6 @@ function upstreamDocsLinks(chosenFrameworks: string[]): string | undefined {
 }
 
 /**
- * Option values that install a pull-only reference rather than a path-scoped rule. Renderer
- * performance is reference material because it is read when a frame budget is the problem, not
- * on every turn that touches the Three.js layer.
- */
-const REFERENCE_GUIDES = ['performance'];
-
-/**
  * Ships the path-scoped Three.js rule, plus opt-in Threlte and React Three Fiber guides. The
  * guides are option values of the base module rather than modules of their own, because each
  * one is a dangling pointer without the base rule installed alongside it.
@@ -44,12 +48,6 @@ function threeModule(api: PluginApi): ModuleDef {
     id,
     title: 'Three.js rule (.claude/rules/three.md)',
     group: 'optional',
-    hint(): string {
-      return 'path-scoped rule for Three.js extension patterns, with opt-in Threlte and R3F guides';
-    },
-    defaultEnabled(): boolean {
-      return false;
-    },
     options: {
       prompt: 'Which framework guides should install alongside the base rule?',
       choices: [
@@ -62,7 +60,13 @@ function threeModule(api: PluginApi): ModuleDef {
       ],
       defaults: [],
     },
-    plan(_ctx, answers): Action[] {
+    hint: (): string => {
+      return 'path-scoped rule for Three.js extension patterns, with opt-in Threlte and R3F guides';
+    },
+    defaultEnabled: (): boolean => {
+      return false;
+    },
+    plan: (_ctx, answers): Action[] => {
       const chosen = answers.moduleOptions[`${api.alias}/${id}`] ?? [];
       // Filtered from FRAMEWORK_GUIDES rather than from `chosen`, so the emitted actions
       // and the appendBody below keep one deterministic order however the selection was
@@ -133,7 +137,3 @@ function threeModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  threeModule(api),
-]);

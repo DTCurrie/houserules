@@ -27,6 +27,45 @@ const CONFIG_SURFACE_FILES = [
   'settings.local.json',
 ];
 
+/**
+ * Hygiene scan over the installed agent surface: settings hook commands and committed
+ * config. Read-only, and every finding is info or warn, since nothing here is a broken
+ * install. The rule set is deliberately small and near-zero false positive.
+ */
+export function checkInstallHygiene(root: string, ctx: Ctx): CheckResult {
+  const findings: Finding[] = [];
+  const readouts: string[] = [];
+
+  const commands =
+    ctx.claude.settingsExists && ctx.claude.settings
+      ? allHookCommands(ctx.claude.settings)
+      : [];
+
+  const unguardedScripts = findUnguardedScriptFindings(commands);
+  for (const scriptPath of unguardedScripts) {
+    readouts.push(
+      `hook command runs ${scriptPath} without the "[ -f ... ] && exec node" existence guard`,
+    );
+  }
+
+  findings.push(...findMissingScriptFindings(root, commands));
+  findings.push(...findMissingWiredScriptFindings(root));
+  if (ctx.claude.settingsExists && ctx.claude.settings)
+    findings.push(...findExitOneFallbackFindings(ctx.claude.settings));
+
+  const { findings: secretFindings, filesScanned } =
+    findSecretShapedFindings(root);
+  findings.push(...secretFindings);
+
+  if (commands.length > 0 || filesScanned > 0) {
+    readouts.push(
+      `install hygiene: ${commands.length} hook command(s) scanned, ${filesScanned} config file(s) scanned`,
+    );
+  }
+
+  return { findings, readouts };
+}
+
 function stripQuotes(token: string): string {
   if (token.length < 2) return token;
   const first = token[0];
@@ -131,43 +170,4 @@ function findSecretShapedFindings(root: string): {
     }
   }
   return { findings, filesScanned };
-}
-
-/**
- * Hygiene scan over the installed agent surface: settings hook commands and committed
- * config. Read-only, and every finding is info or warn, since nothing here is a broken
- * install. The rule set is deliberately small and near-zero false positive.
- */
-export function checkInstallHygiene(root: string, ctx: Ctx): CheckResult {
-  const findings: Finding[] = [];
-  const readouts: string[] = [];
-
-  const commands =
-    ctx.claude.settingsExists && ctx.claude.settings
-      ? allHookCommands(ctx.claude.settings)
-      : [];
-
-  const unguardedScripts = findUnguardedScriptFindings(commands);
-  for (const scriptPath of unguardedScripts) {
-    readouts.push(
-      `hook command runs ${scriptPath} without the "[ -f ... ] && exec node" existence guard`,
-    );
-  }
-
-  findings.push(...findMissingScriptFindings(root, commands));
-  findings.push(...findMissingWiredScriptFindings(root));
-  if (ctx.claude.settingsExists && ctx.claude.settings)
-    findings.push(...findExitOneFallbackFindings(ctx.claude.settings));
-
-  const { findings: secretFindings, filesScanned } =
-    findSecretShapedFindings(root);
-  findings.push(...secretFindings);
-
-  if (commands.length > 0 || filesScanned > 0) {
-    readouts.push(
-      `install hygiene: ${commands.length} hook command(s) scanned, ${filesScanned} config file(s) scanned`,
-    );
-  }
-
-  return { findings, readouts };
 }

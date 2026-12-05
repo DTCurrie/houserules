@@ -87,6 +87,118 @@ function runShellCommand(
   }) as { status: number | null; stdout: string; stderr: string };
 }
 
+function commitAll(root: string, message: string): void {
+  runIn(root, 'git', ['add', '-A']);
+  runIn(root, 'git', ['commit', '-qm', message]);
+}
+
+function writeChangesetsIgnore(root: string, ignore: string[]): void {
+  writeFileSync(
+    join(root, '.changeset/config.json'),
+    JSON.stringify({ ignore }),
+  );
+  commitAll(root, 'chore: changesets ignore');
+  linkInstalledChangesetsCli(root, INSTALLED_CHANGESETS_CLI);
+}
+
+function touchSource(root: string, dir: string, file: string): void {
+  appendFileSync(join(root, dir, file), 'export const more = 2;\n');
+}
+
+function nudge(root: string): { status: number | null; stderr: string } {
+  return runShellCommand(
+    root,
+    stopHookCommandFor(root, 'changeset-check.mjs'),
+    '{}',
+  );
+}
+
+function transcriptWith(root: string, toolNames: string[]): string {
+  const path = join(root, 'transcript.jsonl');
+  const records = [
+    { type: 'user', message: { role: 'user', content: 'do the thing' } },
+    {
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        content: toolNames.map((name, i) => ({
+          type: 'tool_use',
+          id: `toolu_${i}`,
+          name,
+          input: {},
+        })),
+      },
+    },
+  ];
+  writeFileSync(path, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  return path;
+}
+
+function gitSpy(root: string): { env: Record<string, string>; log: string } {
+  const dir = join(root, '.git-spy');
+  const log = join(dir, 'calls.log');
+  mkdirSync(dir, { recursive: true });
+  const shim = join(dir, 'git');
+  writeFileSync(
+    shim,
+    `#!/bin/sh\necho "$@" >> "${log}"\nPATH="$REAL_PATH" exec git "$@"\n`,
+  );
+  chmodSync(shim, 0o755);
+  return {
+    env: {
+      PATH: `${dir}${delimiter}${process.env.PATH ?? tmpdir()}`,
+      REAL_PATH: process.env.PATH ?? '',
+    },
+    log,
+  };
+}
+
+function transcriptWithEdits(
+  root: string,
+  decisions: Array<'accept' | 'reject'>,
+): string {
+  const path = join(root, 'transcript.jsonl');
+  const records: unknown[] = [
+    { type: 'user', message: { role: 'user', content: 'do the thing' } },
+    {
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        content: decisions.map((_, i) => ({
+          type: 'tool_use',
+          id: `toolu_edit_${i}`,
+          name: 'Edit',
+          input: {},
+        })),
+      },
+    },
+    ...decisions.map((decision, i) => ({
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: `toolu_edit_${i}`,
+            content: decision === 'reject' ? 'rejected' : 'ok',
+          },
+        ],
+      },
+      permissionDecision: { decision, source: 'user' },
+      ...(decision === 'reject' ? { toolDenialKind: 'user-reject' } : {}),
+    })),
+  ];
+  writeFileSync(path, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  return path;
+}
+
+function stopPayload(root: string, backgroundTasks: unknown[]): string {
+  return JSON.stringify({
+    transcript_path: transcriptWith(root, ['Edit']),
+    background_tasks: backgroundTasks,
+  });
+}
+
 describe('changeset-check.mjs, Stop hook wiring', () => {
   let root: string;
 
@@ -141,46 +253,6 @@ describe('changeset-check.mjs, Stop hook wiring', () => {
   });
 });
 
-function transcriptWith(root: string, toolNames: string[]): string {
-  const path = join(root, 'transcript.jsonl');
-  const records = [
-    { type: 'user', message: { role: 'user', content: 'do the thing' } },
-    {
-      type: 'assistant',
-      message: {
-        role: 'assistant',
-        content: toolNames.map((name, i) => ({
-          type: 'tool_use',
-          id: `toolu_${i}`,
-          name,
-          input: {},
-        })),
-      },
-    },
-  ];
-  writeFileSync(path, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
-  return path;
-}
-
-function gitSpy(root: string): { env: Record<string, string>; log: string } {
-  const dir = join(root, '.git-spy');
-  const log = join(dir, 'calls.log');
-  mkdirSync(dir, { recursive: true });
-  const shim = join(dir, 'git');
-  writeFileSync(
-    shim,
-    `#!/bin/sh\necho "$@" >> "${log}"\nPATH="$REAL_PATH" exec git "$@"\n`,
-  );
-  chmodSync(shim, 0o755);
-  return {
-    env: {
-      PATH: `${dir}${delimiter}${process.env.PATH ?? tmpdir()}`,
-      REAL_PATH: process.env.PATH ?? '',
-    },
-    log,
-  };
-}
-
 describe('changeset-check.mjs, turn tool uses', () => {
   let root: string;
   let command: string;
@@ -229,45 +301,6 @@ describe('changeset-check.mjs, turn tool uses', () => {
     expect(existsSync(spy.log)).toBe(true);
   });
 });
-
-function transcriptWithEdits(
-  root: string,
-  decisions: Array<'accept' | 'reject'>,
-): string {
-  const path = join(root, 'transcript.jsonl');
-  const records: unknown[] = [
-    { type: 'user', message: { role: 'user', content: 'do the thing' } },
-    {
-      type: 'assistant',
-      message: {
-        role: 'assistant',
-        content: decisions.map((_, i) => ({
-          type: 'tool_use',
-          id: `toolu_edit_${i}`,
-          name: 'Edit',
-          input: {},
-        })),
-      },
-    },
-    ...decisions.map((decision, i) => ({
-      type: 'user',
-      message: {
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: `toolu_edit_${i}`,
-            content: decision === 'reject' ? 'rejected' : 'ok',
-          },
-        ],
-      },
-      permissionDecision: { decision, source: 'user' },
-      ...(decision === 'reject' ? { toolDenialKind: 'user-reject' } : {}),
-    })),
-  ];
-  writeFileSync(path, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
-  return path;
-}
 
 describe('changeset-check.mjs, rejected writes', () => {
   let root: string;
@@ -321,13 +354,6 @@ describe('changeset-check.mjs, rejected writes', () => {
   });
 });
 
-function stopPayload(root: string, backgroundTasks: unknown[]): string {
-  return JSON.stringify({
-    transcript_path: transcriptWith(root, ['Edit']),
-    background_tasks: backgroundTasks,
-  });
-}
-
 describe('changeset-check.mjs, live background work', () => {
   let root: string;
   let command: string;
@@ -364,32 +390,6 @@ describe('changeset-check.mjs, live background work', () => {
 });
 
 describe('changeset-check.mjs, packages the gate would not gate', () => {
-  function commitAll(root: string, message: string): void {
-    runIn(root, 'git', ['add', '-A']);
-    runIn(root, 'git', ['commit', '-qm', message]);
-  }
-
-  function writeChangesetsIgnore(root: string, ignore: string[]): void {
-    writeFileSync(
-      join(root, '.changeset/config.json'),
-      JSON.stringify({ ignore }),
-    );
-    commitAll(root, 'chore: changesets ignore');
-    linkInstalledChangesetsCli(root, INSTALLED_CHANGESETS_CLI);
-  }
-
-  function touchSource(root: string, dir: string, file: string): void {
-    appendFileSync(join(root, dir, file), 'export const more = 2;\n');
-  }
-
-  function nudge(root: string): { status: number | null; stderr: string } {
-    return runShellCommand(
-      root,
-      stopHookCommandFor(root, 'changeset-check.mjs'),
-      '{}',
-    );
-  }
-
   it('still nudges for a shipped source file in a public, non-ignored package', () => {
     const root = installChangesets();
     touchSource(root, 'games/cityville', 'src/game.ts');

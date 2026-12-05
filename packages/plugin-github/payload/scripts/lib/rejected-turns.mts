@@ -1,13 +1,6 @@
 import type { LedgerRecord } from './push-queue.mjs';
 
 /**
- * The `toolDenialKind` Claude Code writes on the `tool_result` record of a tool use the user
- * rejected at a permission prompt. A hook or a permission rule refusing the call writes a
- * different kind, `permission-rule`, and an auto-mode classifier writes `automode-blocked`.
- */
-const USER_REJECTED_DENIAL_KIND = 'user-rejected';
-
-/**
  * The opening sentence of the `tool_result` content for a tool use the user rejected, with or
  * without a follow-up message. Matched as a prefix, so a transcript written before
  * `toolDenialKind` existed still counts, while a tool result that only quotes the sentence does
@@ -15,6 +8,13 @@ const USER_REJECTED_DENIAL_KIND = 'user-rejected';
  */
 export const USER_REJECTION_TEXT =
   "The user doesn't want to proceed with this tool use.";
+
+/**
+ * The `toolDenialKind` Claude Code writes on the `tool_result` record of a tool use the user
+ * rejected at a permission prompt. A hook or a permission rule refusing the call writes a
+ * different kind, `permission-rule`, and an auto-mode classifier writes `automode-blocked`.
+ */
+const USER_REJECTED_DENIAL_KIND = 'user-rejected';
 
 /** A turn that holds a rejected tool use, as epoch milliseconds, `start` inclusive, `end` exclusive. */
 export interface TurnWindow {
@@ -39,55 +39,6 @@ interface TranscriptRecord {
   timestamp?: string;
   toolDenialKind?: string;
   message?: { content?: unknown };
-}
-
-/**
- * Whether a `user` record is a prompt the person typed. A meta record, a task notification, and
- * a compaction summary are inserted by the harness and continue the turn already running, and a
- * `tool_result` is the harness answering the assistant, never a new turn.
- */
-function isHumanPrompt(record: TranscriptRecord): boolean {
-  if (record.type !== 'user' || record.isMeta === true) return false;
-  if (record.isCompactSummary === true) return false;
-  if (record.origin?.kind === 'task-notification') return false;
-  const content = record.message?.content;
-  if (typeof content === 'string') return true;
-  if (!Array.isArray(content)) return false;
-  return !content.some(
-    (block) => (block as ContentBlock)?.type === 'tool_result',
-  );
-}
-
-/** The text a `tool_result` block carries, whether stored as a string or as text blocks. */
-function toolResultText(block: ContentBlock): string {
-  if (typeof block.content === 'string') return block.content;
-  if (!Array.isArray(block.content)) return '';
-  const first = (block.content as ContentBlock[])[0];
-  return typeof first?.text === 'string' ? first.text : '';
-}
-
-function isUserRejection(record: TranscriptRecord): boolean {
-  if (record.type !== 'user') return false;
-  if (record.toolDenialKind === USER_REJECTED_DENIAL_KIND) return true;
-  const content = record.message?.content;
-  if (!Array.isArray(content)) return false;
-  return (content as ContentBlock[]).some(
-    (block) =>
-      block?.type === 'tool_result' &&
-      toolResultText(block).startsWith(USER_REJECTION_TEXT),
-  );
-}
-
-function parseRecord(line: string): TranscriptRecord | null {
-  if (!line.trim()) return null;
-  try {
-    const parsed: unknown = JSON.parse(line);
-    return typeof parsed === 'object' && parsed !== null
-      ? (parsed as TranscriptRecord)
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -144,8 +95,65 @@ export function rowsInRejectedTurns(
     if (record.action === 'synced' || record.chat !== sessionId) return false;
     const writtenAt = Date.parse(record.ts);
     if (Number.isNaN(writtenAt)) return false;
-    return windows.some(
-      (window) => writtenAt >= window.start && writtenAt < window.end,
-    );
+    return isInsideAnyWindow(writtenAt, windows);
   });
+}
+
+/**
+ * Whether a `user` record is a prompt the person typed. A meta record, a task notification, and
+ * a compaction summary are inserted by the harness and continue the turn already running, and a
+ * `tool_result` is the harness answering the assistant, never a new turn.
+ */
+function isHumanPrompt(record: TranscriptRecord): boolean {
+  if (record.type !== 'user' || record.isMeta === true) return false;
+  if (record.isCompactSummary === true) return false;
+  if (record.origin?.kind === 'task-notification') return false;
+  const content = record.message?.content;
+  if (typeof content === 'string') return true;
+  if (!Array.isArray(content)) return false;
+  return !content.some(
+    (block) => (block as ContentBlock)?.type === 'tool_result',
+  );
+}
+
+/** The text a `tool_result` block carries, whether stored as a string or as text blocks. */
+function toolResultText(block: ContentBlock): string {
+  if (typeof block.content === 'string') return block.content;
+  if (!Array.isArray(block.content)) return '';
+  const first = (block.content as ContentBlock[])[0];
+  return typeof first?.text === 'string' ? first.text : '';
+}
+
+function isUserRejection(record: TranscriptRecord): boolean {
+  if (record.type !== 'user') return false;
+  if (record.toolDenialKind === USER_REJECTED_DENIAL_KIND) return true;
+  const content = record.message?.content;
+  if (!Array.isArray(content)) return false;
+  return (content as ContentBlock[]).some(
+    (block) =>
+      block?.type === 'tool_result' &&
+      toolResultText(block).startsWith(USER_REJECTION_TEXT),
+  );
+}
+
+function parseRecord(line: string): TranscriptRecord | null {
+  if (!line.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(line);
+    return typeof parsed === 'object' && parsed !== null
+      ? (parsed as TranscriptRecord)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function isInsideAnyWindow(
+  writtenAt: number,
+  windows: readonly TurnWindow[],
+): boolean {
+  for (const window of windows) {
+    if (writtenAt >= window.start && writtenAt < window.end) return true;
+  }
+  return false;
 }

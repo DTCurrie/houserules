@@ -19,6 +19,9 @@ const WORKFLOW = join(
 const TRANSCRIPT_CONDITION = 'inputs.upload-transcripts';
 const TRANSCRIPT_STEP_COUNT = 4;
 
+const armSteps = stepsOf(jobText(readFileSync(WORKFLOW, 'utf8'), 'arm'));
+const transcriptSteps = armSteps.filter(handlesTranscripts);
+
 /**
  * The text of one job under `jobs:`, from its two-space key line to the next job's.
  */
@@ -61,9 +64,6 @@ function handlesTranscripts(step: string): boolean {
     (step.includes('upload-artifact') && step.includes('transcripts'))
   );
 }
-
-const armSteps = stepsOf(jobText(readFileSync(WORKFLOW, 'utf8'), 'arm'));
-const transcriptSteps = armSteps.filter(handlesTranscripts);
 
 describe('eval-probes workflow arm job', () => {
   it('finds the scrub, archive, encrypt, and upload transcript steps', () => {

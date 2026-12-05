@@ -48,6 +48,18 @@ const PROFILE_REMOVE_RETRIES = 10;
 const PROFILE_REMOVE_RETRY_MS = 50;
 const NAVIGATE_SETTLE_MS = 600;
 
+/**
+ * Chrome on Linux forks helpers (zygote, renderers, crashpad) that outlive a signal to the main
+ * process and keep writing to the profile. On POSIX it is spawned as a process-group leader, so
+ * a negative pid reaches every helper. Windows has no process groups, so it signals the main
+ * process only.
+ */
+const SIGNALS_PROCESS_GROUP = process.platform !== 'win32';
+
+/** Every Chrome this process spawned and has not yet closed, with the profile it owns. */
+const liveChromes = new Map<ChildProcess, string>();
+let hasRegisteredExitHandlers = false;
+
 /** An evaluated expression's value, or the reason it could not be produced. */
 export type SessionResult<TValue> =
   { ok: true; value: TValue } | { ok: false; error: string };
@@ -61,71 +73,6 @@ export interface RenderSession {
   screenshot: () => Promise<SessionResult<Buffer>>;
   /** Always safe to call, including after a failed launch. */
   close: () => Promise<void>;
-}
-
-/**
- * The Chrome executable this machine has, or undefined. Checked with `accessSync` rather than
- * `existsSync` so a path that exists but is not executable is treated as absent.
- */
-export function discoverChrome(): string | undefined {
-  const fromEnvironment = process.env.CHROME_PATH;
-  const candidates = fromEnvironment
-    ? [fromEnvironment, ...CHROME_CANDIDATES]
-    : CHROME_CANDIDATES;
-  for (const candidate of candidates) {
-    try {
-      accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
-}
-
-function wait(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
-/**
- * Reads the port Chrome actually bound out of the `DevToolsActivePort` file it writes into the
- * profile directory on startup.
- *
- * Asking for port 0 and reading back what was chosen is what keeps two sessions from colliding.
- * A fixed port made this flaky under any concurrency, since the second Chrome cannot bind it, and
- * made it briefly dangerous: a stale Chrome still holding the port would answer the poll, and the
- * session would drive somebody else's browser.
- */
-async function waitForBoundPort(
-  profileDir: string,
-): Promise<number | undefined> {
-  const portFile = join(profileDir, 'DevToolsActivePort');
-  for (let attempt = 0; attempt < LAUNCH_POLL_ATTEMPTS; attempt += 1) {
-    try {
-      const [port] = readFileSync(portFile, 'utf8').split('\n');
-      const parsed = Number.parseInt(port ?? '', 10);
-      if (Number.isInteger(parsed) && parsed > 0) return parsed;
-    } catch {
-      // Chrome has not written the file yet.
-    }
-    await wait(LAUNCH_POLL_INTERVAL_MS);
-  }
-  return undefined;
-}
-
-/** Polls the debugging endpoint until Chrome answers with a browser websocket URL. */
-async function waitForDebuggerUrl(port: number): Promise<string | undefined> {
-  for (let attempt = 0; attempt < LAUNCH_POLL_ATTEMPTS; attempt += 1) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/json/version`);
-      const info = (await response.json()) as { webSocketDebuggerUrl?: string };
-      if (info.webSocketDebuggerUrl) return info.webSocketDebuggerUrl;
-    } catch {
-      // Chrome is not listening yet.
-    }
-    await wait(LAUNCH_POLL_INTERVAL_MS);
-  }
-  return undefined;
 }
 
 interface Connection {
@@ -150,54 +97,32 @@ interface CdpReply {
   result?: Record<string, unknown>;
 }
 
-/** The calls awaiting a reply, each bounded by {@link SEND_TIMEOUT_MS}. */
-function createPendingCalls() {
-  const calls = new Map<number, PendingCall>();
-  let nextId = 0;
+/** Everything a launched session needs to tear down, held together so `close` is total. */
+interface Launched {
+  chrome: ChildProcess;
+  connection: Connection;
+  sessionId: string;
+  profileDir: string;
+}
 
-  function take(id: number): PendingCall | undefined {
-    const call = calls.get(id);
-    if (!call) return undefined;
-    calls.delete(id);
-    clearTimeout(call.timer);
-    return call;
+/**
+ * The Chrome executable this machine has, or undefined. Checked with `accessSync` rather than
+ * `existsSync` so a path that exists but is not executable is treated as absent.
+ */
+export function discoverChrome(): string | undefined {
+  const fromEnvironment = process.env.CHROME_PATH;
+  const candidates = fromEnvironment
+    ? [fromEnvironment, ...CHROME_CANDIDATES]
+    : CHROME_CANDIDATES;
+  for (const candidate of candidates) {
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      continue;
+    }
   }
-
-  return {
-    /** Registers a call and returns its id. The call rejects itself once the bound passes. */
-    register(method: string, settle: Pick<PendingCall, 'resolve' | 'reject'>) {
-      nextId += 1;
-      const id = nextId;
-      const timer = setTimeout(() => {
-        calls.delete(id);
-        settle.reject(
-          new Error(
-            `Chrome did not answer ${method} within ${SEND_TIMEOUT_MS} ms`,
-          ),
-        );
-      }, SEND_TIMEOUT_MS);
-      calls.set(id, { method, timer, ...settle });
-      return id;
-    },
-    take,
-    /** Settles a reply. One whose call already timed out has no entry and is dropped. */
-    answer(reply: CdpReply) {
-      const call = reply.id === undefined ? undefined : take(reply.id);
-      if (!call) return;
-      if (reply.error) call.reject(new Error(reply.error.message));
-      else call.resolve(reply.result ?? {});
-    },
-    rejectAll() {
-      for (const id of [...calls.keys()]) {
-        const call = take(id);
-        call?.reject(
-          new Error(
-            `the Chrome debugging socket closed before ${call.method} answered`,
-          ),
-        );
-      }
-    },
-  };
+  return undefined;
 }
 
 /**
@@ -222,7 +147,7 @@ export function connect(url: string): Promise<Connection> {
     });
     socket.addEventListener('open', () => {
       resolve({
-        send(method, params = {}, sessionId) {
+        send: (method, params = {}, sessionId) => {
           return new Promise((resolveSend, rejectSend) => {
             if (isSocketClosed) {
               rejectSend(
@@ -248,184 +173,6 @@ export function connect(url: string): Promise<Connection> {
       });
     });
   });
-}
-
-/**
- * Resolves once the child has actually exited, or after {@link EXIT_WAIT_MS} either way.
- *
- * `kill()` only sends the signal. Chrome still holds files open in its profile directory for a
- * moment afterward, and deleting it in that window fails intermittently with `ENOTEMPTY`.
- */
-function processExited(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null)
-    return Promise.resolve();
-  return new Promise((resolve) => {
-    function done() {
-      clearTimeout(timer);
-      resolve();
-    }
-    const timer = setTimeout(done, EXIT_WAIT_MS);
-    child.once('exit', done);
-  });
-}
-
-/**
- * Deletes the temp profile, retrying on the transient errors a just-killed Chrome produces.
- * Never throws: a leaked temp directory is not worth failing a design check over.
- */
-function removeProfileDir(profileDir: string): void {
-  try {
-    rmSync(profileDir, {
-      recursive: true,
-      force: true,
-      maxRetries: PROFILE_REMOVE_RETRIES,
-      retryDelay: PROFILE_REMOVE_RETRY_MS,
-    });
-  } catch {
-    // The OS reclaims the temp directory eventually.
-  }
-}
-
-/**
- * Chrome on Linux forks helpers (zygote, renderers, crashpad) that outlive a signal to the main
- * process and keep writing to the profile. On POSIX it is spawned as a process-group leader, so
- * a negative pid reaches every helper. Windows has no process groups, so it signals the main
- * process only.
- */
-const SIGNALS_PROCESS_GROUP = process.platform !== 'win32';
-
-/** Signals Chrome and, on POSIX, every helper process it forked. */
-function killChrome(chrome: ChildProcess, signal: NodeJS.Signals): void {
-  if (SIGNALS_PROCESS_GROUP && chrome.pid !== undefined) {
-    try {
-      process.kill(-chrome.pid, signal);
-      return;
-    } catch {
-      // The group is already gone, or never formed. Fall through to the main process.
-    }
-  }
-  chrome.kill(signal);
-}
-
-/** Every Chrome this process spawned and has not yet closed, with the profile it owns. */
-const liveChromes = new Map<ChildProcess, string>();
-let hasRegisteredExitHandlers = false;
-
-/**
- * Kills each surviving Chrome and deletes its profile. Synchronous because an `exit` handler
- * cannot await. SIGKILL, since there is no time to wait on a graceful shutdown.
- */
-function reapLiveChromes(): void {
-  for (const [chrome, profileDir] of liveChromes) {
-    killChrome(chrome, 'SIGKILL');
-    removeProfileDir(profileDir);
-  }
-  liveChromes.clear();
-}
-
-/**
- * Reaps on a signal, then lets the process die by it. A listener suppresses the default action,
- * so once ours is removed the signal is re-raised. A host that has its own listener is left to
- * decide for itself.
- */
-function reapThenTerminate(signal: 'SIGINT' | 'SIGTERM'): void {
-  reapLiveChromes();
-  const hasHostListener = process.listenerCount(signal) > 1;
-  if (hasHostListener) return;
-  process.removeListener(signal, reapThenTerminate);
-  process.kill(process.pid, signal);
-}
-
-function registerExitHandlersOnce(): void {
-  if (hasRegisteredExitHandlers) return;
-  hasRegisteredExitHandlers = true;
-  process.on('exit', reapLiveChromes);
-  process.on('SIGINT', reapThenTerminate);
-  process.on('SIGTERM', reapThenTerminate);
-}
-
-/** Everything a launched session needs to tear down, held together so `close` is total. */
-interface Launched {
-  chrome: ChildProcess;
-  connection: Connection;
-  sessionId: string;
-  profileDir: string;
-}
-
-async function attachPage(connection: Connection): Promise<string> {
-  const created = (await connection.send('Target.createTarget', {
-    url: 'about:blank',
-  })) as { targetId: string };
-  const attached = (await connection.send('Target.attachToTarget', {
-    targetId: created.targetId,
-    flatten: true,
-  })) as { sessionId: string };
-  return attached.sessionId;
-}
-
-function buildSession(launched: Launched): RenderSession {
-  const { chrome, connection, sessionId, profileDir } = launched;
-  let closed = false;
-
-  async function guard<TValue>(
-    run: () => Promise<TValue>,
-  ): Promise<SessionResult<TValue>> {
-    try {
-      return { ok: true, value: await run() };
-    } catch (error) {
-      return { ok: false, error: (error as Error).message };
-    }
-  }
-
-  return {
-    navigate(url) {
-      return guard(async () => {
-        await connection.send('Page.navigate', { url }, sessionId);
-        // Page.loadEventFired would be tighter, but it needs an event listener the flat
-        // session does not expose here. A settle delay keeps this dependency-free.
-        await wait(NAVIGATE_SETTLE_MS);
-      });
-    },
-    evaluate<TValue>(expression: string) {
-      return guard(async () => {
-        const evaluated = (await connection.send(
-          'Runtime.evaluate',
-          { expression, returnByValue: true, awaitPromise: true },
-          sessionId,
-        )) as {
-          result?: { value?: TValue };
-          exceptionDetails?: { text: string };
-        };
-        if (evaluated.exceptionDetails) {
-          throw new Error(evaluated.exceptionDetails.text);
-        }
-        return evaluated.result?.value as TValue;
-      });
-    },
-    screenshot() {
-      return guard(async () => {
-        const captured = (await connection.send(
-          'Page.captureScreenshot',
-          { format: 'png' },
-          sessionId,
-        )) as { data: string };
-        return Buffer.from(captured.data, 'base64');
-      });
-    },
-    async close() {
-      if (closed) return;
-      closed = true;
-      liveChromes.delete(chrome);
-      try {
-        connection.close();
-      } catch {
-        // The socket may already be gone.
-      }
-      killChrome(chrome, 'SIGTERM');
-      await processExited(chrome);
-      removeProfileDir(profileDir);
-    },
-  };
 }
 
 /**
@@ -534,4 +281,260 @@ export async function launchSession(
   } catch (error) {
     return await abandon((error as Error).message);
   }
+}
+
+function wait(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+/**
+ * Reads the port Chrome actually bound out of the `DevToolsActivePort` file it writes into the
+ * profile directory on startup.
+ *
+ * Asking for port 0 and reading back what was chosen is what keeps two sessions from colliding.
+ * A fixed port made this flaky under any concurrency, since the second Chrome cannot bind it, and
+ * made it briefly dangerous: a stale Chrome still holding the port would answer the poll, and the
+ * session would drive somebody else's browser.
+ */
+async function waitForBoundPort(
+  profileDir: string,
+): Promise<number | undefined> {
+  const portFile = join(profileDir, 'DevToolsActivePort');
+  for (let attempt = 0; attempt < LAUNCH_POLL_ATTEMPTS; attempt += 1) {
+    try {
+      const [port] = readFileSync(portFile, 'utf8').split('\n');
+      const parsed = Number.parseInt(port ?? '', 10);
+      if (Number.isInteger(parsed) && parsed > 0) return parsed;
+    } catch {
+      // Chrome has not written the file yet.
+    }
+    await wait(LAUNCH_POLL_INTERVAL_MS);
+  }
+  return undefined;
+}
+
+/** Polls the debugging endpoint until Chrome answers with a browser websocket URL. */
+async function waitForDebuggerUrl(port: number): Promise<string | undefined> {
+  for (let attempt = 0; attempt < LAUNCH_POLL_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/json/version`);
+      const info = (await response.json()) as { webSocketDebuggerUrl?: string };
+      if (info.webSocketDebuggerUrl) return info.webSocketDebuggerUrl;
+    } catch {
+      // Chrome is not listening yet.
+    }
+    await wait(LAUNCH_POLL_INTERVAL_MS);
+  }
+  return undefined;
+}
+
+/** The calls awaiting a reply, each bounded by {@link SEND_TIMEOUT_MS}. */
+function createPendingCalls() {
+  const calls = new Map<number, PendingCall>();
+  let nextId = 0;
+
+  function take(id: number): PendingCall | undefined {
+    const call = calls.get(id);
+    if (!call) return undefined;
+    calls.delete(id);
+    clearTimeout(call.timer);
+    return call;
+  }
+
+  return {
+    /** Registers a call and returns its id. The call rejects itself once the bound passes. */
+    register: (
+      method: string,
+      settle: Pick<PendingCall, 'resolve' | 'reject'>,
+    ) => {
+      nextId += 1;
+      const id = nextId;
+      const timer = setTimeout(() => {
+        calls.delete(id);
+        settle.reject(
+          new Error(
+            `Chrome did not answer ${method} within ${SEND_TIMEOUT_MS} ms`,
+          ),
+        );
+      }, SEND_TIMEOUT_MS);
+      calls.set(id, { method, timer, ...settle });
+      return id;
+    },
+    take,
+    /** Settles a reply. One whose call already timed out has no entry and is dropped. */
+    answer: (reply: CdpReply) => {
+      const call = reply.id === undefined ? undefined : take(reply.id);
+      if (!call) return;
+      if (reply.error) call.reject(new Error(reply.error.message));
+      else call.resolve(reply.result ?? {});
+    },
+    rejectAll: () => {
+      for (const id of [...calls.keys()]) {
+        const call = take(id);
+        call?.reject(
+          new Error(
+            `the Chrome debugging socket closed before ${call.method} answered`,
+          ),
+        );
+      }
+    },
+  };
+}
+
+/**
+ * Resolves once the child has actually exited, or after {@link EXIT_WAIT_MS} either way.
+ *
+ * `kill()` only sends the signal. Chrome still holds files open in its profile directory for a
+ * moment afterward, and deleting it in that window fails intermittently with `ENOTEMPTY`.
+ */
+function processExited(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null)
+    return Promise.resolve();
+  return new Promise((resolve) => {
+    function done() {
+      clearTimeout(timer);
+      resolve();
+    }
+    const timer = setTimeout(done, EXIT_WAIT_MS);
+    child.once('exit', done);
+  });
+}
+
+/**
+ * Deletes the temp profile, retrying on the transient errors a just-killed Chrome produces.
+ * Never throws: a leaked temp directory is not worth failing a design check over.
+ */
+function removeProfileDir(profileDir: string): void {
+  try {
+    rmSync(profileDir, {
+      recursive: true,
+      force: true,
+      maxRetries: PROFILE_REMOVE_RETRIES,
+      retryDelay: PROFILE_REMOVE_RETRY_MS,
+    });
+  } catch {
+    // The OS reclaims the temp directory eventually.
+  }
+}
+
+/** Signals Chrome and, on POSIX, every helper process it forked. */
+function killChrome(chrome: ChildProcess, signal: NodeJS.Signals): void {
+  if (SIGNALS_PROCESS_GROUP && chrome.pid !== undefined) {
+    try {
+      process.kill(-chrome.pid, signal);
+      return;
+    } catch {
+      // The group is already gone, or never formed. Fall through to the main process.
+    }
+  }
+  chrome.kill(signal);
+}
+
+/**
+ * Kills each surviving Chrome and deletes its profile. Synchronous because an `exit` handler
+ * cannot await. SIGKILL, since there is no time to wait on a graceful shutdown.
+ */
+function reapLiveChromes(): void {
+  for (const [chrome, profileDir] of liveChromes) {
+    killChrome(chrome, 'SIGKILL');
+    removeProfileDir(profileDir);
+  }
+  liveChromes.clear();
+}
+
+/**
+ * Reaps on a signal, then lets the process die by it. A listener suppresses the default action,
+ * so once ours is removed the signal is re-raised. A host that has its own listener is left to
+ * decide for itself.
+ */
+function reapThenTerminate(signal: 'SIGINT' | 'SIGTERM'): void {
+  reapLiveChromes();
+  const hasHostListener = process.listenerCount(signal) > 1;
+  if (hasHostListener) return;
+  process.removeListener(signal, reapThenTerminate);
+  process.kill(process.pid, signal);
+}
+
+function registerExitHandlersOnce(): void {
+  if (hasRegisteredExitHandlers) return;
+  hasRegisteredExitHandlers = true;
+  process.on('exit', reapLiveChromes);
+  process.on('SIGINT', reapThenTerminate);
+  process.on('SIGTERM', reapThenTerminate);
+}
+
+async function attachPage(connection: Connection): Promise<string> {
+  const created = (await connection.send('Target.createTarget', {
+    url: 'about:blank',
+  })) as { targetId: string };
+  const attached = (await connection.send('Target.attachToTarget', {
+    targetId: created.targetId,
+    flatten: true,
+  })) as { sessionId: string };
+  return attached.sessionId;
+}
+
+function buildSession(launched: Launched): RenderSession {
+  const { chrome, connection, sessionId, profileDir } = launched;
+  let closed = false;
+
+  async function guard<TValue>(
+    run: () => Promise<TValue>,
+  ): Promise<SessionResult<TValue>> {
+    try {
+      return { ok: true, value: await run() };
+    } catch (error) {
+      return { ok: false, error: (error as Error).message };
+    }
+  }
+
+  return {
+    navigate: (url) => {
+      return guard(async () => {
+        await connection.send('Page.navigate', { url }, sessionId);
+        // Page.loadEventFired would be tighter, but it needs an event listener the flat
+        // session does not expose here. A settle delay keeps this dependency-free.
+        await wait(NAVIGATE_SETTLE_MS);
+      });
+    },
+    evaluate: <TValue,>(expression: string) => {
+      return guard(async () => {
+        const evaluated = (await connection.send(
+          'Runtime.evaluate',
+          { expression, returnByValue: true, awaitPromise: true },
+          sessionId,
+        )) as {
+          result?: { value?: TValue };
+          exceptionDetails?: { text: string };
+        };
+        if (evaluated.exceptionDetails) {
+          throw new Error(evaluated.exceptionDetails.text);
+        }
+        return evaluated.result?.value as TValue;
+      });
+    },
+    screenshot: () => {
+      return guard(async () => {
+        const captured = (await connection.send(
+          'Page.captureScreenshot',
+          { format: 'png' },
+          sessionId,
+        )) as { data: string };
+        return Buffer.from(captured.data, 'base64');
+      });
+    },
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      liveChromes.delete(chrome);
+      try {
+        connection.close();
+      } catch {
+        // The socket may already be gone.
+      }
+      killChrome(chrome, 'SIGTERM');
+      await processExited(chrome);
+      removeProfileDir(profileDir);
+    },
+  };
 }

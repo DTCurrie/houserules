@@ -7,10 +7,6 @@ import { applyPrepareScript, planPrepareScript } from '../prepare-script.js';
 
 let root: string;
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'prepare-script-'));
-});
-
 function writePackage(text: string): void {
   writeFileSync(join(root, 'package.json'), text);
 }
@@ -22,6 +18,10 @@ function readPackage(): string {
 function planAndApply(): boolean {
   return applyPrepareScript(root, planPrepareScript(root));
 }
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'prepare-script-'));
+});
 
 describe('planPrepareScript', () => {
   it('reports absent when there is no package.json', () => {

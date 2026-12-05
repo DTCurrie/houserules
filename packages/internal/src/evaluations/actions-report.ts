@@ -20,6 +20,15 @@ import { armSessionDir } from './layout.ts';
 import { isObject, loadSample } from './orchestrate-report.ts';
 import type { SampleArtifacts } from './orchestrate-report.ts';
 
+const EXIT_USAGE = 2;
+/** The `valid` cell for each record value. Anything else, null for a dry run, reads `dry run`. */
+const VALID_TEXT: Readonly<Record<string, string>> = {
+  true: 'yes',
+  false: 'no',
+};
+
+const TIE_NOTE = 'A wall-time gap under 10% across runners reads as a tie.';
+
 type RunMode = 'paid' | 'dry-run';
 
 /** What the `record` command takes from its flags. */
@@ -50,6 +59,28 @@ interface ArmRecord extends TableRecord {
   exitCode: number;
 }
 
+/**
+ * The Markdown table and the tie note for a set of records, sorted by arm then sample.
+ */
+export function buildTable(records: TableRecord[]): string {
+  const sorted = [...records].sort(compareRecords);
+  function validText(valid: boolean | null) {
+    return VALID_TEXT[String(valid)] ?? 'dry run';
+  }
+  function costText(cost: number | null) {
+    return typeof cost === 'number' ? `$${cost.toFixed(2)}` : 'n/a';
+  }
+  const lines = [
+    '| arm | sample | valid | cost | wall s | runner image |',
+    '| --- | --- | --- | --- | --- | --- |',
+    ...sorted.map(
+      (record) =>
+        `| ${record.arm} | ${record.sample} | ${validText(record.valid)} | ${costText(record.costUsd)} | ${Number(record.wallSeconds).toFixed(1)} | ${record.runnerImage} |`,
+    ),
+  ];
+  return `${lines.join('\n')}\n\n${TIE_NOTE}\n`;
+}
+
 function isTableRecord(value: unknown): value is TableRecord {
   if (!isObject(value)) return false;
   const { arm, sample, valid, costUsd, wallSeconds, runnerImage } = value;
@@ -67,14 +98,6 @@ function isTableRecord(value: unknown): value is TableRecord {
 function errorCode(error: unknown): unknown {
   return isObject(error) ? error['code'] : undefined;
 }
-const EXIT_USAGE = 2;
-/** The `valid` cell for each record value. Anything else, null for a dry run, reads `dry run`. */
-const VALID_TEXT: Readonly<Record<string, string>> = {
-  true: 'yes',
-  false: 'no',
-};
-
-const TIE_NOTE = 'A wall-time gap under 10% across runners reads as a tie.';
 
 class UsageError extends Error {}
 
@@ -179,28 +202,6 @@ function buildRecord(options: RecordOptions): ArmRecord {
 function compareRecords(left: TableRecord, right: TableRecord): number {
   if (left.arm !== right.arm) return left.arm < right.arm ? -1 : 1;
   return left.sample - right.sample;
-}
-
-/**
- * The Markdown table and the tie note for a set of records, sorted by arm then sample.
- */
-export function buildTable(records: TableRecord[]): string {
-  const sorted = [...records].sort(compareRecords);
-  function validText(valid: boolean | null) {
-    return VALID_TEXT[String(valid)] ?? 'dry run';
-  }
-  function costText(cost: number | null) {
-    return typeof cost === 'number' ? `$${cost.toFixed(2)}` : 'n/a';
-  }
-  const lines = [
-    '| arm | sample | valid | cost | wall s | runner image |',
-    '| --- | --- | --- | --- | --- | --- |',
-    ...sorted.map(
-      (record) =>
-        `| ${record.arm} | ${record.sample} | ${validText(record.valid)} | ${costText(record.costUsd)} | ${Number(record.wallSeconds).toFixed(1)} | ${record.runnerImage} |`,
-    ),
-  ];
-  return `${lines.join('\n')}\n\n${TIE_NOTE}\n`;
 }
 
 function collectRecords(dir: string): TableRecord[] {

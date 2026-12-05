@@ -56,6 +56,70 @@ export function pendingEntryIds(queue: readonly PushOp[]): Set<string> {
   return new Set(queue.map((op) => op.entryId));
 }
 
+export function compactBacklog(
+  records: readonly LedgerRecord[],
+  pending: ReadonlySet<string>,
+  index: readonly LedgerEntry[] = [],
+): CompactionResult {
+  const onBoard = new Set(index.map((entry) => entry.id));
+
+  return compactLedger(records, foldBacklog(records, index), (id, state) =>
+    backlogEntrySurvives(id, state, pending, onBoard),
+  );
+}
+
+/**
+ * No decisions counterpart to {@link isRemovedBeforeSync}, because a decision is never terminal.
+ * It has no `remove`, and `markSupersededOps` resolves supersede targets out of the same fold, so
+ * an entry that emits nothing itself can still be named by a later flip.
+ */
+export function compactDecisions(
+  records: readonly LedgerRecord[],
+  pending: ReadonlySet<string>,
+  index: readonly LedgerEntry[] = [],
+): CompactionResult {
+  const onBoard = new Set(index.map((entry) => entry.id));
+
+  return compactLedger(
+    records,
+    foldDecisions(records, index),
+    (id) => pending.has(id) || !onBoard.has(id),
+  );
+}
+
+/** One line per ledger, for `compact` and for the tail of a push that compacted something. */
+export function describeCompaction(
+  kind: string,
+  before: number,
+  result: CompactionResult,
+): string {
+  const after = result.records.length;
+  return (
+    `${kind}: ${before} records -> ${after} ` +
+    `(${result.dropped.length} finished and dropped, ` +
+    `${result.kept.length} still queued)`
+  );
+}
+
+/** One JSONL line per record, which is the form the ledger is stored in. */
+export function serializeLedger(records: readonly LedgerRecord[]): string {
+  return records.map((record) => JSON.stringify(record) + '\n').join('');
+}
+
+/**
+ * Whether rewriting the ledger with these records would change a byte.
+ *
+ * Compares the serialized form rather than the counts, so a run that drops nothing writes nothing.
+ * Counting differently would rewrite the ledger on every push forever, which is the same shape of
+ * bug as a `synced` record that never suppresses its own op.
+ */
+export function compactionIsNoop(
+  before: readonly LedgerRecord[],
+  result: CompactionResult,
+): boolean {
+  return serializeLedger(before) === serializeLedger(result.records);
+}
+
 function recordsFor(
   records: readonly LedgerRecord[],
   id: string,
@@ -121,68 +185,4 @@ function backlogEntrySurvives(
   if (pending.has(id)) return true;
   if (isRemovedBeforeSync(state)) return false;
   return !onBoard.has(id);
-}
-
-export function compactBacklog(
-  records: readonly LedgerRecord[],
-  pending: ReadonlySet<string>,
-  index: readonly LedgerEntry[] = [],
-): CompactionResult {
-  const onBoard = new Set(index.map((entry) => entry.id));
-
-  return compactLedger(records, foldBacklog(records, index), (id, state) =>
-    backlogEntrySurvives(id, state, pending, onBoard),
-  );
-}
-
-/**
- * No decisions counterpart to {@link isRemovedBeforeSync}, because a decision is never terminal.
- * It has no `remove`, and `markSupersededOps` resolves supersede targets out of the same fold, so
- * an entry that emits nothing itself can still be named by a later flip.
- */
-export function compactDecisions(
-  records: readonly LedgerRecord[],
-  pending: ReadonlySet<string>,
-  index: readonly LedgerEntry[] = [],
-): CompactionResult {
-  const onBoard = new Set(index.map((entry) => entry.id));
-
-  return compactLedger(
-    records,
-    foldDecisions(records, index),
-    (id) => pending.has(id) || !onBoard.has(id),
-  );
-}
-
-/** One line per ledger, for `compact` and for the tail of a push that compacted something. */
-export function describeCompaction(
-  kind: string,
-  before: number,
-  result: CompactionResult,
-): string {
-  const after = result.records.length;
-  return (
-    `${kind}: ${before} records -> ${after} ` +
-    `(${result.dropped.length} finished and dropped, ` +
-    `${result.kept.length} still queued)`
-  );
-}
-
-/** One JSONL line per record, which is the form the ledger is stored in. */
-export function serializeLedger(records: readonly LedgerRecord[]): string {
-  return records.map((record) => JSON.stringify(record) + '\n').join('');
-}
-
-/**
- * Whether rewriting the ledger with these records would change a byte.
- *
- * Compares the serialized form rather than the counts, so a run that drops nothing writes nothing.
- * Counting differently would rewrite the ledger on every push forever, which is the same shape of
- * bug as a `synced` record that never suppresses its own op.
- */
-export function compactionIsNoop(
-  before: readonly LedgerRecord[],
-  result: CompactionResult,
-): boolean {
-  return serializeLedger(before) === serializeLedger(result.records);
 }

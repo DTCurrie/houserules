@@ -15,9 +15,6 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT = fileURLToPath(new URL('../scrub.ts', import.meta.url));
 const KEY = 'sk-test-0123456789';
 const temps: string[] = [];
-after(() => {
-  for (const dir of temps) rmSync(dir, { recursive: true, force: true });
-});
 
 function scrub(dir: string, key: string) {
   return spawnSync(process.execPath, [SCRIPT, dir], {
@@ -25,6 +22,9 @@ function scrub(dir: string, key: string) {
     env: { ...process.env, EVAL_SCRUB_KEY: key },
   });
 }
+after(() => {
+  for (const dir of temps) rmSync(dir, { recursive: true, force: true });
+});
 
 describe('scrub', () => {
   test('replaces the key at any depth, leaves clean files alone, prints the count', () => {

@@ -39,12 +39,16 @@ export interface ThemeEntryCss {
   alternates: string[];
 }
 
-function shapeGuardMessage(member: string, version: string): string {
-  return (
-    `Tailwind ${version}'s loaded design system has no ${member}. This plugin's ` +
-    `\`__unstable__loadDesignSystem\` shape guard has fallen out of date with a Tailwind release. ` +
-    `The documented fallback is the public \`compile(css).build(candidates)\` API.`
-  );
+/** One candidate entry that did not compile, with the message {@link loadDesignSystem} returned for it. */
+export interface SkippedCandidate {
+  path: string;
+  error: string;
+}
+
+export interface FirstCompilingDesignSystem {
+  system: LoadedDesignSystem;
+  /** The candidates tried before `system.entryCssPath`, each with why it failed, in the order tried. */
+  skipped: SkippedCandidate[];
 }
 
 interface UnstableModule {
@@ -60,36 +64,13 @@ interface UnstableModule {
   ) => Promise<unknown>;
 }
 
-function hasLoadDesignSystem(value: unknown): value is UnstableModule {
-  return (
-    isRecord(value) && typeof value.__unstable__loadDesignSystem === 'function'
-  );
-}
-
-function validateDesignSystemShape(
-  value: unknown,
-  version: string,
-): string | undefined {
-  if (!isRecord(value))
-    return shapeGuardMessage('a design system object', version);
-
-  const theme = value.theme;
-  if (!isRecord(theme)) return shapeGuardMessage('theme', version);
-  if (typeof theme.size !== 'number')
-    return shapeGuardMessage('theme.size', version);
-  if (typeof theme.get !== 'function')
-    return shapeGuardMessage('theme.get', version);
-  if (typeof theme.getOptions !== 'function') {
-    return shapeGuardMessage('theme.getOptions', version);
-  }
-  if (typeof theme.namespace !== 'function') {
-    return shapeGuardMessage('theme.namespace', version);
-  }
-  if (typeof value.candidatesToCss !== 'function') {
-    return shapeGuardMessage('candidatesToCss', version);
-  }
-
-  return undefined;
+interface ImportedTailwindModule {
+  packageInfo: {
+    directory: string;
+    entryModuleUrl: string;
+    version: string;
+  };
+  module: UnstableModule;
 }
 
 /**
@@ -131,6 +112,115 @@ export function findThemeEntryCss(
   }
 
   return { ok: true, value: { path, alternates } };
+}
+
+/**
+ * Loads the host repo's own resolved Tailwind design system: the compiled theme plus a
+ * candidate-to-CSS checker, both backed by the repo's real `@theme` block and utilities.
+ *
+ * Every failure path, a missing package, an unreadable stylesheet, a compile error, or an
+ * unexpected Tailwind shape, returns `{ ok: false, error }` naming the fix. Nothing here throws.
+ */
+export async function loadDesignSystem(
+  root: string,
+  entryCssPath: string,
+): Promise<TailwindResult<LoadedDesignSystem>> {
+  const tailwind = await resolveAndImportTailwind(root);
+  if (!tailwind.ok) return tailwind;
+
+  return compileWithTailwind(entryCssPath, tailwind.value);
+}
+
+/** True when `key` was declared by the repo's own `@theme` block, not Tailwind's default palette. */
+export function isRepoDefinedThemeKey(
+  theme: TailwindTheme,
+  key: string,
+): boolean {
+  return (theme.getOptions(key) & THEME_OPTION_DEFAULT) === 0;
+}
+
+/**
+ * Compiles `candidatePaths` in order through {@link loadDesignSystem} and returns the first
+ * that loads, with every earlier failure recorded as `skipped`. Walks no directories: the
+ * caller passes the full candidate list, per the composition-root split.
+ *
+ * The host `tailwindcss` package is resolved once, before the loop, so a missing install is
+ * reported once with its install hint rather than once per candidate. When every candidate
+ * fails, the `error` lists each path with its own message, one per line, so a caller can
+ * name them all instead of the first.
+ */
+export async function loadFirstCompilingDesignSystem(
+  root: string,
+  candidatePaths: string[],
+): Promise<TailwindResult<FirstCompilingDesignSystem>> {
+  if (candidatePaths.length === 0) {
+    return {
+      ok: false,
+      error: 'No candidate stylesheet was given to try.',
+    };
+  }
+
+  const tailwind = await resolveAndImportTailwind(root);
+  if (!tailwind.ok) return tailwind;
+
+  const skipped: SkippedCandidate[] = [];
+  for (const path of candidatePaths) {
+    const result = await compileWithTailwind(path, tailwind.value);
+    if (result.ok)
+      return { ok: true, value: { system: result.value, skipped } };
+    skipped.push({ path, error: result.error });
+  }
+
+  const lines = skipped.map(
+    (candidate) => `  ${candidate.path}: ${candidate.error}`,
+  );
+  return {
+    ok: false,
+    error: [
+      `${skipped.length} candidate stylesheet(s) were tried against Tailwind ${tailwind.value.packageInfo.version} and none compiled:`,
+      ...lines,
+    ].join('\n'),
+  };
+}
+
+function shapeGuardMessage(member: string, version: string): string {
+  return (
+    `Tailwind ${version}'s loaded design system has no ${member}. This plugin's ` +
+    `\`__unstable__loadDesignSystem\` shape guard has fallen out of date with a Tailwind release. ` +
+    `The documented fallback is the public \`compile(css).build(candidates)\` API.`
+  );
+}
+
+function hasLoadDesignSystem(value: unknown): value is UnstableModule {
+  return (
+    isRecord(value) && typeof value.__unstable__loadDesignSystem === 'function'
+  );
+}
+
+function validateDesignSystemShape(
+  value: unknown,
+  version: string,
+): string | undefined {
+  if (!isRecord(value))
+    return shapeGuardMessage('a design system object', version);
+
+  const theme = value.theme;
+  if (!isRecord(theme)) return shapeGuardMessage('theme', version);
+  if (typeof theme.size !== 'number')
+    return shapeGuardMessage('theme.size', version);
+  if (typeof theme.get !== 'function')
+    return shapeGuardMessage('theme.get', version);
+  if (typeof theme.getOptions !== 'function') {
+    return shapeGuardMessage('theme.getOptions', version);
+  }
+  if (typeof theme.namespace !== 'function') {
+    return shapeGuardMessage('theme.namespace', version);
+  }
+  if (typeof value.candidatesToCss !== 'function') {
+    return shapeGuardMessage('candidatesToCss', version);
+  }
+
+  return undefined;
 }
 
 /** Splits a package specifier into its package name and optional subpath. */
@@ -236,15 +326,6 @@ function resolveStylesheet(
   return entry;
 }
 
-interface ImportedTailwindModule {
-  packageInfo: {
-    directory: string;
-    entryModuleUrl: string;
-    version: string;
-  };
-  module: UnstableModule;
-}
-
 /**
  * Resolves `tailwindcss` in `root` and imports its entry module once. Shared by
  * {@link loadDesignSystem} and {@link loadFirstCompilingDesignSystem}, which each compile a
@@ -341,86 +422,5 @@ async function compileWithTailwind(
       // Tailwind release ever moves it from an instance property onto the prototype.
       candidatesToCss: (candidates) => system.candidatesToCss(candidates),
     },
-  };
-}
-
-/**
- * Loads the host repo's own resolved Tailwind design system: the compiled theme plus a
- * candidate-to-CSS checker, both backed by the repo's real `@theme` block and utilities.
- *
- * Every failure path, a missing package, an unreadable stylesheet, a compile error, or an
- * unexpected Tailwind shape, returns `{ ok: false, error }` naming the fix. Nothing here throws.
- */
-export async function loadDesignSystem(
-  root: string,
-  entryCssPath: string,
-): Promise<TailwindResult<LoadedDesignSystem>> {
-  const tailwind = await resolveAndImportTailwind(root);
-  if (!tailwind.ok) return tailwind;
-
-  return compileWithTailwind(entryCssPath, tailwind.value);
-}
-
-/** True when `key` was declared by the repo's own `@theme` block, not Tailwind's default palette. */
-export function isRepoDefinedThemeKey(
-  theme: TailwindTheme,
-  key: string,
-): boolean {
-  return (theme.getOptions(key) & THEME_OPTION_DEFAULT) === 0;
-}
-
-/** One candidate entry that did not compile, with the message {@link loadDesignSystem} returned for it. */
-export interface SkippedCandidate {
-  path: string;
-  error: string;
-}
-
-export interface FirstCompilingDesignSystem {
-  system: LoadedDesignSystem;
-  /** The candidates tried before `system.entryCssPath`, each with why it failed, in the order tried. */
-  skipped: SkippedCandidate[];
-}
-
-/**
- * Compiles `candidatePaths` in order through {@link loadDesignSystem} and returns the first
- * that loads, with every earlier failure recorded as `skipped`. Walks no directories: the
- * caller passes the full candidate list, per the composition-root split.
- *
- * The host `tailwindcss` package is resolved once, before the loop, so a missing install is
- * reported once with its install hint rather than once per candidate. When every candidate
- * fails, the `error` lists each path with its own message, one per line, so a caller can
- * name them all instead of the first.
- */
-export async function loadFirstCompilingDesignSystem(
-  root: string,
-  candidatePaths: string[],
-): Promise<TailwindResult<FirstCompilingDesignSystem>> {
-  if (candidatePaths.length === 0) {
-    return {
-      ok: false,
-      error: 'No candidate stylesheet was given to try.',
-    };
-  }
-
-  const tailwind = await resolveAndImportTailwind(root);
-  if (!tailwind.ok) return tailwind;
-
-  const skipped: SkippedCandidate[] = [];
-  for (const path of candidatePaths) {
-    const result = await compileWithTailwind(path, tailwind.value);
-    if (result.ok)
-      return { ok: true, value: { system: result.value, skipped } };
-    skipped.push({ path, error: result.error });
-  }
-
-  const lines = skipped.map(
-    (candidate) => `  ${candidate.path}: ${candidate.error}`,
-  );
-  return {
-    ok: false,
-    error: [
-      `${skipped.length} candidate stylesheet(s) were tried against Tailwind ${tailwind.value.packageInfo.version} and none compiled:`,
-      ...lines,
-    ].join('\n'),
   };
 }

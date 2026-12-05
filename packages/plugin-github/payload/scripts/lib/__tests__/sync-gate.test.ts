@@ -105,21 +105,20 @@ function inputs(overrides: Partial<GateInputs>): GateInputs {
 }
 
 describe('evaluateGate', () => {
-  const table = [true, false]
-    .flatMap((hasEnableToken) =>
-      AUTO_SYNC_CASES.flatMap(({ label: autoSyncLabel, autoSync }) =>
-        PERMISSION_CASES.map(({ label: permissionLabel, permissions }) => ({
+  const table = [];
+  for (const hasEnableToken of [true, false]) {
+    for (const { label: autoSyncLabel, autoSync } of AUTO_SYNC_CASES) {
+      for (const { label: permissionLabel, permissions } of PERMISSION_CASES) {
+        table.push({
           hasEnableToken,
           autoSync,
           permissions,
           label: `token=${hasEnableToken} autoSync=${autoSyncLabel} permissions=${permissionLabel}`,
-        })),
-      ),
-    )
-    .map((testCase, index) => ({
-      ...testCase,
-      reason: EXPECTED_REASONS[index],
-    }));
+          reason: EXPECTED_REASONS[table.length],
+        });
+      }
+    }
+  }
 
   it.each(table)(
     '$label -> $reason',

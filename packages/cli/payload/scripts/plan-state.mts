@@ -71,6 +71,32 @@ const EXIT_USAGE = 2;
 const EXIT_LINT_ERROR = 3;
 const GATE_STATES = ['OPEN', 'CLOSED', 'WAIVED'] as const;
 
+const CHECKBOX_OF: Record<PhaseStatus, string> = {
+  TODO: ' ',
+  'IN PROGRESS': '~',
+  BLOCKED: '~',
+  DONE: 'x',
+  DROPPED: 'x',
+};
+
+const DATED_STATUSES: readonly string[] = ['DONE', 'DROPPED'];
+
+const VOCABULARY_OF: Record<
+  Exclude<SetRequest['kind'], 'log'>,
+  readonly string[]
+> = {
+  gate: GATE_STATES,
+  slice: SLICE_STATUSES,
+  step: PHASE_STATUSES,
+  phase: PHASE_STATUSES,
+};
+
+const MILESTONE_STEP_HEADING = /^### Step:\s*(.+?)\s*·\s*Status:\s*\S.*$/;
+const GATE_BULLET = /^(\s*-\s+)([^·]+?)(\s*·\s*)([^·]+?)(\s*·.*)$/;
+const NEEDS_LINE = /^(-\s+Needs:\s*)(.*)$/;
+
+const FINDING_LINE = /^(.+?)(?::\d+)?\s{2}(ERROR|WARN)\s{2}\[/;
+
 interface SliceState {
   id: string;
   owns: string;
@@ -92,6 +118,33 @@ interface PlanState {
   workspace: string;
   kind: 'plan' | 'member';
   phases: PhaseState[];
+}
+
+type PhaseStatus = (typeof PHASE_STATUSES)[number];
+
+interface SetTarget {
+  workspace: string;
+  log: string | null;
+}
+
+type SetRequest =
+  | (SetTarget & { kind: 'phase'; phase: string; status: string })
+  | (SetTarget & {
+      kind: 'slice';
+      phase: string;
+      sliceId: string;
+      status: string;
+    })
+  | (SetTarget & { kind: 'step'; stepSlug: string; status: string })
+  | (SetTarget & { kind: 'gate'; gateId: string; status: string })
+  | (SetTarget & { kind: 'log' });
+
+interface SetFlags {
+  positional: string[];
+  sliceId: string | null;
+  log: string | null;
+  stepSlug: string | null;
+  gateId: string | null;
 }
 
 class PlanStateError extends Error {}
@@ -180,49 +233,12 @@ function renderState(state: PlanState): string {
   return lines.join('\n');
 }
 
-type PhaseStatus = (typeof PHASE_STATUSES)[number];
-
-const CHECKBOX_OF: Record<PhaseStatus, string> = {
-  TODO: ' ',
-  'IN PROGRESS': '~',
-  BLOCKED: '~',
-  DONE: 'x',
-  DROPPED: 'x',
-};
-
-const DATED_STATUSES: readonly string[] = ['DONE', 'DROPPED'];
-
-interface SetTarget {
-  workspace: string;
-  log: string | null;
-}
-
-type SetRequest =
-  | (SetTarget & { kind: 'phase'; phase: string; status: string })
-  | (SetTarget & {
-      kind: 'slice';
-      phase: string;
-      sliceId: string;
-      status: string;
-    })
-  | (SetTarget & { kind: 'step'; stepSlug: string; status: string })
-  | (SetTarget & { kind: 'gate'; gateId: string; status: string })
-  | (SetTarget & { kind: 'log' });
-
 /** Local date as `YYYY-MM-DD`. */
 function localDate(): string {
   const now = new Date();
   const month = String(now.getMonth() + 1).padStart(2, '0');
   const day = String(now.getDate()).padStart(2, '0');
   return `${now.getFullYear()}-${month}-${day}`;
-}
-
-interface SetFlags {
-  positional: string[];
-  sliceId: string | null;
-  log: string | null;
-  stepSlug: string | null;
-  gateId: string | null;
 }
 
 /** Splits the arguments after `set` into flags and positionals, or `null` when a flag has no value. */
@@ -293,16 +309,6 @@ function parseSetArgs(args: string[]): SetRequest | null {
   }
   return { kind: 'phase', workspace, phase, status, log };
 }
-
-const VOCABULARY_OF: Record<
-  Exclude<SetRequest['kind'], 'log'>,
-  readonly string[]
-> = {
-  gate: GATE_STATES,
-  slice: SLICE_STATUSES,
-  step: PHASE_STATUSES,
-  phase: PHASE_STATUSES,
-};
 
 /** Refuses a status outside the vocabulary of what is being set. */
 function assertKnownStatus(request: SetRequest): void {
@@ -486,10 +492,6 @@ function resolveRoadmapPath(workspace: string): {
   );
 }
 
-const MILESTONE_STEP_HEADING = /^### Step:\s*(.+?)\s*·\s*Status:\s*\S.*$/;
-const GATE_BULLET = /^(\s*-\s+)([^·]+?)(\s*·\s*)([^·]+?)(\s*·.*)$/;
-const NEEDS_LINE = /^(-\s+Needs:\s*)(.*)$/;
-
 /** The line range `[start, end)` under the `## <name>` heading, or null when the section is missing. */
 function sectionBounds(
   lines: string[],
@@ -570,12 +572,10 @@ function reconcileNeeds(lines: string[], id: string, blocks: string): void {
     const needs = NEEDS_LINE.exec(line);
     if (needs === null || slug === null) continue;
     const ids = needsIds(needs[2] as string);
-    const wanted =
-      slug === blocks
-        ? ids.includes(id)
-          ? ids
-          : [...ids, id]
-        : ids.filter((candidate) => candidate !== id);
+    let wanted: string[];
+    if (slug !== blocks) wanted = ids.filter((candidate) => candidate !== id);
+    else if (ids.includes(id)) wanted = ids;
+    else wanted = [...ids, id];
     if (wanted.length === ids.length) continue;
     lines[index] =
       `${needs[1]}${wanted.length === 0 ? 'none' : wanted.join(', ')}`;
@@ -614,8 +614,6 @@ function isMilestoneDir(workspace: string): boolean {
     !existsSync(join(dir, 'ROADMAP.md'))
   );
 }
-
-const FINDING_LINE = /^(.+?)(?::\d+)?\s{2}(ERROR|WARN)\s{2}\[/;
 
 /** The file and severity of one plan-lint finding line, or null for any other line. */
 function parseFinding(

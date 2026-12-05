@@ -7,6 +7,25 @@ const EMITTED_SCRIPTS_DIR = fileURLToPath(
   new URL('../../payload-dist/scripts', import.meta.url),
 );
 
+/**
+ * No bare import is sanctioned here, unlike the CLI's rename.mjs. This package's Tailwind
+ * libs do drive the host repo's own Tailwind install, but they never name `tailwindcss` or
+ * `@tailwindcss/oxide` as a static specifier: `tailwind-host-packages.mts` locates those
+ * packages by walking `node_modules` from the host root and reading their manifests, then
+ * `tailwind-design-system.mts` imports the resolved entry with `pathToFileURL` and a
+ * variable passed to `import()`. Resolution by path is forced by Tailwind's own packaging,
+ * not chosen for its own sake: measured and recorded in
+ * `.claude/plans/design-tailwind/SPIKE.md`, `require.resolve('tailwindcss')` returns the CJS
+ * entry, and importing that entry yields `__unstable__loadDesignSystem === undefined` rather
+ * than throwing, so the `import` condition read out of the manifest is the only route that
+ * works. The consequence is that no bare Tailwind specifier survives into the emitted
+ * payload at all, so the zero-dependency invariant holds by construction and not by
+ * exception.
+ */
+const ALLOWED_BARE_IMPORTS: Record<string, string[]> = {};
+
+const scripts = walk(EMITTED_SCRIPTS_DIR).filter((f) => f.endsWith('.mjs'));
+
 function walk(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const full = join(dir, name);
@@ -29,25 +48,6 @@ function importAndExportSpecifiersOf(source: string): string[] {
   }
   return out;
 }
-
-/**
- * No bare import is sanctioned here, unlike the CLI's rename.mjs. This package's Tailwind
- * libs do drive the host repo's own Tailwind install, but they never name `tailwindcss` or
- * `@tailwindcss/oxide` as a static specifier: `tailwind-host-packages.mts` locates those
- * packages by walking `node_modules` from the host root and reading their manifests, then
- * `tailwind-design-system.mts` imports the resolved entry with `pathToFileURL` and a
- * variable passed to `import()`. Resolution by path is forced by Tailwind's own packaging,
- * not chosen for its own sake: measured and recorded in
- * `.claude/plans/design-tailwind/SPIKE.md`, `require.resolve('tailwindcss')` returns the CJS
- * entry, and importing that entry yields `__unstable__loadDesignSystem === undefined` rather
- * than throwing, so the `import` condition read out of the manifest is the only route that
- * works. The consequence is that no bare Tailwind specifier survives into the emitted
- * payload at all, so the zero-dependency invariant holds by construction and not by
- * exception.
- */
-const ALLOWED_BARE_IMPORTS: Record<string, string[]> = {};
-
-const scripts = walk(EMITTED_SCRIPTS_DIR).filter((f) => f.endsWith('.mjs'));
 
 describe('the emitted payload script tree', () => {
   it('has scripts to check', () => {

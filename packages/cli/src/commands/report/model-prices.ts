@@ -1,12 +1,5 @@
 import type { UsageSlice } from './transcript-events.js';
 
-/** Dollars per million tokens. */
-export interface ModelPrice {
-  input: number;
-  output: number;
-  cacheRead: number;
-}
-
 const CACHE_WRITE_5M_MULTIPLE = 1.25;
 const CACHE_WRITE_1H_MULTIPLE = 2;
 
@@ -33,6 +26,28 @@ const MODEL_PRICES: Record<string, ModelPrice> = {
 // must not fall back to the `claude-opus-5` row.
 const MODEL_SUFFIX = /^(?:[-@]\d{8}|\[[^\]]*\])?$/;
 
+/** Dollars per million tokens. */
+export interface ModelPrice {
+  input: number;
+  output: number;
+  cacheRead: number;
+}
+
+export interface ListPrice {
+  fresh: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  total: number;
+  unpriced: UnpricedModel[];
+}
+
+interface UnpricedModel {
+  model: string;
+  /** Fraction of the report's weighted input, 0 to 1. */
+  weightedShare: number;
+}
+
 /** The price row for a model id, or `undefined` when the table has none. */
 export function lookupModelPrice(modelId: string): ModelPrice | undefined {
   for (const [tableId, price] of Object.entries(MODEL_PRICES)) {
@@ -44,21 +59,6 @@ export function lookupModelPrice(modelId: string): ModelPrice | undefined {
     }
   }
   return undefined;
-}
-
-interface UnpricedModel {
-  model: string;
-  /** Fraction of the report's weighted input, 0 to 1. */
-  weightedShare: number;
-}
-
-export interface ListPrice {
-  fresh: number;
-  cacheRead: number;
-  cacheWrite: number;
-  output: number;
-  total: number;
-  unpriced: UnpricedModel[];
 }
 
 /**

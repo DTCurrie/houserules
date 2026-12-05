@@ -1,6 +1,10 @@
 import { definePlugin } from '@houserules/api';
 import type { Action, ModuleDef, PluginApi } from '@houserules/api';
 
+export default definePlugin((api: PluginApi): ModuleDef[] => [
+  personaAuditorModule(api),
+]);
+
 /**
  * A template-only reference pattern: a read-only, single-JSON-output auditor that
  * blind-ranks a component's options from a persona's stated priorities before reconciling
@@ -16,13 +20,13 @@ function personaAuditorModule(api: PluginApi): ModuleDef {
     id,
     title: 'Persona-auditor agent template (blind-rank-then-reconcile)',
     group: 'optional',
-    hint(): string {
+    hint: (): string => {
       return 'reference template: a read-only auditor that blind-ranks options from a persona before revealing the system choice';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.template(
           id,
@@ -38,7 +42,3 @@ function personaAuditorModule(api: PluginApi): ModuleDef {
     },
   };
 }
-
-export default definePlugin((api: PluginApi): ModuleDef[] => [
-  personaAuditorModule(api),
-]);

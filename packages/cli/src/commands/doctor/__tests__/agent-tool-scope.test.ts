@@ -10,15 +10,6 @@ import {
   grantsBash,
 } from '../agent-tool-scope.js';
 
-function writeAgent(root: string, name: string, text: string): void {
-  mkdirSync(join(root, '.claude', 'agents'), { recursive: true });
-  writeFileSync(join(root, '.claude', 'agents', name), text);
-}
-
-function messages(root: string): string[] {
-  return checkAgentToolScope(root).findings.map((finding) => finding.msg);
-}
-
 const UNBOUNDED_REVIEWER = [
   '---',
   "description: 'Read-only reviewer for a thing.'",
@@ -29,6 +20,15 @@ const UNBOUNDED_REVIEWER = [
   'You are the thing reviewer, a read-only check. Report what you find.',
   '',
 ].join('\n');
+
+function writeAgent(root: string, name: string, text: string): void {
+  mkdirSync(join(root, '.claude', 'agents'), { recursive: true });
+  writeFileSync(join(root, '.claude', 'agents', name), text);
+}
+
+function messages(root: string): string[] {
+  return checkAgentToolScope(root).findings.map((finding) => finding.msg);
+}
 
 describe('grantedTools', () => {
   it('reads a comma-separated inline list', () => {

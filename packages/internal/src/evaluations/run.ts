@@ -165,14 +165,61 @@ const REPO_DIR = resolve(
   '..',
 );
 
-/** A flag or file that stops the run before any build or session. */
-class UsageError extends Error {}
+const isRunDirectly =
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
 
 /** The run's options as `parseOptions` reads them from argv. */
 type RunOptions = ReturnType<typeof parseOptions>;
 
 /** The options of a `--paid` run, whose three spend flags `requirePaidFlags` has checked. */
 type PaidOptions = RunOptions & PaidFlags;
+
+interface StartedRun {
+  work: string;
+  apiKey: string | null;
+  fixture: ArmFixture | null;
+}
+
+/** Everything one paid invocation shares across its sessions. */
+interface PaidContext {
+  options: PaidOptions;
+  work: string;
+  out: string;
+  stamp: string;
+  commit: string;
+  cliPath: string;
+  version: string;
+  /** The child environment, API key included. */
+  env: NodeJS.ProcessEnv;
+  fixture: ArmFixture | null;
+}
+
+/** A paid context whose fixture is known present, as every `--fixture` run's is. */
+type ArmContext = PaidContext & { fixture: ArmFixture };
+
+interface SessionSpec {
+  key: SessionKey;
+  prompt: string;
+  model: string;
+  tools?: string | undefined;
+}
+
+interface AssembledSample {
+  root: string;
+  decoyHashes: Record<string, string>;
+}
+
+/** What one finished session reports to the meter, plus where its artifacts went. */
+interface FinishedSession {
+  sessionId: string | null;
+  resultEvent: SessionResult['resultEvent'];
+  outDir: string;
+  apiKeySource: string | null;
+}
+
+/** A flag or file that stops the run before any build or session. */
+class UsageError extends Error {}
 
 /** `undefined` when the flag is absent, `NaN` when it is no number. */
 function numberFlag(text: string | undefined): number | undefined {
@@ -331,12 +378,6 @@ function refuseExistingSample(
   });
   if (existsSync(dir))
     throw new UsageError(`--sample ${sample}: ${dir} already exists`);
-}
-
-interface StartedRun {
-  work: string;
-  apiKey: string | null;
-  fixture: ArmFixture | null;
 }
 
 /**
@@ -512,43 +553,6 @@ function readApiKeySource(streamPath: string): string | null {
     }
   }
   return null;
-}
-
-/** Everything one paid invocation shares across its sessions. */
-interface PaidContext {
-  options: PaidOptions;
-  work: string;
-  out: string;
-  stamp: string;
-  commit: string;
-  cliPath: string;
-  version: string;
-  /** The child environment, API key included. */
-  env: NodeJS.ProcessEnv;
-  fixture: ArmFixture | null;
-}
-
-/** A paid context whose fixture is known present, as every `--fixture` run's is. */
-type ArmContext = PaidContext & { fixture: ArmFixture };
-
-interface SessionSpec {
-  key: SessionKey;
-  prompt: string;
-  model: string;
-  tools?: string | undefined;
-}
-
-interface AssembledSample {
-  root: string;
-  decoyHashes: Record<string, string>;
-}
-
-/** What one finished session reports to the meter, plus where its artifacts went. */
-interface FinishedSession {
-  sessionId: string | null;
-  resultEvent: SessionResult['resultEvent'];
-  outDir: string;
-  apiKeySource: string | null;
 }
 
 function assembleForSpec(
@@ -1004,8 +1008,4 @@ async function main(argv: string[]): Promise<number> {
     return EXIT_NOT_STARTED;
   }
 }
-
-const isRunDirectly =
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isRunDirectly) process.exitCode = await main(process.argv.slice(2));

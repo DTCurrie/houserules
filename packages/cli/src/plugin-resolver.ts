@@ -29,6 +29,82 @@ interface PluginPackageJson {
   peerDependencies?: Record<string, string>;
 }
 
+/** Walks up from `start` to the nearest directory whose package.json declares `name`. */
+export function packageDirFrom(
+  start: string,
+  name: string,
+): string | undefined {
+  let dir = dirname(start);
+  for (;;) {
+    const manifest = join(dir, 'package.json');
+    if (existsSync(manifest)) {
+      try {
+        const pkg = JSON.parse(readFileSync(manifest, 'utf8')) as {
+          name?: string;
+        };
+        if (pkg.name === name) return dir;
+      } catch {
+        // A build directory's bare `{"type":"module"}` shim, or a malformed manifest, is not
+        // the package we are after. Keep walking.
+      }
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+}
+
+/**
+ * {@inheritDoc BuildRegistry}
+ *
+ * `options.onPeerMismatch` exists for `doctor` alone. Doctor is the command that diagnoses a
+ * stale install, so a hard failure on a peer range left the repo unobservable. Every command
+ * that writes passes no options and keeps the throw, because a 0.x minor stays breaking for
+ * them.
+ */
+export const buildRegistry: BuildRegistry = (
+  root,
+  config,
+  builtIns,
+  options = {},
+) => {
+  const modules: RegisteredModule[] = builtIns.map((def) => ({
+    id: def.id,
+    def,
+    source: null,
+  }));
+  const ids = new Set(modules.map((registered) => registered.id));
+  const plugins: PluginSource[] = [];
+  const seenAliases = new Set<string>();
+  const cliVersion = readCliVersion();
+
+  for (const entry of config?.plugins ?? []) {
+    if (seenAliases.has(entry.alias)) {
+      fail(
+        entry.name,
+        `alias "${entry.alias}" is already used by another plugin. Give each plugin a unique alias in .claude/houserules.config.json.`,
+      );
+    }
+    seenAliases.add(entry.alias);
+
+    const { source, modules: pluginModules } = resolvePluginModules(
+      root,
+      entry,
+      ids,
+      cliVersion,
+      options.onPeerMismatch,
+    );
+    plugins.push(source);
+    modules.push(...pluginModules);
+  }
+
+  return {
+    modules,
+    plugins,
+    get: (id: string) => modules.find((registered) => registered.id === id),
+  };
+};
+
 function fail(pluginName: string, message: string, cause?: unknown): never {
   throw new PluginResolutionError(
     pluginName,
@@ -65,31 +141,6 @@ function failUnresolved(root: string, name: string, cause: unknown): never {
     `could not resolve npm package "${name}" from ${root}. Install it in the target repo, e.g. \`${installCommand(root, name)}\`.`,
     cause,
   );
-}
-
-/** Walks up from `start` to the nearest directory whose package.json declares `name`. */
-export function packageDirFrom(
-  start: string,
-  name: string,
-): string | undefined {
-  let dir = dirname(start);
-  for (;;) {
-    const manifest = join(dir, 'package.json');
-    if (existsSync(manifest)) {
-      try {
-        const pkg = JSON.parse(readFileSync(manifest, 'utf8')) as {
-          name?: string;
-        };
-        if (pkg.name === name) return dir;
-      } catch {
-        // A build directory's bare `{"type":"module"}` shim, or a malformed manifest, is not
-        // the package we are after. Keep walking.
-      }
-    }
-    const parent = dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
-  }
 }
 
 /** Resolves a config `name` to the plugin's package directory, local or npm. */
@@ -193,13 +244,16 @@ function loadEntryPoint(dir: string, pluginName: string): unknown {
   }
 }
 
+function readDefaultExport(mod: unknown): unknown {
+  if (typeof mod === 'function') return mod;
+  if (mod !== null && typeof mod === 'object' && 'default' in mod) {
+    return (mod as { default: unknown }).default;
+  }
+  return undefined;
+}
+
 function extractPluginFn(mod: unknown, pluginName: string): Plugin {
-  const candidate =
-    typeof mod === 'function'
-      ? mod
-      : mod !== null && typeof mod === 'object' && 'default' in mod
-        ? (mod as { default: unknown }).default
-        : undefined;
+  const candidate = readDefaultExport(mod);
   if (typeof candidate !== 'function') {
     fail(
       pluginName,
@@ -283,7 +337,7 @@ function withDerivedLibActions(
   if (Object.keys(sidecar.libs).length === 0) return def;
   return {
     ...def,
-    plan(ctx: Ctx, answers: Answers) {
+    plan: (ctx: Ctx, answers: Answers) => {
       const actions = def.plan(ctx, answers);
       return [...actions, ...deriveLibActions(actions, sidecar, pluginName)];
     },
@@ -351,56 +405,3 @@ function resolvePluginModules(
   }
   return { source, modules };
 }
-
-/**
- * {@inheritDoc BuildRegistry}
- *
- * `options.onPeerMismatch` exists for `doctor` alone. Doctor is the command that diagnoses a
- * stale install, so a hard failure on a peer range left the repo unobservable. Every command
- * that writes passes no options and keeps the throw, because a 0.x minor stays breaking for
- * them.
- */
-export const buildRegistry: BuildRegistry = (
-  root,
-  config,
-  builtIns,
-  options = {},
-) => {
-  const modules: RegisteredModule[] = builtIns.map((def) => ({
-    id: def.id,
-    def,
-    source: null,
-  }));
-  const ids = new Set(modules.map((registered) => registered.id));
-  const plugins: PluginSource[] = [];
-  const seenAliases = new Set<string>();
-  const cliVersion = readCliVersion();
-
-  for (const entry of config?.plugins ?? []) {
-    if (seenAliases.has(entry.alias)) {
-      fail(
-        entry.name,
-        `alias "${entry.alias}" is already used by another plugin. Give each plugin a unique alias in .claude/houserules.config.json.`,
-      );
-    }
-    seenAliases.add(entry.alias);
-
-    const { source, modules: pluginModules } = resolvePluginModules(
-      root,
-      entry,
-      ids,
-      cliVersion,
-      options.onPeerMismatch,
-    );
-    plugins.push(source);
-    modules.push(...pluginModules);
-  }
-
-  return {
-    modules,
-    plugins,
-    get(id: string) {
-      return modules.find((registered) => registered.id === id);
-    },
-  };
-};

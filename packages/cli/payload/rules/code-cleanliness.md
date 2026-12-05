@@ -30,10 +30,11 @@ reference doc linked below.
 - **Name booleans as predicates.** `isActive`, `hasProduct`, not `active` or `productFlag`.
   A predicate name reads correctly at the call site: `if (isActive)`.
 - **A `const` whose value is deeply immutable is `SCREAMING_SNAKE`.** That means a
-  primitive, a `Symbol` key, or an `as const` table nobody mutates. An instance or anything
-  with behavior is camelCase, such as `Annotation.define(...)` or a table of functions. An
-  enum-like `as const` object whose type shares its name stays PascalCase. In specs, fixture
-  data a test renders is camelCase, and tuning numbers and config strings stay
+  primitive, a `Symbol` key, a regex literal without the `g` or `y` flag, a table typed
+  `ReadonlySet` or `ReadonlyMap`, or an `as const` table nobody mutates. Another instance or
+  anything with behavior is camelCase, such as `Annotation.define(...)` or a table of
+  functions. An enum-like `as const` object whose type shares its name stays PascalCase. In
+  specs, fixture data a test renders is camelCase, and tuning numbers and config strings stay
   `SCREAMING_SNAKE`. The casing is the convention readers scan by, so breaking it costs a
   re-read.
 - **Types are `PascalCase`.** This casing is the convention readers scan by, so breaking it

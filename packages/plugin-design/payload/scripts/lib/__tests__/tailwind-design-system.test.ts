@@ -23,6 +23,8 @@ import {
   useTailwindRepo,
 } from '#test/tailwind-fixture';
 
+const CHMOD_ENFORCES_UNREADABLE = chmodMakesFileUnreadable();
+
 function writeCssFile(dir: string, name: string, text: string): string {
   const path = join(dir, name);
   writeFileSync(path, text);
@@ -49,8 +51,6 @@ function chmodMakesFileUnreadable(): boolean {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-
-const CHMOD_ENFORCES_UNREADABLE = chmodMakesFileUnreadable();
 
 describe('loadDesignSystem', () => {
   it('reports a repo theme with more than 400 entries', async () => {

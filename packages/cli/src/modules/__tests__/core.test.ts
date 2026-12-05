@@ -2,11 +2,133 @@ import { describe, expect, it } from 'vitest';
 
 import { makeAnswers, makeCtx, makeRegistry } from '#test/ctx-builder';
 import { hookCommand } from '@houserules/api';
-import type { Action, HouseConfig, RegionAction } from '@houserules/api';
+import type {
+  Action,
+  HookGroup,
+  HouseConfig,
+  RegionAction,
+} from '@houserules/api';
 import { renderClaudeAdditions } from '../../render.js';
 import { upsertRegion } from '@houserules/api/internal';
 import { plan } from '../core.js';
-import { buildPlan, MODULES } from '../../plan.js';
+import { buildPlan, builtInModules } from '../../plan.js';
+
+function collectHookGroups(actions: Action[], event: string): HookGroup[] {
+  const groups: HookGroup[] = [];
+  for (const action of actions)
+    if (action.kind === 'merge-settings')
+      groups.push(...(action.fragment.hooks?.[event] ?? []));
+  return groups;
+}
+
+function collectHookCommands(groups: HookGroup[]): string[] {
+  const commands: string[] = [];
+  for (const group of groups)
+    for (const hook of group.hooks) commands.push(hook.command);
+  return commands;
+}
+
+function collectMatchersWiring(
+  groups: HookGroup[],
+  script: string,
+): (string | undefined)[] {
+  const matchers: (string | undefined)[] = [];
+  for (const group of groups)
+    if (group.hooks.some((hook) => hook.command.includes(script)))
+      matchers.push(group.matcher);
+  return matchers;
+}
+
+function noticeMatchers(event: 'PreToolUse' | 'UserPromptSubmit') {
+  const actions = plan(makeCtx(), makeAnswers());
+  return collectMatchersWiring(
+    collectHookGroups(actions, event),
+    'manual-mode-notice.mjs',
+  );
+}
+
+function hookFor(script: string): Record<string, unknown> | undefined {
+  for (const action of plan(makeCtx(), makeAnswers())) {
+    if (action.kind !== 'merge-settings') continue;
+    const hook = findHookByScript(action.fragment.hooks ?? {}, script);
+    if (hook) return hook;
+  }
+  return undefined;
+}
+
+function findHookByScript(
+  hooksByEvent: Record<string, Array<{ hooks: Array<{ command: string }> }>>,
+  script: string,
+): Record<string, unknown> | undefined {
+  for (const groups of Object.values(hooksByEvent))
+    for (const group of groups)
+      for (const hook of group.hooks)
+        if (hook.command.includes(script)) return hook;
+  return undefined;
+}
+
+function ctxWithLedgerConsumer(): ReturnType<typeof makeCtx> {
+  const ctx = makeCtx();
+  ctx.claude.houseConfig = {
+    plugins: [{ name: '@houserules/plugin-backlog', alias: 'backlog' }],
+  } as unknown as HouseConfig;
+  return ctx;
+}
+
+function plannedLedgerIgnore(
+  ctx: ReturnType<typeof makeCtx>,
+): Extract<ReturnType<typeof plan>[number], { kind: 'write' }> | undefined {
+  return plan(ctx, makeAnswers()).find(
+    (a): a is Extract<typeof a, { kind: 'write' }> =>
+      a.kind === 'write' &&
+      a.reason ===
+        'the ledger directory is a local push queue. GitHub Projects is the durable record',
+  );
+}
+
+function ledgerIgnoreContent(): string {
+  const action = plannedLedgerIgnore(ctxWithLedgerConsumer());
+  if (!action) throw new Error('no ledger .gitignore action planned');
+  return action.content;
+}
+
+function plannedBlock(): RegionAction {
+  const blocks = buildPlan(
+    makeCtx(),
+    makeAnswers({ moduleIds: ['core'] }),
+    makeRegistry(builtInModules),
+  ).filter(
+    (a): a is RegionAction =>
+      a.kind === 'region' && a.dest === '.claude/.gitignore',
+  );
+  expect(blocks).toHaveLength(1);
+  return blocks[0]!;
+}
+
+function claudeFor(
+  instructionsFile: 'CLAUDE.md' | 'AGENTS.md',
+  houseConfig: HouseConfig | null = null,
+) {
+  const base = makeCtx();
+  return makeCtx({
+    claude: { ...base.claude, instructionsFile, houseConfig },
+  });
+}
+
+function regionFor(actions: Action[]): RegionAction {
+  const found = actions.filter(
+    (a): a is RegionAction =>
+      a.kind === 'region' && a.region.id === 'claude-md',
+  );
+  expect(found).toHaveLength(1);
+  return found[0]!;
+}
+
+function targetWrites(actions: Action[]) {
+  return actions.filter(
+    (a) => a.kind === 'write' && a.dest === '.claude/houserules.md',
+  );
+}
 
 describe('core plan, the merged Bash gate', () => {
   it('ships no separate subagent-write-gate.mjs script or hook, its checks live in guard-bash.mjs', () => {
@@ -18,14 +140,11 @@ describe('core plan, the merged Bash gate', () => {
   it('wires guard-bash.mjs as the single PreToolUse(Bash) hook', () => {
     const actions = plan(makeCtx(), makeAnswers());
 
-    const bashHookCommands = actions
-      .filter(
-        (a): a is Extract<typeof a, { kind: 'merge-settings' }> =>
-          a.kind === 'merge-settings',
-      )
-      .flatMap((a) => a.fragment.hooks?.PreToolUse ?? [])
-      .filter((group) => group.matcher === 'Bash')
-      .flatMap((group) => group.hooks.map((h) => h.command));
+    const bashHookCommands = collectHookCommands(
+      collectHookGroups(actions, 'PreToolUse').filter(
+        (group) => group.matcher === 'Bash',
+      ),
+    );
 
     expect(bashHookCommands).toHaveLength(1);
     expect(bashHookCommands[0]).toContain('guard-bash.mjs');
@@ -34,16 +153,10 @@ describe('core plan, the merged Bash gate', () => {
 
 describe('core plan, the mod-write guard', () => {
   it('wires guard-mods.mjs as a PreToolUse hook matching Write, Edit and MultiEdit', () => {
-    const matchers = plan(makeCtx(), makeAnswers())
-      .filter(
-        (a): a is Extract<typeof a, { kind: 'merge-settings' }> =>
-          a.kind === 'merge-settings',
-      )
-      .flatMap((a) => a.fragment.hooks?.PreToolUse ?? [])
-      .filter((group) =>
-        group.hooks.some((hook) => hook.command.includes('guard-mods.mjs')),
-      )
-      .map((group) => group.matcher);
+    const matchers = collectMatchersWiring(
+      collectHookGroups(plan(makeCtx(), makeAnswers()), 'PreToolUse'),
+      'guard-mods.mjs',
+    );
 
     expect(matchers).toEqual(['Write|Edit|MultiEdit']);
   });
@@ -58,21 +171,6 @@ describe('core plan, the mod-write guard', () => {
 });
 
 describe('core plan, the manual-mode notice', () => {
-  function noticeMatchers(event: 'PreToolUse' | 'UserPromptSubmit') {
-    return plan(makeCtx(), makeAnswers())
-      .filter(
-        (a): a is Extract<typeof a, { kind: 'merge-settings' }> =>
-          a.kind === 'merge-settings',
-      )
-      .flatMap((a) => a.fragment.hooks?.[event] ?? [])
-      .filter((group) =>
-        group.hooks.some((hook) =>
-          hook.command.includes('manual-mode-notice.mjs'),
-        ),
-      )
-      .map((group) => group.matcher);
-  }
-
   it('wires manual-mode-notice.mjs into PreToolUse matching only Skill', () => {
     expect(noticeMatchers('PreToolUse')).toEqual(['Skill']);
   });
@@ -83,17 +181,6 @@ describe('core plan, the manual-mode notice', () => {
 });
 
 describe('core plan, hook failure mode', () => {
-  function hookFor(script: string): Record<string, unknown> | undefined {
-    return plan(makeCtx(), makeAnswers())
-      .filter(
-        (a): a is Extract<typeof a, { kind: 'merge-settings' }> =>
-          a.kind === 'merge-settings',
-      )
-      .flatMap((a) => Object.values(a.fragment.hooks ?? {}).flat())
-      .flatMap((group) => group.hooks)
-      .find((h) => h.command.includes(script));
-  }
-
   it('fails closed on the guard-bash hook', () => {
     expect(hookFor('guard-bash.mjs')?.onFailure).toBe('block');
   });
@@ -111,13 +198,9 @@ describe('core plan, hook failure mode', () => {
 
 describe('core plan, the payload-sync hook', () => {
   it('wires payload-sync.mjs on SessionStart with the bootstrap command', () => {
-    const commands = plan(makeCtx(), makeAnswers())
-      .filter(
-        (a): a is Extract<typeof a, { kind: 'merge-settings' }> =>
-          a.kind === 'merge-settings',
-      )
-      .flatMap((a) => a.fragment.hooks?.SessionStart ?? [])
-      .flatMap((group) => group.hooks.map((h) => h.command));
+    const commands = collectHookCommands(
+      collectHookGroups(plan(makeCtx(), makeAnswers()), 'SessionStart'),
+    );
 
     expect(commands).toContain(hookCommand('payload-sync.mjs', 'bootstrap'));
   });
@@ -145,31 +228,6 @@ describe('core plan, the payload-sync hook', () => {
 });
 
 describe('core plan, the ledger directory .gitignore', () => {
-  function ctxWithLedgerConsumer(): ReturnType<typeof makeCtx> {
-    const ctx = makeCtx();
-    ctx.claude.houseConfig = {
-      plugins: [{ name: '@houserules/plugin-backlog', alias: 'backlog' }],
-    } as unknown as HouseConfig;
-    return ctx;
-  }
-
-  function plannedLedgerIgnore(
-    ctx: ReturnType<typeof makeCtx>,
-  ): Extract<ReturnType<typeof plan>[number], { kind: 'write' }> | undefined {
-    return plan(ctx, makeAnswers()).find(
-      (a): a is Extract<typeof a, { kind: 'write' }> =>
-        a.kind === 'write' &&
-        a.reason ===
-          'the ledger directory is a local push queue. GitHub Projects is the durable record',
-    );
-  }
-
-  function ledgerIgnoreContent(): string {
-    const action = plannedLedgerIgnore(ctxWithLedgerConsumer());
-    if (!action) throw new Error('no ledger .gitignore action planned');
-    return action.content;
-  }
-
   it('is not planned when no ledger-consuming plugin is configured', () => {
     expect(plannedLedgerIgnore(makeCtx())).toBe(undefined);
   });
@@ -242,19 +300,6 @@ describe('core plan, the .claude/.gitignore block over a file the user already o
   const USER_ABOVE = '# my own ignores\n/local-notes.md\n\n';
   const USER_BELOW = '\n\n/scratch/\n!keep.me\n';
 
-  function plannedBlock(): RegionAction {
-    const blocks = buildPlan(
-      makeCtx(),
-      makeAnswers({ moduleIds: ['core'] }),
-      makeRegistry(MODULES),
-    ).filter(
-      (a): a is RegionAction =>
-        a.kind === 'region' && a.dest === '.claude/.gitignore',
-    );
-    expect(blocks).toHaveLength(1);
-    return blocks[0]!;
-  }
-
   it('keeps the user lines above and below the markers byte for byte when the block is replaced', () => {
     const block = plannedBlock();
     const staleBlock = `${block.region.start}\n/stale-entry.md\n${block.region.end}`;
@@ -288,31 +333,6 @@ describe('core plan, the instructions-file region imports the sections', () => {
   const HOST = '# my-repo\n\nMy own notes.\n';
   const IMPORT_BODY = '@.claude/houserules.md\n';
 
-  function claudeFor(
-    instructionsFile: 'CLAUDE.md' | 'AGENTS.md',
-    houseConfig: HouseConfig | null = null,
-  ) {
-    const base = makeCtx();
-    return makeCtx({
-      claude: { ...base.claude, instructionsFile, houseConfig },
-    });
-  }
-
-  function regionFor(actions: Action[]): RegionAction {
-    const found = actions.filter(
-      (a): a is RegionAction =>
-        a.kind === 'region' && a.region.id === 'claude-md',
-    );
-    expect(found).toHaveLength(1);
-    return found[0]!;
-  }
-
-  function targetWrites(actions: Action[]) {
-    return actions.filter(
-      (a) => a.kind === 'write' && a.dest === '.claude/houserules.md',
-    );
-  }
-
   it('leaves CLAUDE.md byte-identical for two section sets while the target content differs', () => {
     const ctx = claudeFor('CLAUDE.md');
     const few = plan(ctx, makeAnswers({ moduleIds: ['core'] }));
@@ -343,7 +363,7 @@ describe('core plan, the instructions-file region imports the sections', () => {
     const actions = buildPlan(
       makeCtx({ prettier: true }),
       makeAnswers({ moduleIds: ['core'] }),
-      makeRegistry(MODULES),
+      makeRegistry(builtInModules),
     );
     function bodyFor(dest: string) {
       return actions.find(

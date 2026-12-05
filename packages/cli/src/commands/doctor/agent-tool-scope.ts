@@ -5,6 +5,22 @@ import { frontmatterBlock, splitFrontmatter } from '../../core/frontmatter.js';
 import type { CheckResult, Finding } from '@houserules/api';
 
 /**
+ * The two shapes that bound what `Bash` may run, as the shipped reviewers spell them.
+ *
+ * A denylist names the commands that are off limits, "never run `add`, `remove`". An
+ * allowlist names the ones that are not and closes the set with "only". Either answers the
+ * question a reader has, which is what `Bash` is for here.
+ *
+ * Deliberately permissive. A missed violation costs one un-caught agent, while a warning on
+ * a compliant one teaches everybody to ignore the check.
+ */
+const bashLimitShapes = [
+  /never\s+run\b/i,
+  /never\s+use\s+`?bash`?/i,
+  /`?\bbash\b`?[\s\S]{0,80}?\bonly\b/i,
+];
+
+/**
  * The tools an agent's frontmatter grants, or null when it names none.
  *
  * Null is not the empty set. An agent with no `tools:` line inherits every tool the session
@@ -45,30 +61,6 @@ export function grantsBash(text: string): boolean {
   const tools = grantedTools(text);
   if (tools === null) return true;
   return tools.some((tool) => tool === 'Bash' || tool === '*');
-}
-
-/**
- * The two shapes that bound what `Bash` may run, as the shipped reviewers spell them.
- *
- * A denylist names the commands that are off limits, "never run `add`, `remove`". An
- * allowlist names the ones that are not and closes the set with "only". Either answers the
- * question a reader has, which is what `Bash` is for here.
- *
- * Deliberately permissive. A missed violation costs one un-caught agent, while a warning on
- * a compliant one teaches everybody to ignore the check.
- */
-const BASH_LIMIT_SHAPES = [
-  /never\s+run\b/i,
-  /never\s+use\s+`?bash`?/i,
-  /`?\bbash\b`?[\s\S]{0,80}?\bonly\b/i,
-];
-
-function claimsReadOnly(text: string) {
-  return /read[- ]only/i.test(text);
-}
-
-function boundsBash(text: string) {
-  return BASH_LIMIT_SHAPES.some((shape) => shape.test(text));
 }
 
 /**
@@ -115,4 +107,12 @@ export function checkAgentToolScope(root: string): CheckResult {
     ? [`agent tool scope: ${inspected} agent(s) inspected`]
     : [];
   return { findings, readouts };
+}
+
+function claimsReadOnly(text: string) {
+  return /read[- ]only/i.test(text);
+}
+
+function boundsBash(text: string) {
+  return bashLimitShapes.some((shape) => shape.test(text));
 }

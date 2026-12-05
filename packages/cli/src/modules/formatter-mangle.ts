@@ -11,21 +11,6 @@ import { PRETTIERIGNORE_REGION } from './prettier-guard.js';
  */
 const SUSPECTED_FORMATTER_MANGLE_THRESHOLD = 2;
 
-function prettierignoreBlockPresent(root: string): boolean {
-  let content: string;
-  try {
-    content = readFileSync(join(root, '.prettierignore'), 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      console.error(
-        `houserules: could not read .prettierignore (${(error as Error).message}). Assuming it has no kit-owned block, which may misdiagnose a formatter mangle.`,
-      );
-    }
-    return false;
-  }
-  return extractBody(content, PRETTIERIGNORE_REGION) !== null;
-}
-
 /**
  * Names the likely cause when an install reads as edited wholesale, so the user is not
  * left with `--force` as the only lever and no reason to trust it.
@@ -51,4 +36,19 @@ export function formatterMangleHint(
     'and no .prettierignore block protects them. A repo-wide formatter run is the ' +
     `likely cause. ${remedy}`
   );
+}
+
+function prettierignoreBlockPresent(root: string): boolean {
+  let content: string;
+  try {
+    content = readFileSync(join(root, '.prettierignore'), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.error(
+        `houserules: could not read .prettierignore (${(error as Error).message}). Assuming it has no kit-owned block, which may misdiagnose a formatter mangle.`,
+      );
+    }
+    return false;
+  }
+  return extractBody(content, PRETTIERIGNORE_REGION) !== null;
 }

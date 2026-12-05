@@ -25,14 +25,6 @@ export interface RunResult {
   stderr: string;
 }
 
-// vitest exports NODE_PATH pointing at pnpm's virtual store, so a child could resolve
-// a dependency the fixture never installed and invert any absence-premised test.
-function cleanEnv(extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env = { ...process.env, ...extra };
-  delete env.NODE_PATH;
-  return env;
-}
-
 /**
  * Runs a command inside a directory and returns its stdout.
  *
@@ -72,4 +64,12 @@ export function runScript(
     encoding: 'utf8',
     env: cleanEnv(),
   }) as RunResult;
+}
+
+// vitest exports NODE_PATH pointing at pnpm's virtual store, so a child could resolve
+// a dependency the fixture never installed and invert any absence-premised test.
+function cleanEnv(extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...extra };
+  delete env.NODE_PATH;
+  return env;
 }

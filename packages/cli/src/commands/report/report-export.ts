@@ -6,7 +6,7 @@ import type { BashWallReport } from './bash-wall.js';
 import { STOP_TOTAL_LABEL } from './hook-health.js';
 import type { FixConfigSummary, ReportDocument } from './report-document.js';
 
-const SUBCOMMAND_TOOLS = new Set(['git', 'gh']);
+const SUBCOMMAND_TOOLS: ReadonlySet<string> = new Set(['git', 'gh']);
 const MODULE_SIGNATURE = /^Cannot find module '([^']+)'$/;
 const SCRIPT_SIGNATURE = /^missing script: (.+)$/;
 const REDACTED_SIGNATURE = 'stderr line (redacted)';
@@ -14,6 +14,78 @@ const REDACTED_SIGNATURE = 'stderr line (redacted)';
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=\S*$/;
 const ASSIGNMENT_ONLY = '(assignment)';
 const EMPTY_COMMAND = '(empty)';
+
+const REASON_REDACTED = '(reason redacted)';
+const READ_GUARD_PREFIX = 'houserules read guard: ';
+const READ_GUARD_DENYLISTED = 'matches a generated/denylisted pattern';
+const READ_GUARD_REASON = new RegExp(
+  `^${escapeRegExp(READ_GUARD_PREFIX)}(.+?) (${escapeRegExp(READ_GUARD_DENYLISTED)} \\(.+?\\)|is large \\(\\d+ KB > \\d+ KB\\))${escapeRegExp(formatReadGuardAdvice('\u0000')).replace('\u0000', '(.+?)')}$`,
+);
+const LEDGER_GATE_REASON =
+  /^(Blocked by houserules subagent write gate: a subagent may not run ledger command )`.+`(\. Describe the issue and let the caller act on it\.)$/;
+const FIXED_REASONS: ReadonlySet<string> = new Set([
+  "git commit is the user's to run. Describe what's staged and stop.",
+  "git push is the user's to run.",
+  'git stash dumps the full untracked-file list into context. Use `git diff --name-only`, `git show HEAD:<path>`, or inspect the one file you changed.',
+  'git checkout/restore/reset --hard/clean/switch -f discard uncommitted work, and a file reverted to HEAD loses every uncommitted edit in it, not only yours. Undo your own edit by applying its inverse with Edit. Switch branches with `git switch`. List untracked files with `git status --short`.',
+  "Opening PRs/issues is the user's call. Describe what's ready and stop.",
+  'Blocked by houserules subagent write gate: a subagent may not author a changeset. Changesets are one per feature, not one per incremental change. Describe the change and let the caller record it.',
+  'Blocked by houserules subagent write gate: a subagent may not edit a ledger or changeset file directly.',
+]);
+
+const BARE_SCRIPT_NAME = /^[\w-]+\.(?:mjs|cjs|js)$/;
+// A dispatcher's run is named by joining its scripts, `a.mjs, b.mjs`.
+const JOINED_SCRIPT_NAMES =
+  /^[\w-]+\.(?:mjs|cjs|js)(?:, [\w-]+\.(?:mjs|cjs|js))+$/;
+const PRE_TOOL_USE_LABEL = /^PreToolUse:[\w-]+$/;
+
+/**
+ * Returns a copy with every command reduced to its family, every crash signature reduced
+ * to a module basename or a fixed placeholder, and every Stop hook name that is not a bare
+ * script name reduced to its command family. The input is not mutated.
+ */
+export function redactDocument(document: ReportDocument): ReportDocument {
+  const { stopHooks } = document.hooks;
+  const { fix, bashWall, ...rest } = document;
+  return {
+    ...rest,
+    ...(fix ? { fix: maskFix(fix) } : {}),
+    ...(bashWall ? { bashWall: maskBashWall(bashWall) } : {}),
+    hooks: {
+      ...document.hooks,
+      crashSignatures: redactSignatures(document.hooks.crashSignatures),
+      ...(stopHooks ? { stopHooks: redactStopHooks(stopHooks) } : {}),
+    },
+    guard: document.guard.map(({ reason, guard, ...block }) => ({
+      ...block,
+      ...(reason === undefined ? {} : { reason: redactReason(reason) }),
+      blockedCommand: commandFamily(block.blockedCommand),
+      ...(guard === undefined ? {} : { guard: redactHookName(guard) }),
+    })),
+    friction: {
+      ...document.friction,
+      denials: document.friction.denials.map((denial) => ({
+        ...denial,
+        command: commandFamily(denial.command),
+      })),
+      retryRuns: document.friction.retryRuns.map((run) => ({
+        ...run,
+        command: commandFamily(run.command),
+      })),
+    },
+  };
+}
+
+/** Writes the document as pretty JSON, creating parent directories. */
+export function writeExportFile(path: string, document: ReportDocument): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(document, null, 2)}\n`);
+}
+
+/** Reads and validates each file in order. Throws `HouseError` naming the first bad path. */
+export function readImportFiles(paths: string[]): ReportDocument[] {
+  return paths.map(readImportFile);
+}
 
 // Shell punctuation that can precede the executable: subshell and group openers, quotes.
 function bareToken(token: string): string {
@@ -46,27 +118,9 @@ function commandFamily(command: string): string {
     return `${name} ${nameOf(second)}`;
   return name;
 }
-
-const REASON_REDACTED = '(reason redacted)';
-const READ_GUARD_PREFIX = 'houserules read guard: ';
-function READ_GUARD_ADVICE(path: string): string {
+function formatReadGuardAdvice(path: string): string {
   return `. Don't read it whole — grep for what you need (\`grep -n '<pattern>' ${path}\`) then Read with offset+limit, or re-run this Read with an explicit limit if you truly need a window.`;
 }
-const READ_GUARD_DENYLISTED = 'matches a generated/denylisted pattern';
-const READ_GUARD_REASON = new RegExp(
-  `^${escapeRegExp(READ_GUARD_PREFIX)}(.+?) (${escapeRegExp(READ_GUARD_DENYLISTED)} \\(.+?\\)|is large \\(\\d+ KB > \\d+ KB\\))${escapeRegExp(READ_GUARD_ADVICE('\u0000')).replace('\u0000', '(.+?)')}$`,
-);
-const LEDGER_GATE_REASON =
-  /^(Blocked by houserules subagent write gate: a subagent may not run ledger command )`.+`(\. Describe the issue and let the caller act on it\.)$/;
-const FIXED_REASONS = new Set([
-  "git commit is the user's to run. Describe what's staged and stop.",
-  "git push is the user's to run.",
-  'git stash dumps the full untracked-file list into context. Use `git diff --name-only`, `git show HEAD:<path>`, or inspect the one file you changed.',
-  'git checkout/restore/reset --hard/clean/switch -f discard uncommitted work, and a file reverted to HEAD loses every uncommitted edit in it, not only yours. Undo your own edit by applying its inverse with Edit. Switch branches with `git switch`. List untracked files with `git status --short`.',
-  "Opening PRs/issues is the user's call. Describe what's ready and stop.",
-  'Blocked by houserules subagent write gate: a subagent may not author a changeset. Changesets are one per feature, not one per incremental change. Describe the change and let the caller record it.',
-  'Blocked by houserules subagent write gate: a subagent may not edit a ledger or changeset file directly.',
-]);
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -77,7 +131,7 @@ function redactReadGuardReason(why: string): string {
   const maskedWhy = why.startsWith(READ_GUARD_DENYLISTED)
     ? `${READ_GUARD_DENYLISTED} (<pattern>)`
     : why;
-  return `${READ_GUARD_PREFIX}<path> ${maskedWhy}${READ_GUARD_ADVICE('<path>')}`;
+  return `${READ_GUARD_PREFIX}<path> ${maskedWhy}${formatReadGuardAdvice('<path>')}`;
 }
 
 /**
@@ -113,12 +167,6 @@ function redactSignatures(
   }
   return [...merged].map(([signature, count]) => ({ signature, count }));
 }
-
-const BARE_SCRIPT_NAME = /^[\w-]+\.(?:mjs|cjs|js)$/;
-// A dispatcher's run is named by joining its scripts, `a.mjs, b.mjs`.
-const JOINED_SCRIPT_NAMES =
-  /^[\w-]+\.(?:mjs|cjs|js)(?:, [\w-]+\.(?:mjs|cjs|js))+$/;
-const PRE_TOOL_USE_LABEL = /^PreToolUse:[\w-]+$/;
 // A hook that maps to no script keeps its raw command as its name, and a command can carry a
 // path or an argument. A bare script basename, the per-Stop total row, and a
 // `PreToolUse:<tool>` label are safe.
@@ -165,49 +213,6 @@ function maskFix(fix: FixConfigSummary): FixConfigSummary {
   };
 }
 
-/**
- * Returns a copy with every command reduced to its family, every crash signature reduced
- * to a module basename or a fixed placeholder, and every Stop hook name that is not a bare
- * script name reduced to its command family. The input is not mutated.
- */
-export function redactDocument(document: ReportDocument): ReportDocument {
-  const { stopHooks } = document.hooks;
-  const { fix, bashWall, ...rest } = document;
-  return {
-    ...rest,
-    ...(fix ? { fix: maskFix(fix) } : {}),
-    ...(bashWall ? { bashWall: maskBashWall(bashWall) } : {}),
-    hooks: {
-      ...document.hooks,
-      crashSignatures: redactSignatures(document.hooks.crashSignatures),
-      ...(stopHooks ? { stopHooks: redactStopHooks(stopHooks) } : {}),
-    },
-    guard: document.guard.map(({ reason, guard, ...block }) => ({
-      ...block,
-      ...(reason === undefined ? {} : { reason: redactReason(reason) }),
-      blockedCommand: commandFamily(block.blockedCommand),
-      ...(guard === undefined ? {} : { guard: redactHookName(guard) }),
-    })),
-    friction: {
-      ...document.friction,
-      denials: document.friction.denials.map((denial) => ({
-        ...denial,
-        command: commandFamily(denial.command),
-      })),
-      retryRuns: document.friction.retryRuns.map((run) => ({
-        ...run,
-        command: commandFamily(run.command),
-      })),
-    },
-  };
-}
-
-/** Writes the document as pretty JSON, creating parent directories. */
-export function writeExportFile(path: string, document: ReportDocument): void {
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(document, null, 2)}\n`);
-}
-
 function isReportDocument(value: unknown): value is ReportDocument {
   if (typeof value !== 'object' || value === null) return false;
   const { meta, tokens } = value as { meta?: unknown; tokens?: unknown };
@@ -243,9 +248,4 @@ function readImportFile(path: string): ReportDocument {
       `Cannot import ${path}: the file is not a houserules report export.`,
     );
   return parsed;
-}
-
-/** Reads and validates each file in order. Throws `HouseError` naming the first bad path. */
-export function readImportFiles(paths: string[]): ReportDocument[] {
-  return paths.map(readImportFile);
 }

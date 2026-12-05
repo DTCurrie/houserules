@@ -27,6 +27,8 @@ const NESTED_OVERLAY = join(
 const SIZING_MARKER = '**Size before the spawn.**';
 const temps: string[] = [];
 
+type ScoreRow = Record<string, unknown>;
+
 function envOutsideParentRun(): NodeJS.ProcessEnv {
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
@@ -36,8 +38,6 @@ function envOutsideParentRun(): NodeJS.ProcessEnv {
 function armFile(arm: string, relative: string): string {
   return readFileSync(join(FIXTURE, 'arms', arm, relative), 'utf8');
 }
-
-type ScoreRow = Record<string, unknown>;
 
 function isScoreRow(value: unknown): value is ScoreRow {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

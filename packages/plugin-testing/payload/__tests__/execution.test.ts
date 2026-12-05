@@ -12,6 +12,10 @@ const SHARED_LIB_DIR = fileURLToPath(
   new URL('../../../payload/payload-dist/scripts/lib', import.meta.url),
 );
 
+let dependencyFreeDir: string;
+let stagedRoot: string;
+let stagedScripts: string;
+
 function envWithoutVitestNodePath() {
   const env = { ...process.env };
   delete env.NODE_PATH;
@@ -30,9 +34,13 @@ function stageInstalledScripts(): string {
   return staged;
 }
 
-let dependencyFreeDir: string;
-let stagedRoot: string;
-let stagedScripts: string;
+function runStaged(script: string) {
+  return spawnSync(process.execPath, [join(stagedScripts, script)], {
+    cwd: dependencyFreeDir,
+    encoding: 'utf8',
+    env: envWithoutVitestNodePath(),
+  });
+}
 
 beforeAll(() => {
   dependencyFreeDir = mkdtempSync(join(tmpdir(), 'plugin-testing-bare-'));
@@ -44,14 +52,6 @@ afterAll(() => {
   rmSync(dependencyFreeDir, { recursive: true, force: true });
   rmSync(stagedRoot, { recursive: true, force: true });
 });
-
-function runStaged(script: string) {
-  return spawnSync(process.execPath, [join(stagedScripts, script)], {
-    cwd: dependencyFreeDir,
-    encoding: 'utf8',
-    env: envWithoutVitestNodePath(),
-  });
-}
 
 describe('test-config.mjs invoked with no arguments', () => {
   it('exits 0 and reports no findings, since no files were passed on argv', () => {

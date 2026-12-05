@@ -109,11 +109,8 @@ function copyPayloadLibs() {
 function walkMjsFiles(dir) {
   return readdirSync(dir).flatMap((name) => {
     const full = join(dir, name);
-    return statSync(full).isDirectory()
-      ? walkMjsFiles(full)
-      : full.endsWith('.mjs')
-        ? [full]
-        : [];
+    if (statSync(full).isDirectory()) return walkMjsFiles(full);
+    return full.endsWith('.mjs') ? [full] : [];
   });
 }
 

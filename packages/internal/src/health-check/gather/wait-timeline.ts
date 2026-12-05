@@ -68,6 +68,40 @@ import { basename, dirname, join } from 'node:path';
 import { isCompactionRecord } from './compaction.ts';
 import { isKeepaliveCommand } from './keepalive.ts';
 
+const SCHEMA_VERSION = 'wait-timeline@2';
+const DEFAULT_MIN_SECONDS = 30;
+const OTHER_WORK_SLACK_SECONDS = 5;
+/**
+ * A human prompt counts as re-sent when the next human prompt, compared after lowercasing and
+ * collapsing whitespace, is identical, or both are at least EDIT_PREFIX_CHARS long and share that
+ * prefix. A shorter prompt matches only exactly. Two prompts that diverge sooner are separate work.
+ */
+const EDIT_PREFIX_CHARS = 20;
+const MILLISECONDS_PER_SECOND = 1000;
+const MILLISECONDS_PER_TENTH = 100;
+const TENTHS_PER_SECOND = 10;
+const EXIT_USAGE = 2;
+const INTERIM_PREFIX = 'interim ';
+const TURN_ENDING_TOOL = 'SubagentHandback';
+const ACTIVITY_SUBTYPES: ReadonlySet<string> = new Set([
+  'stop_hook_summary',
+  'turn_duration',
+]);
+const NOT_ACTIONABLE: ReadonlySet<string> = new Set([
+  'interim',
+  'keepalive',
+  'harness',
+  'notice',
+]);
+const MAIN_PARTY = 'main';
+const TIMER = Object.freeze({ sleep: 'sleep', keepalive: 'keepalive' });
+const OWED_STATE = Object.freeze({
+  running: 'running',
+  reported: 'reported',
+} satisfies Record<OwedState, OwedState>);
+const USAGE =
+  'usage: node wait-timeline.ts [--sessions <sessions.txt>] [--min-seconds <n>] [--json <out>] [<main.jsonl>...]';
+
 interface ToolInput {
   command?: unknown;
   to?: string;
@@ -170,32 +204,6 @@ interface OwedTracker {
   heard: (input: WaitInput) => void;
   firstAt: (end: number) => string | null;
 }
-
-const SCHEMA_VERSION = 'wait-timeline@2';
-const DEFAULT_MIN_SECONDS = 30;
-const OTHER_WORK_SLACK_SECONDS = 5;
-/**
- * A human prompt counts as re-sent when the next human prompt, compared after lowercasing and
- * collapsing whitespace, is identical, or both are at least EDIT_PREFIX_CHARS long and share that
- * prefix. A shorter prompt matches only exactly. Two prompts that diverge sooner are separate work.
- */
-const EDIT_PREFIX_CHARS = 20;
-const MILLISECONDS_PER_SECOND = 1000;
-const MILLISECONDS_PER_TENTH = 100;
-const TENTHS_PER_SECOND = 10;
-const EXIT_USAGE = 2;
-const INTERIM_PREFIX = 'interim ';
-const TURN_ENDING_TOOL = 'SubagentHandback';
-const ACTIVITY_SUBTYPES = new Set(['stop_hook_summary', 'turn_duration']);
-const NOT_ACTIONABLE = new Set(['interim', 'keepalive', 'harness', 'notice']);
-const MAIN_PARTY = 'main';
-const TIMER = Object.freeze({ sleep: 'sleep', keepalive: 'keepalive' });
-const OWED_STATE = Object.freeze({
-  running: 'running',
-  reported: 'reported',
-} satisfies Record<OwedState, OwedState>);
-const USAGE =
-  'usage: node wait-timeline.ts [--sessions <sessions.txt>] [--min-seconds <n>] [--json <out>] [<main.jsonl>...]';
 
 function usageError(message: string): never {
   console.error(message);
@@ -481,19 +489,25 @@ function makeMessageOwedCheck(
   sends: Send[],
   inputs: WaitInput[],
 ): MessageOwedCheck {
-  return (agentId, after) =>
-    sends.some(
-      (send) =>
-        send.to === agentId &&
-        send.at > after &&
-        !inputs.some(
-          (other) =>
-            other.kind === 'report' &&
-            other.subject === agentId &&
-            other.at > after &&
-            other.at < send.at,
-        ),
-    );
+  return (agentId, after) => {
+    for (const send of sends) {
+      if (send.to !== agentId || send.at <= after) continue;
+      let hasReportBetween = false;
+      for (const other of inputs) {
+        if (
+          other.kind === 'report' &&
+          other.subject === agentId &&
+          other.at > after &&
+          other.at < send.at
+        ) {
+          hasReportBetween = true;
+          break;
+        }
+      }
+      if (!hasReportBetween) return true;
+    }
+    return false;
+  };
 }
 
 function makeActionableCheck(
@@ -684,7 +698,7 @@ function createOwedTracker(isMessageOwed: MessageOwedCheck): OwedTracker {
   const agents = new Map<string, OwedState>();
   const commands = new Set<string>();
   return {
-    started(block, toolUseResult) {
+    started: (block, toolUseResult) => {
       if (block.name === 'Agent' && toolUseResult?.agentId) {
         if (toolUseResult.isAsync || block.input?.run_in_background) {
           agents.set(toolUseResult.agentId, OWED_STATE.running);
@@ -702,11 +716,11 @@ function createOwedTracker(isMessageOwed: MessageOwedCheck): OwedTracker {
         commands.add(taskId);
       }
     },
-    resumed(agentId) {
+    resumed: (agentId) => {
       if (agentId === MAIN_PARTY) return;
       agents.set(agentId, OWED_STATE.running);
     },
-    heard(input) {
+    heard: (input) => {
       const { subject } = input;
       if (subject === null) return;
       if (input.kind === 'report') agents.set(subject, OWED_STATE.reported);
@@ -715,7 +729,7 @@ function createOwedTracker(isMessageOwed: MessageOwedCheck): OwedTracker {
         commands.delete(subject);
     },
     /** The label of the first item owed at `end`, a `finished` before a `report` before a command. */
-    firstAt(end) {
+    firstAt: (end) => {
       for (const [agentId, state] of agents) {
         if (state === OWED_STATE.reported && isMessageOwed(agentId, end))
           return `finished ${agentId}`;
@@ -794,9 +808,12 @@ function formatTable(waits: Wait[]): string {
     wait.otherWork,
     wait.charge,
   ]);
-  const widths = header.map((name, column) =>
-    Math.max(name.length, ...rows.map((row) => row[column]!.length)),
-  );
+  const widths: number[] = [];
+  for (const [column, name] of header.entries()) {
+    const cellLengths: number[] = [];
+    for (const row of rows) cellLengths.push(row[column]!.length);
+    widths.push(Math.max(name.length, ...cellLengths));
+  }
   function format(row: string[]): string {
     return row
       .map((cell, column) => cell.padEnd(widths[column]!))

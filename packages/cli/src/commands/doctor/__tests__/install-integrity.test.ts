@@ -25,7 +25,7 @@ import type { HouseConfig } from '@houserules/api';
 import type { HouseManifest } from '@houserules/api/internal';
 import { detect } from '../../../detect.js';
 import type { Ctx } from '../../../detect.js';
-import { MODULES } from '../../../plan.js';
+import { builtInModules } from '../../../plan.js';
 import type { Registry } from '../../../plugin-registry.js';
 import { buildRegistry } from '../../../plugin-resolver.js';
 import { checkInstallIntegrity } from '../install-integrity.js';
@@ -36,6 +36,13 @@ const KIT_ROOT = resolve(
   '../../../..',
 );
 const FIXTURE_ROOT = join(KIT_ROOT, 'test/plugin-fixture');
+
+const NOW = Date.parse('2026-11-22T12:00:00.000Z');
+const HOUR_MS = 60 * 60 * 1000;
+
+const HOOK_WIRING_FILE = '.claude/scripts/hook-wiring.json';
+
+const MANIFEST_FILE = '.claude/houserules.manifest.json';
 
 function ensureFixtureSelfLink(): void {
   const link = join(FIXTURE_ROOT, 'node_modules', '@houserules', 'cli');
@@ -65,7 +72,11 @@ function ctxWithFixturePlugin(modules: string[], files: string[] = []): Ctx {
 }
 
 function registryFor(ctx: Ctx): Registry {
-  return buildRegistry(FIXTURE_ROOT, ctx.claude.houseConfig ?? null, MODULES);
+  return buildRegistry(
+    FIXTURE_ROOT,
+    ctx.claude.houseConfig ?? null,
+    builtInModules,
+  );
 }
 
 function retiredMessages(
@@ -74,6 +85,107 @@ function retiredMessages(
   return result.findings
     .filter((f) => f.msg.includes('no longer'))
     .map((f) => f.msg);
+}
+
+function ctxWithInstalledVersion(
+  kitVersion: string,
+  overrides: Partial<Ctx> = {},
+): Ctx {
+  const manifest: HouseManifest = {
+    kitVersion,
+    installedAt: '2026-01-01T00:00:00.000Z',
+    modules: [],
+    files: {},
+  };
+  const base = makeCtx({
+    git: { isRepo: false, top: '/repo', hasCommits: false, branch: 'main' },
+    ...overrides,
+  });
+  return { ...base, claude: { ...base.claude, manifest } };
+}
+
+function cacheCheckedAgo(
+  ageMs: number,
+  latest: Record<string, string>,
+): string {
+  return JSON.stringify({
+    checkedAt: new Date(NOW - ageMs).toISOString(),
+    latest,
+  });
+}
+
+function publishedAs(
+  latest: string | null,
+  env: NodeJS.ProcessEnv = {},
+  cacheText: string | null = null,
+): PublishedVersionLookup & { calls: number } {
+  const lookup = {
+    env,
+    calls: 0,
+    now: () => NOW,
+    readCache: () => cacheText,
+    latestVersion: () => {
+      lookup.calls += 1;
+      return latest;
+    },
+  };
+  return lookup;
+}
+
+function repoWith(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), 'kit-upgrade-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+  return root;
+}
+
+function readJsonFile(root: string, path: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(join(root, path), 'utf8'));
+}
+
+function writeJsonFile(root: string, path: string, value: unknown): void {
+  writeFileSync(join(root, path), JSON.stringify(value, null, 2) + '\n');
+}
+
+/**
+ * Records `script` as an installed hook script no payload ships, the state a release that drops
+ * a dispatched hook leaves behind, and lists it in the dispatcher's wiring when `dispatched`.
+ */
+function retireScript(root: string, script: string, dispatched: boolean): void {
+  writeFileSync(join(root, '.claude/scripts', script), '');
+  const manifest = readJsonFile(root, MANIFEST_FILE) as {
+    files: Record<string, string>;
+  };
+  manifest.files[`.claude/scripts/${script}`] = 'deadbeef';
+  writeJsonFile(root, MANIFEST_FILE, manifest);
+  if (!dispatched) return;
+  const wiring = readJsonFile(root, HOOK_WIRING_FILE) as {
+    events: Record<string, { script: string }[]>;
+  };
+  wiring.events.PreToolUse = [...(wiring.events.PreToolUse ?? []), { script }];
+  writeJsonFile(root, HOOK_WIRING_FILE, wiring);
+}
+
+function retiredScriptMessages(root: string): string[] {
+  const ctx = detect(root);
+  const kitVersion = ctx.claude.manifest?.kitVersion ?? '';
+  return checkInstallIntegrity(root, ctx, kitVersion, null, publishedAs(null))
+    .findings.map((finding) => finding.msg)
+    .filter((msg) => msg.startsWith('retired houserules hook script'));
+}
+
+function trackManifest(root: string): void {
+  execFileSync('git', ['add', '-f', MANIFEST_FILE], { cwd: root });
+}
+
+function manifestTrackedFindings(root: string, kitVersion: string) {
+  const ctx = detect(root);
+  return checkInstallIntegrity(root, ctx, kitVersion, null).findings.filter(
+    (finding) => finding.id === 'manifest-tracked',
+  );
 }
 
 describe('checkInstallIntegrity, houserules version check', () => {
@@ -112,54 +224,6 @@ describe('checkInstallIntegrity, houserules version check', () => {
     ).toEqual([]);
   });
 });
-
-function ctxWithInstalledVersion(
-  kitVersion: string,
-  overrides: Partial<Ctx> = {},
-): Ctx {
-  const manifest: HouseManifest = {
-    kitVersion,
-    installedAt: '2026-01-01T00:00:00.000Z',
-    modules: [],
-    files: {},
-  };
-  const base = makeCtx({
-    git: { isRepo: false, top: '/repo', hasCommits: false, branch: 'main' },
-    ...overrides,
-  });
-  return { ...base, claude: { ...base.claude, manifest } };
-}
-
-const NOW = Date.parse('2026-11-22T12:00:00.000Z');
-const HOUR_MS = 60 * 60 * 1000;
-
-function cacheCheckedAgo(
-  ageMs: number,
-  latest: Record<string, string>,
-): string {
-  return JSON.stringify({
-    checkedAt: new Date(NOW - ageMs).toISOString(),
-    latest,
-  });
-}
-
-function publishedAs(
-  latest: string | null,
-  env: NodeJS.ProcessEnv = {},
-  cacheText: string | null = null,
-): PublishedVersionLookup & { calls: number } {
-  const lookup = {
-    env,
-    calls: 0,
-    now: () => NOW,
-    readCache: () => cacheText,
-    latestVersion: () => {
-      lookup.calls += 1;
-      return latest;
-    },
-  };
-  return lookup;
-}
 
 describe('checkInstallIntegrity, published version check', () => {
   it('names both versions and the update commands when the install is behind latest', () => {
@@ -332,16 +396,6 @@ describe('checkInstallIntegrity, published version check', () => {
   );
 });
 
-function repoWith(files: Record<string, string>): string {
-  const root = mkdtempSync(join(tmpdir(), 'kit-upgrade-'));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  for (const [path, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
-  }
-  return root;
-}
-
 describe('checkInstallIntegrity, upgrade command shared with the session hook', () => {
   it.each(UPGRADE_CASES)('names $command for $name', ({ files, command }) => {
     const root = repoWith(files);
@@ -446,43 +500,6 @@ describe('checkInstallIntegrity, plugin-aware retired-script check', () => {
   });
 });
 
-const HOOK_WIRING_FILE = '.claude/scripts/hook-wiring.json';
-
-function readJsonFile(root: string, path: string): Record<string, unknown> {
-  return JSON.parse(readFileSync(join(root, path), 'utf8'));
-}
-
-function writeJsonFile(root: string, path: string, value: unknown): void {
-  writeFileSync(join(root, path), JSON.stringify(value, null, 2) + '\n');
-}
-
-/**
- * Records `script` as an installed hook script no payload ships, the state a release that drops
- * a dispatched hook leaves behind, and lists it in the dispatcher's wiring when `dispatched`.
- */
-function retireScript(root: string, script: string, dispatched: boolean): void {
-  writeFileSync(join(root, '.claude/scripts', script), '');
-  const manifest = readJsonFile(root, MANIFEST_FILE) as {
-    files: Record<string, string>;
-  };
-  manifest.files[`.claude/scripts/${script}`] = 'deadbeef';
-  writeJsonFile(root, MANIFEST_FILE, manifest);
-  if (!dispatched) return;
-  const wiring = readJsonFile(root, HOOK_WIRING_FILE) as {
-    events: Record<string, { script: string }[]>;
-  };
-  wiring.events.PreToolUse = [...(wiring.events.PreToolUse ?? []), { script }];
-  writeJsonFile(root, HOOK_WIRING_FILE, wiring);
-}
-
-function retiredScriptMessages(root: string): string[] {
-  const ctx = detect(root);
-  const kitVersion = ctx.claude.manifest?.kitVersion ?? '';
-  return checkInstallIntegrity(root, ctx, kitVersion, null, publishedAs(null))
-    .findings.map((finding) => finding.msg)
-    .filter((msg) => msg.startsWith('retired houserules hook script'));
-}
-
 describe('checkInstallIntegrity, retired-script check under hook dispatch', () => {
   it('reports a retired script the hook wiring still dispatches as still wired', () => {
     const root = useInstalledRepo('npm-single');
@@ -531,19 +548,6 @@ describe('checkInstallIntegrity, given a config and a manifest that disagree on 
     );
   });
 });
-
-const MANIFEST_FILE = '.claude/houserules.manifest.json';
-
-function trackManifest(root: string): void {
-  execFileSync('git', ['add', '-f', MANIFEST_FILE], { cwd: root });
-}
-
-function manifestTrackedFindings(root: string, kitVersion: string) {
-  const ctx = detect(root);
-  return checkInstallIntegrity(root, ctx, kitVersion, null).findings.filter(
-    (finding) => finding.id === 'manifest-tracked',
-  );
-}
 
 describe('checkInstallIntegrity, given a tracked manifest', () => {
   it('raises manifest-tracked naming update with no flags when the ignore block lists it', () => {

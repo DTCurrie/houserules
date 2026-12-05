@@ -36,6 +36,117 @@ function attachment(
   });
 }
 
+function turn(
+  timestamp: string,
+  model: string | undefined,
+  usage: [number, number, number, number],
+): string {
+  return line({
+    type: 'assistant',
+    sessionId: 'sess-1',
+    timestamp,
+    message: {
+      role: 'assistant',
+      model,
+      usage: {
+        input_tokens: usage[0],
+        output_tokens: usage[1],
+        cache_read_input_tokens: usage[2],
+        cache_creation_input_tokens: usage[3],
+      },
+    },
+  });
+}
+
+function ingestPair() {
+  const corpus = emptyCorpus(['slug']);
+  ingestTranscript(
+    corpus,
+    'sess-1.jsonl',
+    [
+      turn('2026-10-01T10:00:00Z', 'model-a', [10, 20, 100, 5]),
+      turn('2026-10-01T10:01:00Z', 'model-a', [1, 2, 3, 4]),
+    ].join('\n'),
+  );
+  const row = corpus.files[0]!;
+  ingestTranscript(
+    corpus,
+    'agent-1.jsonl',
+    [
+      turn('2026-10-01T10:05:00Z', 'model-b', [7, 8, 9, 10]),
+      turn('2026-10-01T10:04:00Z', undefined, [2, 3, 0, 1]),
+    ].join('\n'),
+    row,
+  );
+  return row;
+}
+
+function response(
+  id: string,
+  usage: Record<string, unknown>,
+  extra: Record<string, unknown> = {},
+): string {
+  return line({
+    type: 'assistant',
+    sessionId: 'sess-1',
+    timestamp: '2026-11-18T10:00:00.000Z',
+    requestId: `req-${id}`,
+    message: {
+      id: `msg-${id}`,
+      role: 'assistant',
+      model: 'model-a',
+      usage,
+      content: [{ type: 'text', text: 'x' }],
+    },
+    ...extra,
+  });
+}
+
+function summary(fields: Record<string, unknown>, sessionId = 'sess-1') {
+  return line({
+    type: 'system',
+    subtype: 'stop_hook_summary',
+    sessionId,
+    timestamp: '2026-11-18T10:00:00.000Z',
+    ...fields,
+  });
+}
+
+function toolUse(name: string, input: Record<string, unknown>, id: string) {
+  return {
+    type: 'tool_use',
+    id,
+    name,
+    input,
+  };
+}
+
+function bashPair(
+  id: string,
+  command: string,
+  startedAt: string,
+  answeredAt: string,
+): string {
+  return [
+    line({
+      type: 'assistant',
+      timestamp: startedAt,
+      message: {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }],
+      },
+    }),
+    line({
+      type: 'user',
+      timestamp: answeredAt,
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }],
+      },
+    }),
+  ].join('\n');
+}
+
 describe('readCorpus since filter', () => {
   let base: string;
   const since = Date.parse('2026-08-23');
@@ -270,51 +381,6 @@ describe('ingestTranscript entrypoint', () => {
 });
 
 describe('ingestTranscript per-session usage', () => {
-  function turn(
-    timestamp: string,
-    model: string | undefined,
-    usage: [number, number, number, number],
-  ): string {
-    return line({
-      type: 'assistant',
-      sessionId: 'sess-1',
-      timestamp,
-      message: {
-        role: 'assistant',
-        model,
-        usage: {
-          input_tokens: usage[0],
-          output_tokens: usage[1],
-          cache_read_input_tokens: usage[2],
-          cache_creation_input_tokens: usage[3],
-        },
-      },
-    });
-  }
-
-  function ingestPair() {
-    const corpus = emptyCorpus(['slug']);
-    ingestTranscript(
-      corpus,
-      'sess-1.jsonl',
-      [
-        turn('2026-10-01T10:00:00Z', 'model-a', [10, 20, 100, 5]),
-        turn('2026-10-01T10:01:00Z', 'model-a', [1, 2, 3, 4]),
-      ].join('\n'),
-    );
-    const row = corpus.files[0]!;
-    ingestTranscript(
-      corpus,
-      'agent-1.jsonl',
-      [
-        turn('2026-10-01T10:05:00Z', 'model-b', [7, 8, 9, 10]),
-        turn('2026-10-01T10:04:00Z', undefined, [2, 3, 0, 1]),
-      ].join('\n'),
-      row,
-    );
-    return row;
-  }
-
   it('counts one API response split over several records once', () => {
     function block(extra: Record<string, unknown>) {
       return line({
@@ -526,27 +592,6 @@ describe('subagent placeholder usage before Claude Code 2.1.307', () => {
 });
 
 describe('ingestTranscript 1-hour cache writes and main requests', () => {
-  function response(
-    id: string,
-    usage: Record<string, unknown>,
-    extra: Record<string, unknown> = {},
-  ): string {
-    return line({
-      type: 'assistant',
-      sessionId: 'sess-1',
-      timestamp: '2026-11-18T10:00:00.000Z',
-      requestId: `req-${id}`,
-      message: {
-        id: `msg-${id}`,
-        role: 'assistant',
-        model: 'model-a',
-        usage,
-        content: [{ type: 'text', text: 'x' }],
-      },
-      ...extra,
-    });
-  }
-
   it('sums the 1-hour part of cache writes and leaves cacheWrite as the total', () => {
     const corpus = emptyCorpus(['slug']);
     ingestTranscript(
@@ -677,16 +722,6 @@ describe('ingestTranscript 1-hour cache writes and main requests', () => {
 });
 
 describe('ingestTranscript stop hook summaries', () => {
-  function summary(fields: Record<string, unknown>, sessionId = 'sess-1') {
-    return line({
-      type: 'system',
-      subtype: 'stop_hook_summary',
-      sessionId,
-      timestamp: '2026-11-18T10:00:00.000Z',
-      ...fields,
-    });
-  }
-
   it('reads one run per hook with the statusMessage preferred over the command, stamped 2.1.322', () => {
     const corpus = emptyCorpus(['slug']);
     ingestTranscript(
@@ -773,15 +808,6 @@ describe('ingestTranscript stop hook summaries', () => {
 });
 
 describe('ingestTranscript Artifact actions', () => {
-  function toolUse(name: string, input: Record<string, unknown>, id: string) {
-    return {
-      type: 'tool_use',
-      id,
-      name,
-      input,
-    };
-  }
-
   it('records the action of an Artifact call and ignores a non-string action or another tool', () => {
     const corpus = emptyCorpus(['slug']);
     ingestTranscript(
@@ -809,32 +835,6 @@ describe('ingestTranscript Artifact actions', () => {
 });
 
 describe('Bash calls across a main and a subagent transcript', () => {
-  function bashPair(
-    id: string,
-    command: string,
-    startedAt: string,
-    answeredAt: string,
-  ): string {
-    return [
-      line({
-        type: 'assistant',
-        timestamp: startedAt,
-        message: {
-          role: 'assistant',
-          content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }],
-        },
-      }),
-      line({
-        type: 'user',
-        timestamp: answeredAt,
-        message: {
-          role: 'user',
-          content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }],
-        },
-      }),
-    ].join('\n');
-  }
-
   it('tags the subagent call with its parent session and keeps both', () => {
     const corpus = emptyCorpus(['slug']);
     ingestTranscript(

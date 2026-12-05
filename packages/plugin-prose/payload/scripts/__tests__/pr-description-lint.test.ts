@@ -8,6 +8,16 @@ import { editHouseConfig } from '#test/installed-tree';
 const LINT = '.claude/scripts/pr-description-lint.mjs';
 const PLUGIN_DIR = fileURLToPath(new URL('../../..', import.meta.url));
 
+const VALID_BODY = `Adds a ghost variant to Button so consumers get a low-emphasis style.
+
+### Cityville
+
+- \`Button\` adds a \`variant="ghost"\` value.
+
+### Testing
+
+Ran \`pnpm test\`.`;
+
 function stage(): string {
   return useInstalledRepo('pnpm-monorepo', {
     modules: 'prose/pr-description',
@@ -27,16 +37,6 @@ function lint(root: string, output: string, ...args: string[]) {
 function insertBeforeTesting(body: string, section: string): string {
   return body.replace('### Testing', `${section}\n\n### Testing`);
 }
-
-const VALID_BODY = `Adds a ghost variant to Button so consumers get a low-emphasis style.
-
-### Cityville
-
-- \`Button\` adds a \`variant="ghost"\` value.
-
-### Testing
-
-Ran \`pnpm test\`.`;
 
 describe('pr-description-lint.mjs fenced wrapper', () => {
   it('exits 0 with no findings for a well-formed wrapped description', () => {

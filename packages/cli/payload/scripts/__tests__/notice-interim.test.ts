@@ -9,6 +9,15 @@ import { interimTaskIds } from '../notice-interim.mjs';
 
 const NOTICE = '.claude/scripts/notice-interim.mjs';
 
+const INTERIM = notice(
+  'ae8cc00d1c5f49c69',
+  'Agent "Orchestrate ignored-payload phase 4 eject" is waiting on its own background work',
+);
+const FINISHED = notice(
+  'a1b0b31bc7eb81448',
+  'Agent "Orchestrate phase 2" finished',
+);
+
 function notice(taskId: string, summary: string): string {
   return [
     '<task-notification>',
@@ -22,15 +31,6 @@ function notice(taskId: string, summary: string): string {
     '</task-notification>',
   ].join('\n');
 }
-
-const INTERIM = notice(
-  'ae8cc00d1c5f49c69',
-  'Agent "Orchestrate ignored-payload phase 4 eject" is waiting on its own background work',
-);
-const FINISHED = notice(
-  'a1b0b31bc7eb81448',
-  'Agent "Orchestrate phase 2" finished',
-);
 
 describe('interimTaskIds', () => {
   it.each([

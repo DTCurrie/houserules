@@ -6,6 +6,14 @@ import { describe, expect, it } from 'vitest';
 import { emptyCorpus, ingestTranscript } from '../transcript-events.js';
 import { computeHookHealth, renderHookHealth } from '../hook-health.js';
 
+const NO_LOG_ROOT = mkdtempSync(join(tmpdir(), 'hook-health-empty-'));
+
+const wrapper =
+  '[ -f x ] || { echo "[houserules] guard-bash.mjs missing. Run: npx houserules update" >&2; exit 1; }';
+
+const CHECK_COMMAND =
+  '[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/changeset-check.mjs" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/changeset-check.mjs" || exit 0';
+
 function attachmentLine(fields: {
   hookName: string;
   exitCode?: number;
@@ -52,7 +60,114 @@ function assistantReadLine(id: string): string {
   });
 }
 
-const NO_LOG_ROOT = mkdtempSync(join(tmpdir(), 'hook-health-empty-'));
+function errorLine(id: string, stderr: string): string {
+  return JSON.stringify({
+    type: 'user',
+    sessionId: 'sess-1',
+    message: {
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: id,
+          is_error: true,
+          content: `PreToolUse:Bash hook error: [${wrapper}]: ${stderr}`,
+        },
+      ],
+    },
+  });
+}
+
+function corpusOf(lines: string[]) {
+  const corpus = emptyCorpus(['slug']);
+  ingestTranscript(corpus, 'slow.jsonl', lines.join('\n'));
+  return corpus;
+}
+
+function row(command: string, durations: number[]) {
+  return durations.map((durationMs) =>
+    stopSummaryLine('2.1.327', [{ command, durationMs }]),
+  );
+}
+
+function render(lines: string[]) {
+  const corpus = emptyCorpus(['slug']);
+  ingestTranscript(corpus, 'tail.jsonl', lines.join('\n'));
+  return computeHookHealth(corpus, NO_LOG_ROOT);
+}
+
+function reportForStderr(stderr: string) {
+  const corpus = emptyCorpus(['slug']);
+  ingestTranscript(
+    corpus,
+    'a.jsonl',
+    attachmentLine({
+      hookName: 'PreToolUse:Bash',
+      exitCode: 1,
+      stderr,
+      sessionId: 'sess-1',
+    }),
+  );
+  return computeHookHealth(corpus, NO_LOG_ROOT);
+}
+
+function run(
+  at: string,
+  script: string,
+  event: string,
+  fields: {
+    durationMilliseconds: number;
+    exitCode?: number | null;
+    hasOutput?: boolean;
+  },
+): string {
+  return JSON.stringify({
+    at,
+    event,
+    script,
+    exitCode: fields.exitCode ?? 0,
+    hasOutput: fields.hasOutput ?? false,
+    durationMilliseconds: fields.durationMilliseconds,
+  });
+}
+
+function rootWithLogs(current: string[], rotated: string[]): string {
+  const root = mkdtempSync(join(tmpdir(), 'hook-health-log-'));
+  mkdirSync(join(root, '.claude/state'), { recursive: true });
+  writeFileSync(
+    join(root, '.claude/state/hook-runs.jsonl'),
+    current.join('\n') + '\n',
+  );
+  writeFileSync(
+    join(root, '.claude/state/hook-runs.1.jsonl'),
+    rotated.join('\n') + '\n',
+  );
+  return root;
+}
+
+function windowedCorpus() {
+  const corpus = emptyCorpus(['slug']);
+  corpus.firstTs = Date.parse('2026-11-01T00:00:00.000Z');
+  corpus.lastTs = Date.parse('2026-11-10T00:00:00.000Z');
+  return corpus;
+}
+
+function stopSummaryLine(
+  version: string,
+  hooks: { command?: string; statusMessage?: string; durationMs?: number }[],
+  timestamp?: string,
+): string {
+  return JSON.stringify({
+    type: 'system',
+    subtype: 'stop_hook_summary',
+    sessionId: 'sess-stop',
+    ...(timestamp ? { timestamp } : {}),
+    version,
+    hookInfos: hooks,
+    hookErrors: [],
+    preventedContinuation: false,
+  });
+}
 
 describe('computeHookHealth', () => {
   it('aggregates fires, nonZero, crashes, blocks, and durations per hook', () => {
@@ -298,26 +413,6 @@ describe('renderHookHealth', () => {
 });
 
 describe('computeHookHealth from error tool_results', () => {
-  const wrapper =
-    '[ -f x ] || { echo "[houserules] guard-bash.mjs missing. Run: npx houserules update" >&2; exit 1; }';
-  function errorLine(id: string, stderr: string): string {
-    return JSON.stringify({
-      type: 'user',
-      sessionId: 'sess-1',
-      message: {
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: id,
-            is_error: true,
-            content: `PreToolUse:Bash hook error: [${wrapper}]: ${stderr}`,
-          },
-        ],
-      },
-    });
-  }
-
   it('counts a JSON deny, recorded with no echoed command, as a block and not a crash', () => {
     const corpus = emptyCorpus(['slug']);
     ingestTranscript(
@@ -407,26 +502,6 @@ describe('computeHookHealth from error tool_results', () => {
     ]);
   });
 });
-
-function stopSummaryLine(
-  version: string,
-  hooks: { command?: string; statusMessage?: string; durationMs?: number }[],
-  timestamp?: string,
-): string {
-  return JSON.stringify({
-    type: 'system',
-    subtype: 'stop_hook_summary',
-    sessionId: 'sess-stop',
-    ...(timestamp ? { timestamp } : {}),
-    version,
-    hookInfos: hooks,
-    hookErrors: [],
-    preventedContinuation: false,
-  });
-}
-
-const CHECK_COMMAND =
-  '[ -f "$CLAUDE_PROJECT_DIR/.claude/scripts/changeset-check.mjs" ] && exec node "$CLAUDE_PROJECT_DIR/.claude/scripts/changeset-check.mjs" || exit 0';
 
 describe('Stop hook timing from stop_hook_summary records', () => {
   const corpus = emptyCorpus(['slug']);
@@ -527,12 +602,6 @@ describe('Stop hook timing from stop_hook_summary records', () => {
 });
 
 describe('Stop hook slow run list', () => {
-  function corpusOf(lines: string[]) {
-    const corpus = emptyCorpus(['slug']);
-    ingestTranscript(corpus, 'slow.jsonl', lines.join('\n'));
-    return corpus;
-  }
-
   it('lists only the run over the threshold, with session and date, and none on the total row', () => {
     const report = computeHookHealth(
       corpusOf([
@@ -570,17 +639,6 @@ describe('Stop hook slow run list', () => {
 });
 
 describe('Stop hook tail share', () => {
-  function row(command: string, durations: number[]) {
-    return durations.map((durationMs) =>
-      stopSummaryLine('2.1.327', [{ command, durationMs }]),
-    );
-  }
-  function render(lines: string[]) {
-    const corpus = emptyCorpus(['slug']);
-    ingestTranscript(corpus, 'tail.jsonl', lines.join('\n'));
-    return computeHookHealth(corpus, NO_LOG_ROOT);
-  }
-
   it('counts 1001 ms as slow and 1000 ms as not', () => {
     const report = render(row('a.mjs', [1000, 1001, 5]));
     expect(report.stopHooks?.[0]).toMatchObject({ runs: 3, slowRuns: 1 });
@@ -630,23 +688,8 @@ describe('Stop hook tail share', () => {
 });
 
 describe('hook failures attributed through hook-dispatch.mjs', () => {
-  function report(stderr: string) {
-    const corpus = emptyCorpus(['slug']);
-    ingestTranscript(
-      corpus,
-      'a.jsonl',
-      attachmentLine({
-        hookName: 'PreToolUse:Bash',
-        exitCode: 1,
-        stderr,
-        sessionId: 'sess-1',
-      }),
-    );
-    return computeHookHealth(corpus, NO_LOG_ROOT);
-  }
-
   it('names the underlying script for one attribution line', () => {
-    const result = report(
+    const result = reportForStderr(
       '[houserules] hook-dispatch: guard-bash.mjs exited 1\nError: boom\n',
     );
     expect(result.rows.map((row) => [row.hook, row.crashes])).toEqual([
@@ -658,7 +701,7 @@ describe('hook failures attributed through hook-dispatch.mjs', () => {
   });
 
   it('counts two attribution lines in one record as two failures', () => {
-    const result = report(
+    const result = reportForStderr(
       [
         '[houserules] hook-dispatch: guard-bash.mjs exited 1',
         'first stderr',
@@ -684,7 +727,7 @@ describe('hook failures attributed through hook-dispatch.mjs', () => {
       'd.mjs is missing',
       'e.mjs was killed by SIGKILL',
     ];
-    const result = report(
+    const result = reportForStderr(
       forms.map((form) => `[houserules] hook-dispatch: ${form}`).join('\n'),
     );
     expect(result.rows.map((row) => row.hook).sort()).toEqual([
@@ -697,53 +740,12 @@ describe('hook failures attributed through hook-dispatch.mjs', () => {
   });
 
   it('leaves a record without attribution lines under its own hook name', () => {
-    const result = report('plain failure');
+    const result = reportForStderr('plain failure');
     expect(result.rows.map((row) => row.hook)).toEqual(['PreToolUse:Bash']);
   });
 });
 
 describe('computeHookHealth from the dispatcher run log', () => {
-  function run(
-    at: string,
-    script: string,
-    event: string,
-    fields: {
-      exitCode?: number | null;
-      hasOutput?: boolean;
-      durationMilliseconds: number;
-    },
-  ): string {
-    return JSON.stringify({
-      at,
-      event,
-      script,
-      exitCode: fields.exitCode ?? 0,
-      hasOutput: fields.hasOutput ?? false,
-      durationMilliseconds: fields.durationMilliseconds,
-    });
-  }
-
-  function rootWithLogs(current: string[], rotated: string[]): string {
-    const root = mkdtempSync(join(tmpdir(), 'hook-health-log-'));
-    mkdirSync(join(root, '.claude/state'), { recursive: true });
-    writeFileSync(
-      join(root, '.claude/state/hook-runs.jsonl'),
-      current.join('\n') + '\n',
-    );
-    writeFileSync(
-      join(root, '.claude/state/hook-runs.1.jsonl'),
-      rotated.join('\n') + '\n',
-    );
-    return root;
-  }
-
-  function windowedCorpus() {
-    const corpus = emptyCorpus(['slug']);
-    corpus.firstTs = Date.parse('2026-11-01T00:00:00.000Z');
-    corpus.lastTs = Date.parse('2026-11-10T00:00:00.000Z');
-    return corpus;
-  }
-
   const root = rootWithLogs(
     [
       run('2026-11-02T10:00:00.000Z', 'changeset-check.mjs', 'Stop', {

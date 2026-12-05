@@ -65,6 +65,7 @@ const targetSchema = z.strictObject({
       'Regen module: re-run `command` when a file matching `sourceGlob` is edited.',
     ),
 });
+export type HouseConfigTarget = Simplify<z.infer<typeof targetSchema>>;
 
 /**
  * One plugin houserules loads. `config` is the deliberate hole in an otherwise strict schema:
@@ -405,7 +406,15 @@ const HouseConfigSchema = z.strictObject({
 
 /** The validated shape of `.claude/houserules.config.json`. */
 export type HouseConfig = Simplify<z.infer<typeof HouseConfigSchema>>;
-export type HouseConfigTarget = Simplify<z.infer<typeof targetSchema>>;
+
+/** Sections whose unknown keys are not "fields": the message names what they hold. */
+const UNKNOWN_KEY_NOUNS: Record<string, string> = {
+  guard: 'guard switch',
+  changesets: 'changesets setting',
+  readGuard: 'read-guard setting',
+  scripts: 'scripts setting',
+  payload: 'payload setting',
+};
 
 /**
  * The published JSON Schema, which powers editor IntelliSense via `$schema`.
@@ -424,27 +433,6 @@ export function buildJsonSchema(): Record<string, unknown> {
       'Per-repo configuration for houserules (.claude/houserules.config.json).',
     ...body,
   };
-}
-
-/** Sections whose unknown keys are not "fields": the message names what they hold. */
-const UNKNOWN_KEY_NOUNS: Record<string, string> = {
-  guard: 'guard switch',
-  changesets: 'changesets setting',
-  readGuard: 'read-guard setting',
-  scripts: 'scripts setting',
-  payload: 'payload setting',
-};
-
-function problemsFrom(error: z.ZodError): string[] {
-  return error.issues.flatMap((issue) => {
-    const path = issue.path.join('.');
-    if (issue.code === 'unrecognized_keys') {
-      const noun = UNKNOWN_KEY_NOUNS[path] ?? 'field';
-      const prefix = path === '' ? '' : `${path}.`;
-      return issue.keys.map((key) => `${prefix}${key} is not a known ${noun}`);
-    }
-    return [path === '' ? issue.message : `${path} ${issue.message}`];
-  });
 }
 
 export class HouseConfigError extends Error {
@@ -492,4 +480,20 @@ export function validateHouseConfig(raw: string): string[] {
     if (error instanceof HouseConfigError) return error.problems;
     throw error;
   }
+}
+
+function problemsFrom(error: z.ZodError): string[] {
+  return error.issues.flatMap((issue) => {
+    const path = issue.path.join('.');
+    if (issue.code === 'unrecognized_keys') {
+      const noun = UNKNOWN_KEY_NOUNS[path] ?? 'field';
+      const prefix = path === '' ? '' : `${path}.`;
+      const problems: string[] = [];
+      for (const key of issue.keys) {
+        problems.push(`${prefix}${key} is not a known ${noun}`);
+      }
+      return problems;
+    }
+    return [path === '' ? issue.message : `${path} ${issue.message}`];
+  });
 }

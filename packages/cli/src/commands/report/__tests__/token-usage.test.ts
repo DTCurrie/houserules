@@ -16,6 +16,45 @@ function line(record: unknown): string {
   return JSON.stringify(record);
 }
 
+function fileUsage(overrides: Partial<FileUsage>): FileUsage {
+  return {
+    file: 'sess-abcdef12.jsonl',
+    turns: 1,
+    input: 1,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    toolResults: 0,
+    models: new Set(),
+    sidechainTurns: 0,
+    skippedLines: 0,
+    excludedPlaceholderRecords: 0,
+    byOrigin: { main: emptyUsageSlice(), subagent: emptyUsageSlice() },
+    byModel: new Map(),
+    ...overrides,
+  };
+}
+
+function render(file: FileUsage): string[] {
+  const report: TokenUsageReport = {
+    files: [file],
+    totals: {
+      turns: 1,
+      input: 1,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      toolResults: 0,
+      models: [],
+      sidechainTurns: 0,
+      skippedLines: 0,
+      excludedPlaceholderRecords: 0,
+    },
+    unreadableFileCount: 0,
+  };
+  return renderTokenUsage(report);
+}
+
 describe('computeTokenUsage', () => {
   it('sums input, output, and cache tokens from a type-keyed assistant record', () => {
     const corpus = emptyCorpus(['slug']);
@@ -463,45 +502,6 @@ describe('renderTokenUsage per-session breakdown', () => {
   const HOUR_MS = 3_600_000;
   const MINUTE_MS = 60_000;
   const START = 1_700_000_000_000;
-
-  function fileUsage(overrides: Partial<FileUsage>): FileUsage {
-    return {
-      file: 'sess-abcdef12.jsonl',
-      turns: 1,
-      input: 1,
-      output: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      toolResults: 0,
-      models: new Set(),
-      sidechainTurns: 0,
-      skippedLines: 0,
-      excludedPlaceholderRecords: 0,
-      byOrigin: { main: emptyUsageSlice(), subagent: emptyUsageSlice() },
-      byModel: new Map(),
-      ...overrides,
-    };
-  }
-
-  function render(file: FileUsage): string[] {
-    const report: TokenUsageReport = {
-      files: [file],
-      totals: {
-        turns: 1,
-        input: 1,
-        output: 0,
-        cacheRead: 0,
-        cacheWrite: 0,
-        toolResults: 0,
-        models: [],
-        sidechainTurns: 0,
-        skippedLines: 0,
-        excludedPlaceholderRecords: 0,
-      },
-      unreadableFileCount: 0,
-    };
-    return renderTokenUsage(report);
-  }
 
   const ROW =
     '  sess-abc  turns 1  in 1  out 0  cache_read 0  cache_write 0  tools 0  weighted-in 1';

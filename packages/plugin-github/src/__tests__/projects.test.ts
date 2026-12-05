@@ -8,6 +8,9 @@ import type { Answers, Ctx, PluginApi } from '@houserules/api';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
+const CTX = {} as Ctx;
+const ANSWERS = {} as Answers;
+
 function buildApi(config?: unknown): PluginApi {
   return {
     payload: {
@@ -84,9 +87,6 @@ function buildApi(config?: unknown): PluginApi {
     config,
   };
 }
-
-const CTX = {} as Ctx;
-const ANSWERS = {} as Answers;
 
 describe('projects plugin', () => {
   it('contributes exactly one optional module named "projects"', () => {

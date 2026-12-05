@@ -6,26 +6,10 @@
  */
 
 import { areaForSurface, joinListField } from './project-shape.mjs';
-
-/**
- * `values` plus the provenance a backlog item needs to be rebuilt from the board alone.
- *
- * `Filed` and `Chat` were added as columns and only ever written by `backfill`, so anything
- * created after that migration reached the board without them and rendered `????-??-??` once the
- * queue drained. A column the index reads has to be written by the path that creates the item,
- * not only by the one that repairs it.
- */
-function withProvenance(
-  op: { date: string; chat: string | null },
-  values: FieldValue[],
-): FieldValue[] {
-  const out = [...values];
-  if (op.date) out.push({ field: 'Filed', kind: 'date', value: op.date });
-  if (op.chat !== null)
-    out.push({ field: 'Chat', kind: 'text', value: op.chat });
-  return out;
-}
 import type { PushOp } from './push-queue.mjs';
+
+/** Which project field names on the boards this plugin creates hold a date rather than text. */
+const DATE_FIELD_NAMES: ReadonlySet<string> = new Set(['Filed', 'Decided']);
 
 /**
  * One field assignment, named rather than keyed by id.
@@ -132,9 +116,6 @@ export function fieldValuesFor(op: PushOp): FieldValue[] {
   }
 }
 
-/** Which project field names on the boards this plugin creates hold a date rather than text. */
-const DATE_FIELD_NAMES: ReadonlySet<string> = new Set(['Filed', 'Decided']);
-
 /** The `set-field` value {@link FieldValue} for a `backfill` write of `field` to `value`. */
 export function backfillFieldValue(field: string, value: string): FieldValue {
   return DATE_FIELD_NAMES.has(field)
@@ -176,4 +157,23 @@ export function fieldValueLiteral(
       );
     }
   }
+}
+
+/**
+ * `values` plus the provenance a backlog item needs to be rebuilt from the board alone.
+ *
+ * `Filed` and `Chat` were added as columns and only ever written by `backfill`, so anything
+ * created after that migration reached the board without them and rendered `????-??-??` once the
+ * queue drained. A column the index reads has to be written by the path that creates the item,
+ * not only by the one that repairs it.
+ */
+function withProvenance(
+  op: { date: string; chat: string | null },
+  values: FieldValue[],
+): FieldValue[] {
+  const out = [...values];
+  if (op.date) out.push({ field: 'Filed', kind: 'date', value: op.date });
+  if (op.chat !== null)
+    out.push({ field: 'Chat', kind: 'text', value: op.chat });
+  return out;
 }

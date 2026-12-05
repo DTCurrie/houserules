@@ -13,45 +13,9 @@ import {
 
 export { createPayloadBuilders };
 
-/**
- * A directory-local `.gitignore` that ignores everything under it except itself, so the
- * exclusion travels with a clone without touching the repo's own `.gitignore`.
- *
- * @param commentLines The `# ...` lines explaining what the directory holds and why it is
- *   excluded, without the trailing `*`/`!.gitignore` body, which every caller shares.
- */
-export function selfGitignoreAction(
-  module: string,
-  dest: string,
-  commentLines: string[],
-  reason: string,
-): WriteAction {
-  return {
-    kind: 'write',
-    dest,
-    content: [...commentLines, '*', '!.gitignore', ''].join('\n'),
-    module,
-    reason,
-  };
-}
-
-/**
- * Resolves `@houserules/payload`'s own built payload root, the one publish-time source for the
- * six shared libs. Every consumer that needs a `lib` copy, kit-owned modules and plugins alike,
- * derives it from here, so there is one source for a lib copy rather than several.
- */
-function payloadLibRoot(): string {
-  const require = createRequire(import.meta.url);
-  const payloadPackageJson =
-    require.resolve('@houserules/payload/package.json');
-  return join(dirname(payloadPackageJson), 'payload-dist');
-}
-
 const kitBuilders = createPayloadBuilders(payloadPath());
-const libBuilders = createPayloadBuilders(payloadLibRoot());
 
 export const script = kitBuilders.script;
-export const lib = libBuilders.lib;
 export const skill = kitBuilders.skill;
 export const agent = kitBuilders.agent;
 
@@ -76,6 +40,30 @@ export const rule = kitBuilders.rule;
 export const reference = kitBuilders.reference;
 
 export const template = kitBuilders.template;
+const libBuilders = createPayloadBuilders(payloadLibRoot());
+export const lib = libBuilders.lib;
+
+/**
+ * A directory-local `.gitignore` that ignores everything under it except itself, so the
+ * exclusion travels with a clone without touching the repo's own `.gitignore`.
+ *
+ * @param commentLines The `# ...` lines explaining what the directory holds and why it is
+ *   excluded, without the trailing `*`/`!.gitignore` body, which every caller shares.
+ */
+export function selfGitignoreAction(
+  module: string,
+  dest: string,
+  commentLines: string[],
+  reason: string,
+): WriteAction {
+  return {
+    kind: 'write',
+    dest,
+    content: [...commentLines, '*', '!.gitignore', ''].join('\n'),
+    module,
+    reason,
+  };
+}
 
 /**
  * The lib copies `actions` imply, given the sidecar a plugin's payload build wrote for it.
@@ -120,4 +108,16 @@ export function deriveLibActions(
     }
   }
   return derived;
+}
+
+/**
+ * Resolves `@houserules/payload`'s own built payload root, the one publish-time source for the
+ * six shared libs. Every consumer that needs a `lib` copy, kit-owned modules and plugins alike,
+ * derives it from here, so there is one source for a lib copy rather than several.
+ */
+function payloadLibRoot(): string {
+  const require = createRequire(import.meta.url);
+  const payloadPackageJson =
+    require.resolve('@houserules/payload/package.json');
+  return join(dirname(payloadPackageJson), 'payload-dist');
 }

@@ -18,6 +18,12 @@ const SCRIPT = join(
   'removal-check.mts',
 );
 
+const SHARED_BODY_LINES = 20;
+const BODY = Array.from(
+  { length: SHARED_BODY_LINES },
+  (_, n) => `line ${n}`,
+).join('\n');
+
 function removalCheck(args: string[], cwd: string) {
   const result = spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd,
@@ -43,12 +49,6 @@ function write(path: string, text: string): void {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
 }
-
-const SHARED_BODY_LINES = 20;
-const BODY = Array.from(
-  { length: SHARED_BODY_LINES },
-  (_, n) => `line ${n}`,
-).join('\n');
 
 function repo(files: string[]): string {
   const dir = mkdtempSync(join(tmpdir(), 'removal-check-'));

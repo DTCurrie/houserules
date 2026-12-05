@@ -26,6 +26,12 @@ const OTHER_HOOK = {
   durationMs: 40,
 };
 
+let work = '';
+let counter = 0;
+
+const FILLER_LINES_PER_SIDE = 50_000;
+const FILLER_TIME = '2026-11-01T12:00:00.000Z';
+
 interface MetaLine {
   kind: 'meta';
   schema: string;
@@ -111,12 +117,6 @@ function itemAt<TItem>(items: TItem[], index: number): TItem {
   assert.ok(item !== undefined, `item ${index} exists`);
   return item;
 }
-
-let work = '';
-let counter = 0;
-
-const FILLER_LINES_PER_SIDE = 50_000;
-const FILLER_TIME = '2026-11-01T12:00:00.000Z';
 
 function slugify(text: string): string {
   return text.replace(/[^a-zA-Z0-9]/g, '-');

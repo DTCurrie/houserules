@@ -15,6 +15,46 @@ import {
 } from './hook-crash.js';
 import { renderTable } from './render-table.js';
 
+export const GUARD_SCRIPT = 'guard-bash.mjs';
+export const STOP_TOTAL_LABEL = '(per Stop total)';
+const STOP_EVENT = 'Stop';
+const TOTAL_SECONDS_DECIMALS = 1;
+const MEDIAN_PERCENTILE = 50;
+
+const STOP_HOOK_TIMEOUT_MS = 120_000;
+const MS_PER_SECOND = 1000;
+const SLOW_STOP_MS = 1000;
+/** Column label for {@link formatTailShare}, derived so it tracks the threshold. */
+export const SLOW_STOP_LABEL = `over ${SLOW_STOP_MS / MS_PER_SECOND}s`;
+const PERCENT = 100;
+const TAIL_SHARE_DECIMALS = 2;
+const ABSENT = '-';
+
+// A summary names a hook by its statusMessage when it set one. lint-fix.ts sets the first
+// text, and the second is the older wording field-quality-scan.mjs also maps.
+const STATUS_MESSAGE_SCRIPTS: ReadonlyMap<string, string> = new Map([
+  ['Running lint/format auto-fix', 'lint-format-fix.mjs'],
+  ['Running lint:fix + format:fix', 'lint-format-fix.mjs'],
+]);
+const SCRIPT_BASENAME = /([\w-]+\.mjs)/;
+
+const DISPATCHER_SCRIPT = 'hook-dispatch.mjs';
+
+// A guard block reaches the transcript only as an error tool_result, which records no exit
+// code and no position, so the synthesized fire takes the blocking exit and no position.
+const BLOCKING_EXIT_CODE = 2;
+const UNKNOWN_TOOL_USE_POSITION = 0;
+
+export interface HookHealthReport {
+  rows: HookHealthRow[];
+  crashSignatures: { signature: string; count: number }[];
+  bashCalls: number;
+  /** Absent in a document exported before Stop runs were read, and rendered as absent, not zero. */
+  stopHooks?: StopHookRow[];
+  /** Absent when the repo has no dispatcher run log, and in a document exported before it was read. */
+  runLog?: RunLogReport;
+}
+
 interface HookHealthRow {
   hook: string;
   fires: number;
@@ -27,9 +67,9 @@ interface HookHealthRow {
 }
 
 interface SlowStopRun {
-  date?: string;
   session: string;
   durationMs: number;
+  date?: string;
 }
 
 /** One Stop hook's timing over every `stop_hook_summary`, quiet runs included. */
@@ -56,7 +96,7 @@ interface StopHookRow {
    * the token rows carry. Absent in a document exported before it was recorded. A run whose
    * record had no timestamp has no `date`.
    */
-  timedOutRuns?: { date?: string; session: string }[];
+  timedOutRuns?: { session: string; date?: string }[];
   /**
    * Each run counted in {@link slowRuns}, with its ISO timestamp, the session's `file` key, and
    * its duration. Absent in a document exported before it was recorded, and on the per-Stop
@@ -91,20 +131,111 @@ interface RunLogReport {
   guard?: RunLogTiming;
 }
 
-export interface HookHealthReport {
-  rows: HookHealthRow[];
-  crashSignatures: { signature: string; count: number }[];
-  bashCalls: number;
-  /** Absent in a document exported before Stop runs were read, and rendered as absent, not zero. */
-  stopHooks?: StopHookRow[];
-  /** Absent when the repo has no dispatcher run log, and in a document exported before it was read. */
-  runLog?: RunLogReport;
+interface HookAccumulator {
+  fires: number;
+  nonZero: number;
+  crashes: number;
+  blocks: number;
+  durations: number[];
 }
 
-export const GUARD_SCRIPT = 'guard-bash.mjs';
-const STOP_EVENT = 'Stop';
-const TOTAL_SECONDS_DECIMALS = 1;
-const MEDIAN_PERCENTILE = 50;
+/** `<count> (<pct>%)` of runs over {@link SLOW_STOP_MS}, or `-` for a row without the count. */
+export function formatTailShare(row: StopHookRow): string {
+  if (row.slowRuns === undefined) return ABSENT;
+  const pct = row.runs ? (row.slowRuns / row.runs) * PERCENT : 0;
+  return `${row.slowRuns} (${pct.toFixed(TAIL_SHARE_DECIMALS)}%)`;
+}
+
+/** `root` is the repo root holding the dispatcher run log under `.claude/state/`. */
+export function computeHookHealth(
+  corpus: Corpus,
+  root: string,
+): HookHealthReport {
+  const byHook = new Map<string, HookAccumulator>();
+  const crashSignatureCounts = new Map<string, number>();
+  let bashCalls = 0;
+  for (const session of corpus.sessions.values()) {
+    const fires = [
+      ...session.hookFires.flatMap(splitDispatched),
+      ...uncoveredOutcomes(session).map(fireFromOutcome),
+    ];
+    for (const fire of fires) {
+      accumulate(fire, byHook);
+      countCrashSignature(fire, crashSignatureCounts);
+    }
+    bashCalls += session.toolUses.filter((use) => use.name === 'Bash').length;
+  }
+
+  const rows: HookHealthRow[] = [];
+  for (const [hook, row] of byHook) {
+    const durations = [...row.durations].sort((a, b) => a - b);
+    rows.push({
+      hook,
+      fires: row.fires,
+      nonZero: row.nonZero,
+      crashes: row.crashes,
+      blocks: row.blocks,
+      p50: percentile(durations, 50),
+      p95: percentile(durations, 95),
+      max: durations.at(-1) ?? 0,
+    });
+  }
+  rows.sort((a, b) => b.fires - a.fires);
+
+  const crashSignatures = [...crashSignatureCounts.entries()]
+    .map(([signature, count]) => ({ signature, count }))
+    .sort((a, b) => b.count - a.count);
+
+  const runLog = computeRunLog(corpus, root);
+  return {
+    rows,
+    crashSignatures,
+    bashCalls,
+    stopHooks: computeStopHooks(corpus, runLog),
+    ...(runLog ? { runLog } : {}),
+  };
+}
+
+export function renderHookHealth(report: HookHealthReport): string[] {
+  const tableRows = report.rows.map((row) => [
+    row.hook,
+    row.fires,
+    row.nonZero,
+    row.crashes,
+    row.blocks,
+    row.p50,
+    row.p95,
+    row.max,
+  ]);
+  const lines = [
+    '-- hook health --',
+    '',
+    ...renderTable(
+      [
+        'hook',
+        'fires',
+        'non-zero',
+        'crashes',
+        'blocks',
+        'p50ms',
+        'p95ms',
+        'maxms',
+      ],
+      tableRows,
+    ),
+    '',
+    '  (fires counts recorded attachments, which exist only when a hook emitted output.',
+    `   For scale: this corpus holds ${report.bashCalls} Bash tool calls.)`,
+  ];
+  if (report.crashSignatures.length) {
+    lines.push('', '  crash signatures:');
+    for (const { signature, count } of report.crashSignatures)
+      lines.push(`    ${String(count).padStart(4)}  ${signature}`);
+  }
+  if (report.stopHooks) lines.push(...renderStopHooks(report.stopHooks));
+  if (report.runLog) lines.push(...renderRunLog(report.runLog));
+  return lines;
+}
 
 function isRunRecord(value: unknown): value is HookRunRecord {
   if (typeof value !== 'object' || value === null) return false;
@@ -187,45 +318,16 @@ function groupStopPaths(records: HookRunRecord[]): StopPathRow[] {
     ]);
     byScript.set(record.script, byPath);
   }
-  return [...byScript.entries()]
-    .flatMap(([script, byPath]) =>
-      [...byPath.entries()].map(([path, durations]): StopPathRow => ({
-        script,
-        path,
-        ...timing(durations),
-      })),
-    )
-    .sort(
-      (a, b) =>
-        a.script.localeCompare(b.script) || a.path.localeCompare(b.path),
-    );
+  const stopPaths: StopPathRow[] = [];
+  for (const [script, byPath] of byScript) {
+    for (const [path, durations] of byPath) {
+      stopPaths.push({ script, path, ...timing(durations) });
+    }
+  }
+  return stopPaths.sort(
+    (a, b) => a.script.localeCompare(b.script) || a.path.localeCompare(b.path),
+  );
 }
-
-interface HookAccumulator {
-  fires: number;
-  nonZero: number;
-  crashes: number;
-  blocks: number;
-  durations: number[];
-}
-
-const STOP_HOOK_TIMEOUT_MS = 120_000;
-const MS_PER_SECOND = 1000;
-const SLOW_STOP_MS = 1000;
-/** Column label for {@link formatTailShare}, derived so it tracks the threshold. */
-export const SLOW_STOP_LABEL = `over ${SLOW_STOP_MS / MS_PER_SECOND}s`;
-const PERCENT = 100;
-const TAIL_SHARE_DECIMALS = 2;
-const ABSENT = '-';
-export const STOP_TOTAL_LABEL = '(per Stop total)';
-
-// A summary names a hook by its statusMessage when it set one. lint-fix.ts sets the first
-// text, and the second is the older wording field-quality-scan.mjs also maps.
-const STATUS_MESSAGE_SCRIPTS = new Map([
-  ['Running lint/format auto-fix', 'lint-format-fix.mjs'],
-  ['Running lint:fix + format:fix', 'lint-format-fix.mjs'],
-]);
-const SCRIPT_BASENAME = /([\w-]+\.mjs)/;
 
 function stopHookName(command: string): string {
   const mapped = STATUS_MESSAGE_SCRIPTS.get(command);
@@ -236,7 +338,7 @@ function stopHookName(command: string): string {
 function stopRow(
   hook: string,
   durations: number[],
-  timedOutRuns: { date?: string; session: string }[],
+  timedOutRuns: { session: string; date?: string }[],
   slowRunList: SlowStopRun[],
 ): StopHookRow {
   const sorted = [...durations].sort((a, b) => a - b);
@@ -252,15 +354,6 @@ function stopRow(
     ...(slowRunList.length ? { slowRunList } : {}),
   };
 }
-
-/** `<count> (<pct>%)` of runs over {@link SLOW_STOP_MS}, or `-` for a row without the count. */
-export function formatTailShare(row: StopHookRow): string {
-  if (row.slowRuns === undefined) return ABSENT;
-  const pct = row.runs ? (row.slowRuns / row.runs) * PERCENT : 0;
-  return `${row.slowRuns} (${pct.toFixed(TAIL_SHARE_DECIMALS)}%)`;
-}
-
-const DISPATCHER_SCRIPT = 'hook-dispatch.mjs';
 
 /**
  * The name a dispatched Stop run shows under. A summary records only the dispatcher's own
@@ -278,7 +371,7 @@ function computeStopHooks(
 ): StopHookRow[] {
   const dispatched = dispatchedName(runLog);
   const byHook = new Map<string, number[]>();
-  const timedOut = new Map<string, { date?: string; session: string }[]>();
+  const timedOut = new Map<string, { session: string; date?: string }[]>();
   const slow = new Map<string, SlowStopRun[]>();
   const totals: number[] = [];
   for (const session of corpus.sessions.values())
@@ -353,11 +446,6 @@ function accumulate(
   else row.blocks += 1;
 }
 
-// A guard block reaches the transcript only as an error tool_result, which records no exit
-// code and no position, so the synthesized fire takes the blocking exit and no position.
-const BLOCKING_EXIT_CODE = 2;
-const UNKNOWN_TOOL_USE_POSITION = 0;
-
 function fireFromOutcome(outcome: HookOutcome): HookFire {
   return {
     hookName: `PreToolUse:${outcome.tool}`,
@@ -391,97 +479,6 @@ function splitDispatched(fire: HookFire): HookFire[] {
     exitCode: failure.exitCode,
     stderr: failure.line,
   }));
-}
-
-/** `root` is the repo root holding the dispatcher run log under `.claude/state/`. */
-export function computeHookHealth(
-  corpus: Corpus,
-  root: string,
-): HookHealthReport {
-  const byHook = new Map<string, HookAccumulator>();
-  const crashSignatureCounts = new Map<string, number>();
-  let bashCalls = 0;
-  for (const session of corpus.sessions.values()) {
-    const fires = [
-      ...session.hookFires.flatMap(splitDispatched),
-      ...uncoveredOutcomes(session).map(fireFromOutcome),
-    ];
-    for (const fire of fires) {
-      accumulate(fire, byHook);
-      countCrashSignature(fire, crashSignatureCounts);
-    }
-    bashCalls += session.toolUses.filter((use) => use.name === 'Bash').length;
-  }
-
-  const rows: HookHealthRow[] = [...byHook.entries()]
-    .map(([hook, row]) => {
-      const durations = [...row.durations].sort((a, b) => a - b);
-      return {
-        hook,
-        fires: row.fires,
-        nonZero: row.nonZero,
-        crashes: row.crashes,
-        blocks: row.blocks,
-        p50: percentile(durations, 50),
-        p95: percentile(durations, 95),
-        max: durations.at(-1) ?? 0,
-      };
-    })
-    .sort((a, b) => b.fires - a.fires);
-
-  const crashSignatures = [...crashSignatureCounts.entries()]
-    .map(([signature, count]) => ({ signature, count }))
-    .sort((a, b) => b.count - a.count);
-
-  const runLog = computeRunLog(corpus, root);
-  return {
-    rows,
-    crashSignatures,
-    bashCalls,
-    stopHooks: computeStopHooks(corpus, runLog),
-    ...(runLog ? { runLog } : {}),
-  };
-}
-
-export function renderHookHealth(report: HookHealthReport): string[] {
-  const tableRows = report.rows.map((row) => [
-    row.hook,
-    row.fires,
-    row.nonZero,
-    row.crashes,
-    row.blocks,
-    row.p50,
-    row.p95,
-    row.max,
-  ]);
-  const lines = [
-    '-- hook health --',
-    '',
-    ...renderTable(
-      [
-        'hook',
-        'fires',
-        'non-zero',
-        'crashes',
-        'blocks',
-        'p50ms',
-        'p95ms',
-        'maxms',
-      ],
-      tableRows,
-    ),
-    '',
-    '  (fires counts recorded attachments, which exist only when a hook emitted output.',
-    `   For scale: this corpus holds ${report.bashCalls} Bash tool calls.)`,
-  ];
-  if (report.crashSignatures.length) {
-    lines.push('', '  crash signatures:');
-    for (const { signature, count } of report.crashSignatures)
-      lines.push(`    ${String(count).padStart(4)}  ${signature}`);
-  }
-  if (report.stopHooks) lines.push(...renderStopHooks(report.stopHooks));
-  if (report.runLog) lines.push(...renderRunLog(report.runLog));
-  return lines;
 }
 
 function renderRunLog(runLog: RunLogReport): string[] {

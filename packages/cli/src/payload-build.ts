@@ -18,89 +18,28 @@ import {
   type PayloadImports,
 } from './payload-imports.js';
 
+/** The default payload root, relative to the package the tool is run from. */
+export const DEFAULT_PAYLOAD_ROOT = 'payload-dist';
+
 /** Every prefix the rewriter recognizes, tried in order. */
 const RECOGNIZED_PREFIXES = [PAYLOAD_IMPORT_PREFIX];
 
-const FROM_SPECIFIER =
+const fromSpecifier =
   /((?:^|\n)\s*(?:import|export)[\s\S]*?from\s+['"])([^'"]+)(['"])/g;
-const DYNAMIC_SPECIFIER = /(\bimport\s*\(\s*['"])([^'"]+)(['"]\s*\))/g;
-const BARE_SPECIFIER = /((?:^|\n)\s*import\s+['"])([^'"]+)(['"])/g;
+const dynamicSpecifier = /(\bimport\s*\(\s*['"])([^'"]+)(['"]\s*\))/g;
+const bareSpecifier = /((?:^|\n)\s*import\s+['"])([^'"]+)(['"])/g;
 
-function walkMjsFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const full = join(dir, name);
-    return statSync(full).isDirectory()
-      ? walkMjsFiles(full)
-      : full.endsWith('.mjs')
-        ? [full]
-        : [];
-  });
-}
-
-function toPosix(path: string): string {
-  return path.split(sep).join('/');
-}
-
-function relativeLibSpecifier(
-  fileDir: string,
-  payloadRoot: string,
-  libName: string,
-): string {
-  const target = join(payloadRoot, 'scripts', 'lib', `${libName}.mjs`);
-  const rel = toPosix(relative(fileDir, target));
-  return rel.startsWith('.') ? rel : `./${rel}`;
-}
+/** Top-level `payload/` directories a plugin never wants copied verbatim into `payload-dist/`. */
+const SKIP_TOP_LEVEL_DIRS: ReadonlySet<string> = new Set([
+  'scripts',
+  '__tests__',
+  '__test__',
+]);
 
 interface RewriteResult {
   source: string;
   changed: boolean;
   libs: string[];
-}
-
-function rewriteImports(
-  source: string,
-  fileDir: string,
-  payloadRoot: string,
-): RewriteResult {
-  const seen = new Set<string>();
-  let changed = false;
-
-  function replace(text: string, pattern: RegExp): string {
-    return text.replace(
-      pattern,
-      (match, prefix: string, spec: string, suffix: string) => {
-        const matchedPrefix = RECOGNIZED_PREFIXES.find((candidate) =>
-          spec.startsWith(candidate),
-        );
-        if (!matchedPrefix) return match;
-        const libName = spec.slice(matchedPrefix.length);
-        // The sidecar records the emitted BASENAME, extension included, because a consumer builds
-        // an install destination straight from it as `.claude/scripts/lib/<name>`. Recording the
-        // bare specifier tail instead produced an extensionless copy that resolved to nothing.
-        seen.add(`${libName}.mjs`);
-        changed = true;
-        return `${prefix}${relativeLibSpecifier(fileDir, payloadRoot, libName)}${suffix}`;
-      },
-    );
-  }
-
-  let rewritten = source;
-  rewritten = replace(rewritten, FROM_SPECIFIER);
-  rewritten = replace(rewritten, DYNAMIC_SPECIFIER);
-  rewritten = replace(rewritten, BARE_SPECIFIER);
-
-  return { source: rewritten, changed, libs: [...seen] };
-}
-
-/** Top-level `payload/` directories a plugin never wants copied verbatim into `payload-dist/`. */
-const SKIP_TOP_LEVEL_DIRS = new Set(['scripts', '__tests__', '__test__']);
-
-function isUnderTestDir(relativePath: string): boolean {
-  // `__test__` is the pre-standard spelling: a plugin authored against the old rule must
-  // still never ship its tests, so both spellings stay excluded here.
-  return relativePath
-    .split(sep)
-    .some((s) => s === '__tests__' || s === '__test__');
 }
 
 /**
@@ -152,6 +91,94 @@ export function assemblePayload(
       filter: (candidate) => !isUnderTestDir(relative(from, candidate)),
     });
   }
+}
+
+export function buildPayload(payloadRoot: string, cwd: string): void {
+  const files = walkMjsFiles(payloadRoot);
+
+  const rewrites = new Map<string, RewriteResult>();
+  for (const file of files) {
+    const source = readFileSync(file, 'utf8');
+    const result = rewriteImports(source, dirname(file), payloadRoot);
+    rewrites.set(file, result);
+  }
+
+  const libs = validateRewrites(payloadRoot, rewrites, cwd);
+
+  for (const [file, result] of rewrites) {
+    if (result.changed) writeFileSync(file, result.source);
+  }
+
+  const sidecar: PayloadImports = { version: 1, libs };
+  writeFileSync(
+    join(payloadRoot, PAYLOAD_IMPORTS_FILE),
+    JSON.stringify(sidecar, null, 2) + '\n',
+  );
+}
+
+function walkMjsFiles(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const full = join(dir, name);
+    if (statSync(full).isDirectory()) return walkMjsFiles(full);
+    return full.endsWith('.mjs') ? [full] : [];
+  });
+}
+
+function toPosix(path: string): string {
+  return path.split(sep).join('/');
+}
+
+function relativeLibSpecifier(
+  fileDir: string,
+  payloadRoot: string,
+  libName: string,
+): string {
+  const target = join(payloadRoot, 'scripts', 'lib', `${libName}.mjs`);
+  const rel = toPosix(relative(fileDir, target));
+  return rel.startsWith('.') ? rel : `./${rel}`;
+}
+
+function rewriteImports(
+  source: string,
+  fileDir: string,
+  payloadRoot: string,
+): RewriteResult {
+  const seen = new Set<string>();
+  let changed = false;
+
+  function replace(text: string, pattern: RegExp): string {
+    return text.replace(
+      pattern,
+      (match, prefix: string, spec: string, suffix: string) => {
+        const matchedPrefix = RECOGNIZED_PREFIXES.find((candidate) =>
+          spec.startsWith(candidate),
+        );
+        if (!matchedPrefix) return match;
+        const libName = spec.slice(matchedPrefix.length);
+        // The sidecar records the emitted BASENAME, extension included, because a consumer builds
+        // an install destination straight from it as `.claude/scripts/lib/<name>`. Recording the
+        // bare specifier tail instead produced an extensionless copy that resolved to nothing.
+        seen.add(`${libName}.mjs`);
+        changed = true;
+        return `${prefix}${relativeLibSpecifier(fileDir, payloadRoot, libName)}${suffix}`;
+      },
+    );
+  }
+
+  let rewritten = source;
+  rewritten = replace(rewritten, fromSpecifier);
+  rewritten = replace(rewritten, dynamicSpecifier);
+  rewritten = replace(rewritten, bareSpecifier);
+
+  return { source: rewritten, changed, libs: [...seen] };
+}
+
+function isUnderTestDir(relativePath: string): boolean {
+  // `__test__` is the pre-standard spelling: a plugin authored against the old rule must
+  // still never ship its tests, so both spellings stay excluded here.
+  return relativePath
+    .split(sep)
+    .some((s) => s === '__tests__' || s === '__test__');
 }
 
 /** Resolves the directory a plugin's build should verify its rewritten lib imports against. */
@@ -226,29 +253,3 @@ function validateRewrites(
 
   return libs;
 }
-
-export function buildPayload(payloadRoot: string, cwd: string): void {
-  const files = walkMjsFiles(payloadRoot);
-
-  const rewrites = new Map<string, RewriteResult>();
-  for (const file of files) {
-    const source = readFileSync(file, 'utf8');
-    const result = rewriteImports(source, dirname(file), payloadRoot);
-    rewrites.set(file, result);
-  }
-
-  const libs = validateRewrites(payloadRoot, rewrites, cwd);
-
-  for (const [file, result] of rewrites) {
-    if (result.changed) writeFileSync(file, result.source);
-  }
-
-  const sidecar: PayloadImports = { version: 1, libs };
-  writeFileSync(
-    join(payloadRoot, PAYLOAD_IMPORTS_FILE),
-    JSON.stringify(sidecar, null, 2) + '\n',
-  );
-}
-
-/** The default payload root, relative to the package the tool is run from. */
-export const DEFAULT_PAYLOAD_ROOT = 'payload-dist';

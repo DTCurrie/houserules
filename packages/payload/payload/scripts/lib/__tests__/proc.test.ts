@@ -9,21 +9,55 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 
-interface RootCase {
-  cwd: string;
-  env?: Record<string, string>;
-  root: string | null;
-}
-
 const scratchDirectories: string[] = [];
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-  for (const directory of scratchDirectories.splice(0)) {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
+const answeredByGit = [
+  ['a subdirectory cwd', subdirectoryOfRepository],
+  ['the root of a linked worktree', linkedWorktreeRoot],
+  ['a cwd inside a nested repository', nestedRepository],
+  ['GIT_DIR set', gitDirSet],
+  ['GIT_WORK_TREE set', gitWorkTreeSet],
+  ['GIT_DISCOVERY_ACROSS_FILESYSTEM set', discoveryAcrossFilesystemSet],
+  ['a stray .git directory missing HEAD', strayDotGitDirectoryWithoutHead],
+  ['core.worktree set', coreWorktreeSet],
+  ['core.worktree set in config.worktree', coreWorktreeInConfigWorktree],
+  ['an [include] section in the repository config', includeSectionInConfig],
+  ['GIT_COMMON_DIR set', gitCommonDirSet],
+] as const;
+
+const refusedByGit = [
+  ['GIT_CEILING_DIRECTORIES naming the root', ceilingAtRoot],
+  ['a cwd inside .git', insideDotGit],
+  ['a stray .git file with no gitdir line', strayDotGitFileWithoutGitdir],
+  ['a .git file naming a missing directory', dotGitFileNamingMissingDirectory],
+  ['core.bare set', coreBareSet],
+  ['a bare repository inside a work tree', bareRepositoryInsideWorkTree],
+  ['a cwd outside any work tree', outsideEveryWorkTree],
+] as const;
+
+const deferredToGit = [
+  ['GIT_DIR set', gitDirSet],
+  ['GIT_WORK_TREE set', gitWorkTreeSet],
+  ['GIT_CEILING_DIRECTORIES set', ceilingAtRoot],
+  ['GIT_DISCOVERY_ACROSS_FILESYSTEM set', discoveryAcrossFilesystemSet],
+  ['a cwd inside .git', insideDotGit],
+  ['a stray .git directory missing HEAD', strayDotGitDirectoryWithoutHead],
+  ['a stray .git file with no gitdir line', strayDotGitFileWithoutGitdir],
+  ['a .git file naming a missing directory', dotGitFileNamingMissingDirectory],
+  ['core.worktree set', coreWorktreeSet],
+  ['core.worktree set in config.worktree', coreWorktreeInConfigWorktree],
+  ['an [include] section in the repository config', includeSectionInConfig],
+  ['GIT_COMMON_DIR set', gitCommonDirSet],
+  ['core.bare set', coreBareSet],
+  ['a bare repository inside a work tree', bareRepositoryInsideWorkTree],
+  ['no .git entry up to the filesystem root', outsideEveryWorkTree],
+] as const;
+
+interface RootCase {
+  cwd: string;
+  root: string | null;
+  env?: Record<string, string>;
+}
 
 function scratch(prefix = 'kit-root-'): string {
   const directory = mkdtempSync(`${realpathSync(tmpdir())}/${prefix}`);
@@ -250,50 +284,16 @@ async function resolveIn({ cwd, env }: RootCase): Promise<string> {
   return inDirectory(cwd, () => repoRoot());
 }
 
-const ANSWERED_BY_GIT = [
-  ['a subdirectory cwd', subdirectoryOfRepository],
-  ['the root of a linked worktree', linkedWorktreeRoot],
-  ['a cwd inside a nested repository', nestedRepository],
-  ['GIT_DIR set', gitDirSet],
-  ['GIT_WORK_TREE set', gitWorkTreeSet],
-  ['GIT_DISCOVERY_ACROSS_FILESYSTEM set', discoveryAcrossFilesystemSet],
-  ['a stray .git directory missing HEAD', strayDotGitDirectoryWithoutHead],
-  ['core.worktree set', coreWorktreeSet],
-  ['core.worktree set in config.worktree', coreWorktreeInConfigWorktree],
-  ['an [include] section in the repository config', includeSectionInConfig],
-  ['GIT_COMMON_DIR set', gitCommonDirSet],
-] as const;
-
-const REFUSED_BY_GIT = [
-  ['GIT_CEILING_DIRECTORIES naming the root', ceilingAtRoot],
-  ['a cwd inside .git', insideDotGit],
-  ['a stray .git file with no gitdir line', strayDotGitFileWithoutGitdir],
-  ['a .git file naming a missing directory', dotGitFileNamingMissingDirectory],
-  ['core.bare set', coreBareSet],
-  ['a bare repository inside a work tree', bareRepositoryInsideWorkTree],
-  ['a cwd outside any work tree', outsideEveryWorkTree],
-] as const;
-
-const DEFERRED_TO_GIT = [
-  ['GIT_DIR set', gitDirSet],
-  ['GIT_WORK_TREE set', gitWorkTreeSet],
-  ['GIT_CEILING_DIRECTORIES set', ceilingAtRoot],
-  ['GIT_DISCOVERY_ACROSS_FILESYSTEM set', discoveryAcrossFilesystemSet],
-  ['a cwd inside .git', insideDotGit],
-  ['a stray .git directory missing HEAD', strayDotGitDirectoryWithoutHead],
-  ['a stray .git file with no gitdir line', strayDotGitFileWithoutGitdir],
-  ['a .git file naming a missing directory', dotGitFileNamingMissingDirectory],
-  ['core.worktree set', coreWorktreeSet],
-  ['core.worktree set in config.worktree', coreWorktreeInConfigWorktree],
-  ['an [include] section in the repository config', includeSectionInConfig],
-  ['GIT_COMMON_DIR set', gitCommonDirSet],
-  ['core.bare set', coreBareSet],
-  ['a bare repository inside a work tree', bareRepositoryInsideWorkTree],
-  ['no .git entry up to the filesystem root', outsideEveryWorkTree],
-] as const;
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  for (const directory of scratchDirectories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 describe('repoRoot', () => {
-  it.each(ANSWERED_BY_GIT)(
+  it.each(answeredByGit)(
     'answers what git answers for %s',
     async (_, build) => {
       const rootCase = build();
@@ -302,7 +302,7 @@ describe('repoRoot', () => {
     },
   );
 
-  it.each(REFUSED_BY_GIT)(
+  it.each(refusedByGit)(
     'returns the cwd where git refuses: %s',
     async (_, build) => {
       const rootCase = build();
@@ -311,7 +311,7 @@ describe('repoRoot', () => {
     },
   );
 
-  it.each(DEFERRED_TO_GIT)(
+  it.each(deferredToGit)(
     'returns the cwd without git on PATH for %s',
     async (_, build) => {
       const rootCase = build();

@@ -19,13 +19,13 @@ export function playwrightMcpModule(api: PluginApi): ModuleDef {
     id,
     title: 'Playwright MCP server config (.claude/mcp/)',
     group: 'optional',
-    hint(): string {
+    hint: (): string => {
       return 'stdio and VS Code configs for the Playwright MCP server, with test-assertion tools enabled';
     },
-    defaultEnabled(): boolean {
+    defaultEnabled: (): boolean => {
       return false;
     },
-    plan(): Action[] {
+    plan: (): Action[] => {
       return [
         api.payload.mcp(
           id,

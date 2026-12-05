@@ -55,6 +55,8 @@ const TABLE_HEADER = [
 const PLACEHOLDER_LINE =
   'No findings are merged yet. Replace this line with the merged finding blocks.';
 
+const entry = process.argv[1];
+
 interface ScaffoldReport {
   path: string;
   text: string;
@@ -63,6 +65,23 @@ interface ScaffoldReport {
 interface DuplicateId {
   id: string;
   paths: string[];
+}
+
+interface FindingRecord {
+  id: string;
+  topic: string;
+  thread: string | null;
+  claim: string;
+  source: string | null;
+  quote: string | null;
+  report: string;
+}
+
+interface Invocation {
+  files: string[];
+  destinations: string;
+  template: string | undefined;
+  jsonl: string | undefined;
 }
 
 /** Ids that appear in more than one report, or twice in one, with every path that holds them. */
@@ -76,85 +95,6 @@ export function findDuplicateIds(
   return [...pathsById]
     .filter(([, paths]) => paths.length > 1)
     .map(([id, paths]) => ({ id, paths }));
-}
-
-interface FindingRecord {
-  id: string;
-  topic: string;
-  thread: string | null;
-  claim: string;
-  source: string | null;
-  quote: string | null;
-  report: string;
-}
-
-function stripQuoting(value: string): string {
-  const match = /^(["`])(.*)\1$/.exec(value);
-  return match ? (match[2] as string) : value;
-}
-
-function firstEvidence(line: string | undefined): {
-  source: string | null;
-  quote: string | null;
-} {
-  if (line === undefined) return { source: null, quote: null };
-  const arrowIndex = line.indexOf('→');
-  const head = (arrowIndex === -1 ? line : line.slice(0, arrowIndex)).trim();
-  const tail = arrowIndex === -1 ? '' : line.slice(arrowIndex + 1).trim();
-  const source = stripQuoting(head) || null;
-  return { source, quote: tail ? stripQuoting(tail) : null };
-}
-
-/** `topic` and `thread` for a report path, by the `<domain>/research/<topic>/<thread>.md` layout. */
-function topicAndThread(path: string): {
-  topic: string;
-  thread: string | null;
-} {
-  const [researchSegment, topicSegment, fileSegment] = resolve(path)
-    .replace(/\\/g, '/')
-    .split('/')
-    .slice(-3);
-  const stem = basename(path, extname(path));
-  const isInResearchTree =
-    researchSegment === RESEARCH_DIRECTORY && fileSegment !== undefined;
-  return isInResearchTree
-    ? { topic: topicSegment as string, thread: stem }
-    : { topic: stem, thread: null };
-}
-
-/** One record per finding, in report order then file order. Duplicate ids are kept. */
-function findingRecords(reports: readonly ScaffoldReport[]): FindingRecord[] {
-  return reports.flatMap(({ path, text }) => {
-    const { topic, thread } = topicAndThread(path);
-    return parseFindings(text).map(({ id, title, fields }) => ({
-      id,
-      topic,
-      thread,
-      claim: title,
-      ...firstEvidence(fields.get('evidence')?.[0]),
-      report: path,
-    }));
-  });
-}
-
-function tableCell(value: string | undefined): string {
-  return (value ?? '').replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|');
-}
-
-function tableLines(reports: readonly ScaffoldReport[]): string[] {
-  const rows = reports.flatMap(({ path, text }) =>
-    parseFindings(text).map(
-      ({ id, title, fields }) =>
-        `| ${id} | ${tableCell(title)} | ${tableCell(fields.get('candidate action')?.[0])} | ${tableCell(fields.get('destination')?.[0])} | \`${path}#${id}\` |`,
-    ),
-  );
-  return [...TABLE_HEADER, ...rows, '', PLACEHOLDER_LINE];
-}
-
-function templateBody(templateText: string): string[] {
-  const lines = templateText.replace(/\r\n/g, '\n').split('\n');
-  const firstSectionIndex = lines.findIndex((line) => /^## /.test(line));
-  return firstSectionIndex === -1 ? [] : lines.slice(firstSectionIndex);
 }
 
 /**
@@ -193,11 +133,79 @@ export function scaffoldSynthesis(
   return lines.join('\n');
 }
 
-interface Invocation {
-  files: string[];
-  destinations: string;
-  template: string | undefined;
-  jsonl: string | undefined;
+function stripQuoting(value: string): string {
+  const match = /^(["`])(.*)\1$/.exec(value);
+  return match ? (match[2] as string) : value;
+}
+
+function firstEvidence(line: string | undefined): {
+  source: string | null;
+  quote: string | null;
+} {
+  if (line === undefined) return { source: null, quote: null };
+  const arrowIndex = line.indexOf('→');
+  const head = (arrowIndex === -1 ? line : line.slice(0, arrowIndex)).trim();
+  const tail = arrowIndex === -1 ? '' : line.slice(arrowIndex + 1).trim();
+  const source = stripQuoting(head) || null;
+  return { source, quote: tail ? stripQuoting(tail) : null };
+}
+
+/** `topic` and `thread` for a report path, by the `<domain>/research/<topic>/<thread>.md` layout. */
+function topicAndThread(path: string): {
+  topic: string;
+  thread: string | null;
+} {
+  const [researchSegment, topicSegment, fileSegment] = resolve(path)
+    .replace(/\\/g, '/')
+    .split('/')
+    .slice(-3);
+  const stem = basename(path, extname(path));
+  const isInResearchTree =
+    researchSegment === RESEARCH_DIRECTORY && fileSegment !== undefined;
+  return isInResearchTree
+    ? { topic: topicSegment as string, thread: stem }
+    : { topic: stem, thread: null };
+}
+
+/** One record per finding, in report order then file order. Duplicate ids are kept. */
+function findingRecords(reports: readonly ScaffoldReport[]): FindingRecord[] {
+  const records: FindingRecord[] = [];
+  for (const { path, text } of reports) {
+    const { topic, thread } = topicAndThread(path);
+    for (const { id, title, fields } of parseFindings(text)) {
+      records.push({
+        id,
+        topic,
+        thread,
+        claim: title,
+        ...firstEvidence(fields.get('evidence')?.[0]),
+        report: path,
+      });
+    }
+  }
+  return records;
+}
+
+function tableCell(value: string | undefined): string {
+  return (value ?? '').replace(/\s+/g, ' ').trim().replace(/\|/g, '\\|');
+}
+
+function tableLines(reports: readonly ScaffoldReport[]): string[] {
+  const rows: string[] = [];
+  for (const { path, text } of reports) {
+    for (const { id, title, fields } of parseFindings(text)) {
+      rows.push(
+        `| ${id} | ${tableCell(title)} | ${tableCell(fields.get('candidate action')?.[0])} | ${tableCell(fields.get('destination')?.[0])} | \`${path}#${id}\` |`,
+      );
+    }
+  }
+  return [...TABLE_HEADER, ...rows, '', PLACEHOLDER_LINE];
+}
+
+function templateBody(templateText: string): string[] {
+  const lines = templateText.replace(/\r\n/g, '\n').split('\n');
+  const firstSectionIndex = lines.findIndex((line) => /^## /.test(line));
+  return firstSectionIndex === -1 ? [] : lines.slice(firstSectionIndex);
 }
 
 function usageError(message: string): never {
@@ -289,7 +297,5 @@ function main(): void {
     : undefined;
   process.stdout.write(scaffoldSynthesis(reports, templateText));
 }
-
-const entry = process.argv[1];
 if (entry && import.meta.url === pathToFileURL(realpathSync(entry)).href)
   main();

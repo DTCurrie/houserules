@@ -9,6 +9,12 @@ import { runCli } from '#test/run';
 import plugin from '../index.js';
 import type { Action, Answers, Ctx, PluginApi } from '@houserules/api';
 
+const CTX = {} as Ctx;
+const ANSWERS = {} as Answers;
+
+const PLUGIN_WIREIT = fileURLToPath(new URL('../..', import.meta.url));
+const MODULES = 'wireit/wireit,wireit/wireit-lint,wireit/wireit-setup';
+
 function buildApi(): PluginApi {
   return {
     payload: {
@@ -85,12 +91,6 @@ function buildApi(): PluginApi {
     config: undefined,
   };
 }
-
-const CTX = {} as Ctx;
-const ANSWERS = {} as Answers;
-
-const PLUGIN_WIREIT = fileURLToPath(new URL('../..', import.meta.url));
-const MODULES = 'wireit/wireit,wireit/wireit-lint,wireit/wireit-setup';
 
 function installed(): string {
   return useInstalledRepo('pnpm-monorepo', {

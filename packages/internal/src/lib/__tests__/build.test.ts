@@ -24,7 +24,6 @@ import {
 } from '../build.ts';
 
 const tmp = mkdtempSync(join(tmpdir(), 'bench-build-test-'));
-after(() => rmSync(tmp, { recursive: true, force: true }));
 
 function git(cwd: string, ...args: string[]): string {
   const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
@@ -63,6 +62,20 @@ function worktrees(repoDir: string): string[] {
     .split('\n')
     .filter((l) => l.startsWith('worktree '));
 }
+
+function writeMarker(cacheDir: string, name: string, marker: unknown): void {
+  mkdirSync(join(cacheDir, name), { recursive: true });
+  writeFileSync(
+    join(cacheDir, name, '.bench-build.json'),
+    JSON.stringify(marker),
+  );
+}
+
+function assertUntouched(repoDir: string, cacheDir: string): void {
+  assert.equal(worktrees(repoDir).length, 1);
+  assert.equal(existsSync(cacheDir) ? readdirSync(cacheDir).length : 0, 0);
+}
+after(() => rmSync(tmp, { recursive: true, force: true }));
 
 describe('ensureBuild', () => {
   it('builds once, then reuses the cached build', () => {
@@ -133,14 +146,6 @@ describe('constants', () => {
   });
 });
 
-function writeMarker(cacheDir: string, name: string, marker: unknown): void {
-  mkdirSync(join(cacheDir, name), { recursive: true });
-  writeFileSync(
-    join(cacheDir, name, '.bench-build.json'),
-    JSON.stringify(marker),
-  );
-}
-
 describe('findNewestBuild', () => {
   it('returns the build whose marker finished last, ignoring a directory with no marker', () => {
     const cacheDir = join(tmp, 'newest', 'cache');
@@ -198,11 +203,6 @@ describe('ensureNewestBuild', () => {
 
 describe('findBuild', () => {
   const MARKER_FILE = '.bench-build.json';
-
-  function assertUntouched(repoDir: string, cacheDir: string): void {
-    assert.equal(worktrees(repoDir).length, 1);
-    assert.equal(existsSync(cacheDir) ? readdirSync(cacheDir).length : 0, 0);
-  }
 
   it('returns null on an empty cache and adds nothing', () => {
     const { repoDir, cacheDir } = fixture('find-empty');

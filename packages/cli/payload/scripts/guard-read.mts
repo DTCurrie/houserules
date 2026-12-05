@@ -21,6 +21,12 @@ import {
 } from '@houserules/payload/config';
 import { globToRe, readStdinJson, repoRoot } from '@houserules/payload/proc';
 
+export interface ReadGuardConfig {
+  maxBytes: number;
+  enabled?: boolean;
+  denyGlobs?: string[];
+}
+
 interface ReadPayload {
   tool_input?: {
     file_path?: string;
@@ -28,12 +34,6 @@ interface ReadPayload {
     offset?: number;
     limit?: number;
   };
-}
-
-export interface ReadGuardConfig {
-  enabled?: boolean;
-  maxBytes: number;
-  denyGlobs?: string[];
 }
 
 /**

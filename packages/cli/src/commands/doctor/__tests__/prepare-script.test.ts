@@ -11,10 +11,6 @@ const WITH_DEPENDENCY =
 
 let root: string;
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'doctor-prepare-'));
-});
-
 function writePackage(text: string): void {
   writeFileSync(join(root, 'package.json'), text);
 }
@@ -22,6 +18,10 @@ function writePackage(text: string): void {
 function flags(fix: boolean): Flags {
   return { fix } as Flags;
 }
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'doctor-prepare-'));
+});
 
 describe('checkPrepareScript', () => {
   it('reports nothing without a package.json', () => {

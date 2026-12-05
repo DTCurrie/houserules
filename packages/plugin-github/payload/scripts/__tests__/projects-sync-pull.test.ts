@@ -52,6 +52,37 @@ if (args[0] === 'api' && args[1] === 'graphql') {
 process.exit(1);
 `;
 
+const BOARD_STUB = `#!/usr/bin/env node
+const { readFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === '--version') process.exit(0);
+if (args[0] === 'auth' && args[1] === 'status') {
+  process.stderr.write("Logged in to github.com as octocat\\n  - Token scopes: 'repo', 'project'\\n");
+  process.exit(0);
+}
+if (args[0] === 'api' && typeof args[1] === 'string' && args[1].startsWith('repos/')) {
+  console.log(JSON.stringify({ admin: true, maintain: true, push: true, triage: true, pull: true }));
+  process.exit(0);
+}
+if (args[0] === 'api' && args[1] === 'graphql') {
+  const query = args[3].slice('query='.length);
+  if (query.includes('repositoryOwner(')) {
+    const nodes = [
+      { id: 'proj-backlog', number: 1, title: 'hello-world Backlog', fields: { nodes: [] } },
+      { id: 'proj-decisions', number: 2, title: 'hello-world Decisions', fields: { nodes: [] } },
+    ];
+    console.log(JSON.stringify({ data: { repositoryOwner: { id: 'owner-id', projectsV2: { nodes } } } }));
+    process.exit(0);
+  }
+  if (query.includes('items(first:')) {
+    const nodes = query.includes('proj-backlog') ? JSON.parse(readFileSync(process.env.GH_STUB_BOARD, 'utf8')) : [];
+    console.log(JSON.stringify({ data: { node: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }));
+    process.exit(0);
+  }
+}
+process.exit(1);
+`;
+
 function stage(): string {
   const root = useInstalledRepo('pnpm-monorepo', {
     modules: 'projects/projects',
@@ -68,6 +99,33 @@ function stage(): string {
 
 function run(root: string) {
   return runScript(root, SCRIPT, { args: ['pull'] });
+}
+
+function readBacklogIndex(root: string) {
+  const raw = readFileSync(
+    join(root, '.claude/ledgers/backlog.index.json'),
+    'utf8',
+  );
+  return JSON.parse(raw) as {
+    entries: { id: string; issueState: string | null }[];
+  };
+}
+
+function boardItem(
+  id: string,
+  content: Record<string, unknown> | null,
+): Record<string, unknown> {
+  return { id: `item-${id}`, content, fieldValues: { nodes: [] } };
+}
+
+function issueContent(number: number, state: string, id: string) {
+  return {
+    __typename: 'Issue',
+    number,
+    title: `Title ${id}`,
+    body: `Body ${id}\n\n<!-- houserules:entry:${id} -->`,
+    state,
+  };
 }
 
 describe('projects-sync pull, board resolution', () => {
@@ -112,54 +170,6 @@ describe('projects-sync pull, board resolution', () => {
   });
 });
 
-const BOARD_STUB = `#!/usr/bin/env node
-const { readFileSync } = require('node:fs');
-const args = process.argv.slice(2);
-if (args[0] === '--version') process.exit(0);
-if (args[0] === 'auth' && args[1] === 'status') {
-  process.stderr.write("Logged in to github.com as octocat\\n  - Token scopes: 'repo', 'project'\\n");
-  process.exit(0);
-}
-if (args[0] === 'api' && typeof args[1] === 'string' && args[1].startsWith('repos/')) {
-  console.log(JSON.stringify({ admin: true, maintain: true, push: true, triage: true, pull: true }));
-  process.exit(0);
-}
-if (args[0] === 'api' && args[1] === 'graphql') {
-  const query = args[3].slice('query='.length);
-  if (query.includes('repositoryOwner(')) {
-    const nodes = [
-      { id: 'proj-backlog', number: 1, title: 'hello-world Backlog', fields: { nodes: [] } },
-      { id: 'proj-decisions', number: 2, title: 'hello-world Decisions', fields: { nodes: [] } },
-    ];
-    console.log(JSON.stringify({ data: { repositoryOwner: { id: 'owner-id', projectsV2: { nodes } } } }));
-    process.exit(0);
-  }
-  if (query.includes('items(first:')) {
-    const nodes = query.includes('proj-backlog') ? JSON.parse(readFileSync(process.env.GH_STUB_BOARD, 'utf8')) : [];
-    console.log(JSON.stringify({ data: { node: { items: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }));
-    process.exit(0);
-  }
-}
-process.exit(1);
-`;
-
-function boardItem(
-  id: string,
-  content: Record<string, unknown> | null,
-): Record<string, unknown> {
-  return { id: `item-${id}`, content, fieldValues: { nodes: [] } };
-}
-
-function issueContent(number: number, state: string, id: string) {
-  return {
-    __typename: 'Issue',
-    number,
-    title: `Title ${id}`,
-    body: `Body ${id}\n\n<!-- houserules:entry:${id} -->`,
-    state,
-  };
-}
-
 describe('projects-sync pull and status, closed upstream', () => {
   let stubDir: string;
   let originalPath: string | undefined;
@@ -192,16 +202,6 @@ describe('projects-sync pull and status, closed upstream', () => {
     delete process.env.GH_STUB_BOARD;
     rmSync(stubDir, { recursive: true, force: true });
   });
-
-  function readBacklogIndex(root: string) {
-    const raw = readFileSync(
-      join(root, '.claude/ledgers/backlog.index.json'),
-      'utf8',
-    );
-    return JSON.parse(raw) as {
-      entries: { id: string; issueState: string | null }[];
-    };
-  }
 
   it('indexes every row with its issue state and status lists exactly the closed ones', () => {
     const root = stage();

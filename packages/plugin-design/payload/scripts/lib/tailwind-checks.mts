@@ -5,7 +5,7 @@ import type { ScannedCandidate } from './tailwind-candidates.mjs';
 import type { LoadedDesignSystem } from './tailwind-design-system.mjs';
 import type { TailwindResult } from './tailwind-host-packages.mjs';
 
-const DECLARATION_TEXT_PATTERN = /[a-zA-Z-]+\s*:\s*[^;{}]+;/g;
+const declarationTextPattern = /[a-zA-Z-]+\s*:\s*[^;{}]+;/g;
 
 /**
  * What the coverage summary counts on this path. The declarations handed to `checkDesign` are
@@ -13,35 +13,6 @@ const DECLARATION_TEXT_PATTERN = /[a-zA-Z-]+\s*:\s*[^;{}]+;/g;
  * `<style>` block, which is the other coverage line printed beside this one.
  */
 const TAILWIND_COVERAGE_UNIT = 'Tailwind class candidates';
-
-/**
- * Groups candidates by their source line.
- *
- * Oxide is not attribute-aware, so it never says which candidates share one `class`
- * attribute. Grouping by line is the honest approximation: a class list that wraps across
- * lines splits into two groups, which loses a pairing rather than inventing one that was
- * never there.
- */
-function groupByLine(
-  candidates: ScannedCandidate[],
-): Map<number, ScannedCandidate[]> {
-  const groups = new Map<number, ScannedCandidate[]>();
-  for (const candidate of candidates) {
-    const existing = groups.get(candidate.line);
-    if (existing) existing.push(candidate);
-    else groups.set(candidate.line, [candidate]);
-  }
-  return groups;
-}
-
-/**
- * Pulls every `property: value;` pair out of a compiled rule, ignoring its selector and any
- * wrapping at-rule such as a responsive variant's `@media` block. `checkDesign` only reads
- * declarations, so the selector Tailwind generated is discarded rather than reused.
- */
-function extractDeclarationTexts(css: string): string[] {
-  return css.match(DECLARATION_TEXT_PATTERN) ?? [];
-}
 
 /**
  * Checks a file's Tailwind class candidates against the design system's checks.
@@ -106,4 +77,33 @@ export async function checkTailwindClasses(
       })),
     },
   };
+}
+
+/**
+ * Groups candidates by their source line.
+ *
+ * Oxide is not attribute-aware, so it never says which candidates share one `class`
+ * attribute. Grouping by line is the honest approximation: a class list that wraps across
+ * lines splits into two groups, which loses a pairing rather than inventing one that was
+ * never there.
+ */
+function groupByLine(
+  candidates: ScannedCandidate[],
+): Map<number, ScannedCandidate[]> {
+  const groups = new Map<number, ScannedCandidate[]>();
+  for (const candidate of candidates) {
+    const existing = groups.get(candidate.line);
+    if (existing) existing.push(candidate);
+    else groups.set(candidate.line, [candidate]);
+  }
+  return groups;
+}
+
+/**
+ * Pulls every `property: value;` pair out of a compiled rule, ignoring its selector and any
+ * wrapping at-rule such as a responsive variant's `@media` block. `checkDesign` only reads
+ * declarations, so the selector Tailwind generated is discarded rather than reused.
+ */
+function extractDeclarationTexts(css: string): string[] {
+  return css.match(declarationTextPattern) ?? [];
 }

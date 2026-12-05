@@ -28,6 +28,32 @@ const PHASE_OK = `# Phase 1: ok
 | 1a  | x    | TODO   |
 `;
 const PHASE_BAD = PHASE_OK.replace('| TODO   |', '| WIP    |');
+
+let repo: string;
+let issuesPath: string;
+let result: ConformanceResult;
+
+interface RuleRow {
+  checker: string;
+  rule: string;
+  failures: number;
+  examples: string[];
+}
+
+interface KindRow {
+  kind: string;
+  documents: number;
+  passed: number;
+  share: number | null;
+  warned: number;
+  checkers: string[];
+  rules: RuleRow[];
+}
+
+interface ConformanceResult {
+  schema: string;
+  kinds: KindRow[];
+}
 function roadmapFor(name: string) {
   return `# ROADMAP: ${name}
 
@@ -53,28 +79,6 @@ function findingBlock(id: string, evidence: string) {
 }
 function changesetWith(summary: string) {
   return `---\n'@x/pkg': patch\n---\n\n${summary}\n`;
-}
-
-interface RuleRow {
-  checker: string;
-  rule: string;
-  failures: number;
-  examples: string[];
-}
-
-interface KindRow {
-  kind: string;
-  documents: number;
-  passed: number;
-  share: number | null;
-  warned: number;
-  checkers: string[];
-  rules: RuleRow[];
-}
-
-interface ConformanceResult {
-  schema: string;
-  kinds: KindRow[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -120,10 +124,6 @@ function readResult(path: string): ConformanceResult {
     throw new Error(`unexpected doc-conformance output in ${path}`);
   return parsed;
 }
-
-let repo: string;
-let issuesPath: string;
-let result: ConformanceResult;
 
 function put(path: string, text: string) {
   mkdirSync(dirname(join(repo, path)), { recursive: true });

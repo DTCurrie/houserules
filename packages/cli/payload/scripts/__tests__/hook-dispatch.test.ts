@@ -32,6 +32,10 @@ const SCRIPT = fileURLToPath(
 );
 const WIRING = '.claude/scripts/hook-wiring.json';
 
+const ok = { kind: 'exited', code: 0 } as const;
+
+const LOG = '.claude/state/hook-runs.jsonl';
+
 function useStagedRepo(): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'hook-dispatch-')));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
@@ -95,7 +99,34 @@ function result(
   return { entry, outcome, stdout, stderr, durationMilliseconds: 0 };
 }
 
-const ok = { kind: 'exited', code: 0 } as const;
+function logLines(root: string, path = LOG): Record<string, unknown>[] {
+  return readFileSync(join(root, path), 'utf8')
+    .split('\n')
+    .filter((line) => line !== '')
+    .map((line) => JSON.parse(line));
+}
+
+function runPreToolUseBash(root: string, command: string) {
+  const settingsCommand = hookCommandsFor(settingsOf(root), 'PreToolUse').find(
+    (c) => c.includes('hook-dispatch.mjs'),
+  );
+  if (!settingsCommand) {
+    throw new Error('no PreToolUse hook command runs hook-dispatch.mjs');
+  }
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.NODE_PATH;
+  env.CLAUDE_PROJECT_DIR = root;
+  return spawnSync('sh', ['-c', settingsCommand], {
+    cwd: root,
+    input: JSON.stringify({
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Bash',
+      tool_input: { command },
+    }),
+    encoding: 'utf8',
+    env,
+  });
+}
 
 describe('matcherSelects', () => {
   it.each([undefined, '', '*'])(
@@ -911,16 +942,8 @@ describe('hook-dispatch.mjs (built script, real execution)', () => {
 });
 
 describe('hook-dispatch.mjs run log', () => {
-  const LOG = '.claude/state/hook-runs.jsonl';
   const ROTATED = '.claude/state/hook-runs.1.jsonl';
   const STOP = JSON.stringify({ hook_event_name: 'Stop' });
-
-  function logLines(root: string, path = LOG): Record<string, unknown>[] {
-    return readFileSync(join(root, path), 'utf8')
-      .split('\n')
-      .filter((line) => line !== '')
-      .map((line) => JSON.parse(line));
-  }
 
   it('writes one record per dispatched script', () => {
     const root = useStagedRepo();
@@ -1043,29 +1066,6 @@ describe('hook-dispatch.mjs run log', () => {
 });
 
 describe('the installed PreToolUse settings command', () => {
-  function runPreToolUseBash(root: string, command: string) {
-    const settingsCommand = hookCommandsFor(
-      settingsOf(root),
-      'PreToolUse',
-    ).find((c) => c.includes('hook-dispatch.mjs'));
-    if (!settingsCommand) {
-      throw new Error('no PreToolUse hook command runs hook-dispatch.mjs');
-    }
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    delete env.NODE_PATH;
-    env.CLAUDE_PROJECT_DIR = root;
-    return spawnSync('sh', ['-c', settingsCommand], {
-      cwd: root,
-      input: JSON.stringify({
-        hook_event_name: 'PreToolUse',
-        tool_name: 'Bash',
-        tool_input: { command },
-      }),
-      encoding: 'utf8',
-      env,
-    });
-  }
-
   it('denies a git commit through guard-bash as PreToolUse JSON on exit 0', () => {
     const root = useInstalledRepo('pnpm-monorepo');
 

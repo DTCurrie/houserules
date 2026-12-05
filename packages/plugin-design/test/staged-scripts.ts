@@ -15,6 +15,12 @@ const SHARED_LIB_DIR = join(
   'payload-dist/scripts/lib',
 );
 
+/** The staged `scripts/` directory, the equivalent of an installed `.claude/scripts/`. */
+export const STAGED_SCRIPTS_DIR = stageScripts();
+
+/** `design.mjs` inside {@link STAGED_SCRIPTS_DIR}, the path every spawning test should use. */
+export const DESIGN_SCRIPT = join(STAGED_SCRIPTS_DIR, 'design.mjs');
+
 /**
  * This package's emitted scripts plus the shared libs from `@houserules/payload`, laid out
  * the way the installer lays them out under `.claude/scripts/`.
@@ -36,9 +42,3 @@ function stageScripts(): string {
   process.on('exit', () => rmSync(root, { recursive: true, force: true }));
   return staged;
 }
-
-/** The staged `scripts/` directory, the equivalent of an installed `.claude/scripts/`. */
-export const STAGED_SCRIPTS_DIR = stageScripts();
-
-/** `design.mjs` inside {@link STAGED_SCRIPTS_DIR}, the path every spawning test should use. */
-export const DESIGN_SCRIPT = join(STAGED_SCRIPTS_DIR, 'design.mjs');

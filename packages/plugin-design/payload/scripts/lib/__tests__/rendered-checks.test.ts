@@ -16,21 +16,23 @@ import { backgroundAlpha, checkRenderedPage } from '../rendered-checks.mts';
 
 import type { RenderSession, SessionResult } from '../cdp-session.mts';
 
+const liveLaunch = await launchBeforeAnyHookTimerStarts();
+
 function stubSession(evaluations: unknown[]): RenderSession {
   let call = 0;
   return {
-    async navigate() {
+    navigate: async () => {
       return { ok: true, value: undefined };
     },
-    async evaluate<TValue>() {
+    evaluate: async <TValue>() => {
       const value = evaluations[call] as TValue;
       call += 1;
       return { ok: true, value };
     },
-    async screenshot() {
+    screenshot: async () => {
       return { ok: true, value: Buffer.from([]) };
     },
-    async close() {},
+    close: async () => {},
   };
 }
 
@@ -45,6 +47,16 @@ function writeTempHtml(html: string): string {
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   return file;
 }
+
+async function launchBeforeAnyHookTimerStarts(): Promise<
+  SessionResult<RenderSession> | undefined
+> {
+  return discoverChrome() ? await launchSession() : undefined;
+}
+
+afterAll(async () => {
+  if (liveLaunch?.ok) await liveLaunch.value.close();
+});
 
 describe('backgroundAlpha', () => {
   it.each([
@@ -206,18 +218,6 @@ describe('checkRenderedPage, computed color drift against an oklch token', () =>
       'computed color rgb(10, 10, 10) matches no token. This is a new value and needs a design decision before it joins the token set.',
     );
   });
-});
-
-async function launchBeforeAnyHookTimerStarts(): Promise<
-  SessionResult<RenderSession> | undefined
-> {
-  return discoverChrome() ? await launchSession() : undefined;
-}
-
-const liveLaunch = await launchBeforeAnyHookTimerStarts();
-
-afterAll(async () => {
-  if (liveLaunch?.ok) await liveLaunch.value.close();
 });
 
 describe.skipIf(!liveLaunch)(

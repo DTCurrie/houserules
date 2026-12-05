@@ -7,6 +7,10 @@ function slice(counts: Partial<UsageSlice>): UsageSlice {
   return { ...emptyUsageSlice(), ...counts };
 }
 
+function weighByInput(s: UsageSlice) {
+  return s.input;
+}
+
 describe('lookupModelPrice', () => {
   it.each([
     { id: 'claude-opus-5-5', price: { input: 4, output: 20, cacheRead: 0.2 } },
@@ -53,10 +57,6 @@ describe('computeListPrice', () => {
     output: 500_000,
   });
   const mystery = slice({ input: 1_000_000 });
-  function weighByInput(s: UsageSlice) {
-    return s.input;
-  }
-
   it('splits dollars into fresh, cache read, cache write, and output across two models', () => {
     const result = computeListPrice(
       [

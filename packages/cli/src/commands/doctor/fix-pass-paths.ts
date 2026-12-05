@@ -10,18 +10,6 @@ import { hasModule } from '@houserules/api';
 const PATH_TAKING_SCRIPTS =
   '`"lint:fix:paths": "eslint --fix"` and `"format:fix:paths": "prettier --write"`';
 
-function isScriptDefined(ctx: Ctx, script: string): boolean {
-  const scriptSets = [
-    ctx.rootPkg?.scripts,
-    ...ctx.packages.map((workspace) => workspace.pkg.scripts),
-  ];
-  return scriptSets.some((scripts) => scripts?.[script] !== undefined);
-}
-
-function quoted(scripts: readonly string[]): string {
-  return scripts.map((script) => `"${script}"`).join(', ');
-}
-
 /**
  * Reports `fix.passPaths` against the fix scripts the Stop hook would run. A Stop with the key
  * off fixes nothing. The key on with a script that targets `.` fixes the whole tree. Both
@@ -71,4 +59,16 @@ export function checkFixPassPaths(ctx: Ctx): CheckResult {
   }
   // CheckResult requires readouts. This check reports only findings.
   return { findings, readouts: [] };
+}
+
+function isScriptDefined(ctx: Ctx, script: string): boolean {
+  const scriptSets = [
+    ctx.rootPkg?.scripts,
+    ...ctx.packages.map((workspace) => workspace.pkg.scripts),
+  ];
+  return scriptSets.some((scripts) => scripts?.[script] !== undefined);
+}
+
+function quoted(scripts: readonly string[]): string {
+  return scripts.map((script) => `"${script}"`).join(', ');
 }

@@ -80,7 +80,7 @@ const INSTALL_COMMANDS: ReadonlyArray<readonly [string, string]> = [
   ['yarn.lock', 'yarn install --frozen-lockfile --offline'],
 ];
 /** A patch header naming the old path of a rename or copy. */
-const SOURCE_HEADER = /^(?:rename|copy) from (.+)$/gm;
+const sourceHeader = /^(?:rename|copy) from (.+)$/gm;
 /** The single-letter escapes git's C-style path quoting writes, and the bytes they stand for. */
 const C_ESCAPES: Readonly<Record<string, number>> = {
   a: 0x07,
@@ -99,6 +99,13 @@ const OCTAL_RADIX = 8;
 const EXIT_FINDING = 1;
 /** A usage error or a failed git call. */
 const EXIT_USAGE = 2;
+const subcommands: Record<string, (args: string[], cwd: string) => string> = {
+  create,
+  patch,
+  check,
+  apply,
+  remove,
+};
 type StopStatus = typeof EXIT_FINDING | typeof EXIT_USAGE;
 
 interface RunResult {
@@ -330,7 +337,7 @@ function patchPaths(patchPath: string, cwd: string): string[] {
     gitBytes(['apply', '--numstat', '-z', patchPath], cwd),
   ).map((entry) => entry.split('\t')[2] ?? '');
   // `git apply --numstat` prints only a rename's new path, so each old path comes from its header.
-  const sources = [...bytes.toString('utf8').matchAll(SOURCE_HEADER)].map(
+  const sources = [...bytes.toString('utf8').matchAll(sourceHeader)].map(
     (match) => unquotePath(match[1] ?? ''),
   );
   return [...new Set([...targets, ...sources])].filter((path) => path !== '');
@@ -413,12 +420,13 @@ function check(args: string[], cwd: string): string {
   const main = mainRoot(cwd);
   const paths = patchPaths(patchPath, main);
   if (paths.length === 0) return 'check: 0 paths, nothing to apply\n';
-  const findings =
-    domain === null
-      ? []
-      : paths
-          .filter((path) => !domain.some((root) => isUnderRoot(path, root)))
-          .map((path) => `outside-domain ${path}`);
+  const findings: string[] = [];
+  if (domain !== null) {
+    for (const path of paths) {
+      if (!domain.some((root) => isUnderRoot(path, root)))
+        findings.push(`outside-domain ${path}`);
+    }
+  }
   findings.push(...doesNotApplyPaths(patchPath, paths, main));
   if (findings.length > 0)
     throw new Stop(EXIT_FINDING, findings.join('\n'), 'stdout');
@@ -564,17 +572,9 @@ function remove(args: string[], cwd: string): string {
   return `remove: ${real}\n`;
 }
 
-const SUBCOMMANDS: Record<string, (args: string[], cwd: string) => string> = {
-  create,
-  patch,
-  check,
-  apply,
-  remove,
-};
-
 function run(args: string[], cwd: string): RunResult {
   const [name = '', ...rest] = args;
-  const subcommand = SUBCOMMANDS[name];
+  const subcommand = subcommands[name];
   if (subcommand === undefined)
     return { status: EXIT_USAGE, stdout: '', stderr: `${USAGE}\n` };
   try {

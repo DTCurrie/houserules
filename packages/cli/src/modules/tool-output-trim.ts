@@ -13,6 +13,9 @@ export const title =
   'Tool-output trim (PostToolUse hook caps oversized tool results)';
 export const group: ModuleGroup = 'optional';
 
+const SCRIPT_NAME = 'tool-output-trim.mjs';
+const MATCHER = 'Bash|Read';
+
 export function hint(): string {
   return 'cap oversized Bash and Read results before they reach the model, keeping head and tail (PostToolUse updatedToolOutput, Claude Code 2.1.121+)';
 }
@@ -20,9 +23,6 @@ export function hint(): string {
 export function defaultEnabled(): boolean {
   return false;
 }
-
-const SCRIPT_NAME = 'tool-output-trim.mjs';
-const MATCHER = 'Bash|Read';
 
 /**
  * A PostToolUse hook that shortens a Bash or Read result over 16 KiB to its head and tail
@@ -52,11 +52,10 @@ export function plan(): Action[] {
  */
 export function check(ctx: Ctx): CheckResult {
   const groups = ctx.claude.settings?.hooks?.['PostToolUse'] ?? [];
-  const wired = groups.some((entry) =>
-    (entry.hooks ?? []).some((hook) =>
-      (hook.command ?? '').includes(SCRIPT_NAME),
-    ),
-  );
+  let wired = false;
+  for (const entry of groups)
+    for (const hook of entry.hooks ?? [])
+      if ((hook.command ?? '').includes(SCRIPT_NAME)) wired = true;
   const findings: Finding[] = wired
     ? []
     : [

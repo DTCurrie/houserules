@@ -14,6 +14,18 @@ import { runCli } from '#test/run';
 import plugin from '../index.js';
 import type { Action, Answers, Ctx, PluginApi } from '@houserules/api';
 
+const CTX = {} as Ctx;
+const ANSWERS = {} as Answers;
+
+const PLUGIN_SVELTE = fileURLToPath(new URL('../..', import.meta.url));
+const PLUGINS = [{ name: PLUGIN_SVELTE, alias: 'svelte' }];
+
+const PRE_RENAME_DESTS = [
+  '.claude/mcp/mcp.http.json',
+  '.claude/mcp/mcp.stdio.json',
+  '.claude/mcp/vscode.mcp.json',
+];
+
 function buildApi(): PluginApi {
   return {
     payload: {
@@ -91,12 +103,6 @@ function buildApi(): PluginApi {
   };
 }
 
-const CTX = {} as Ctx;
-const ANSWERS = {} as Answers;
-
-const PLUGIN_SVELTE = fileURLToPath(new URL('../..', import.meta.url));
-const PLUGINS = [{ name: PLUGIN_SVELTE, alias: 'svelte' }];
-
 function pathGlobs(ruleText: string): string[] {
   const body = ruleText.split('---')[1] ?? '';
   return [...body.matchAll(/^ {2}- ['"](.+?)['"]$/gm)]
@@ -109,12 +115,6 @@ function ruleBody(ruleText: string): string {
   const match = /^---\n[\s\S]*?\n---[ \t]*\n?/.exec(ruleText);
   return match ? ruleText.slice(match[0].length) : ruleText;
 }
-
-const PRE_RENAME_DESTS = [
-  '.claude/mcp/mcp.http.json',
-  '.claude/mcp/mcp.stdio.json',
-  '.claude/mcp/vscode.mcp.json',
-];
 
 function plantPreRenameMcpConfigs(root: string): void {
   const manifestPath = join(root, '.claude/houserules.manifest.json');
@@ -357,22 +357,25 @@ describe('svelte', () => {
       moduleOptions: { 'svelte/svelte': ['sveltekit'] },
     });
     const rulesDir = join(root, '.claude/rules');
-    const codeBlocks = readdirSync(rulesDir)
-      .filter((name) => name.endsWith('.md'))
-      .flatMap((name) => {
-        const body = readFileSync(join(rulesDir, name), 'utf8');
-        return [...body.matchAll(/```[a-z]*\n([\s\S]*?)```/g)].map(
-          (m) => `${name}: ${m[1]}`,
-        );
-      });
+    const codeBlocks: string[] = [];
+    for (const name of readdirSync(rulesDir)) {
+      if (!name.endsWith('.md')) continue;
+      const body = readFileSync(join(rulesDir, name), 'utf8');
+      for (const match of body.matchAll(/```[a-z]*\n([\s\S]*?)```/g)) {
+        codeBlocks.push(`${name}: ${match[1]}`);
+      }
+    }
 
-    const offenders = codeBlocks.flatMap((block) => {
+    const offenders: string[] = [];
+    for (const block of codeBlocks) {
       const violations: string[] = [];
       if (block.includes('export let')) violations.push('export let');
       if (block.includes('on:click')) violations.push('on:click');
       if (/\n\s*\$:/.test(block)) violations.push('$: reactive statement');
-      return violations.map((v) => `${block.split(':')[0]}: ${v}`);
-    });
+      for (const violation of violations) {
+        offenders.push(`${block.split(':')[0]}: ${violation}`);
+      }
+    }
 
     expect(offenders).toEqual([]);
   });

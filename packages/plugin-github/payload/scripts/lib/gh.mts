@@ -9,6 +9,13 @@
 
 import { spawnSync } from 'node:child_process';
 
+const HTTP_STATUS_PATTERN = /HTTP (\d{3})/;
+const TOKEN_SCOPES_LINE_PATTERN = /token scopes:\s*(.+)/i;
+const quotedScopePattern = /'([^']+)'/g;
+const SSH_REMOTE_PATTERN = /^git@github\.com:([^/]+)\/(.+?)(?:\.git)?$/;
+const HTTPS_REMOTE_PATTERN =
+  /^https:\/\/github\.com\/([^/]+)\/(.+?)(?:\.git)?$/;
+
 export interface GhOk<TValue> {
   ok: true;
   value: TValue;
@@ -29,6 +36,26 @@ export interface GhErr {
 
 export type GhResult<TValue> = GhOk<TValue> | GhErr;
 
+/** The authenticated user's permission flags on a repository. */
+export interface RepoPermissions {
+  admin: boolean;
+  maintain: boolean;
+  push: boolean;
+  triage: boolean;
+  pull: boolean;
+}
+
+interface GraphqlEnvelope<TValue> {
+  data?: TValue;
+  errors?: Array<{ message?: string }>;
+}
+
+interface GhInvocation {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
 export function ghOk<TValue>(value: TValue): GhOk<TValue> {
   return {
     ok: true,
@@ -43,22 +70,6 @@ export function ghErr(message: string, status: number | null = null): GhErr {
     message,
   };
 }
-
-/** The authenticated user's permission flags on a repository. */
-export interface RepoPermissions {
-  admin: boolean;
-  maintain: boolean;
-  push: boolean;
-  triage: boolean;
-  pull: boolean;
-}
-
-const HTTP_STATUS_PATTERN = /HTTP (\d{3})/;
-const TOKEN_SCOPES_LINE_PATTERN = /token scopes:\s*(.+)/i;
-const QUOTED_SCOPE_PATTERN = /'([^']+)'/g;
-const SSH_REMOTE_PATTERN = /^git@github\.com:([^/]+)\/(.+?)(?:\.git)?$/;
-const HTTPS_REMOTE_PATTERN =
-  /^https:\/\/github\.com\/([^/]+)\/(.+?)(?:\.git)?$/;
 
 /**
  * Pulls an HTTP status out of `gh`'s stderr, which reports it inline in lines such as
@@ -81,7 +92,7 @@ export function parseTokenScopes(authStatusOutput: string): string[] {
   if (!line) return [];
 
   const scopes: string[] = [];
-  for (const match of line.matchAll(QUOTED_SCOPE_PATTERN)) {
+  for (const match of line.matchAll(quotedScopePattern)) {
     scopes.push(match[1]!.trim().toLowerCase());
   }
   return scopes;
@@ -101,15 +112,6 @@ export function parseGitHubRemoteUrl(
   return match ? { owner: match[1]!, repo: match[2]! } : null;
 }
 
-interface GraphqlEnvelope<TValue> {
-  data?: TValue;
-  errors?: Array<{ message?: string }>;
-}
-
-function isGraphqlEnvelope(value: unknown): value is GraphqlEnvelope<unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
 /**
  * Unwraps a parsed `gh api graphql` response. A non-empty `errors` array is a {@link GhErr}
  * even though the transport succeeded, since GraphQL reports authorization failures at HTTP
@@ -124,32 +126,6 @@ export function unwrapGraphqlEnvelope<TValue>(raw: unknown): GhResult<TValue> {
   }
 
   return ghOk(raw.data as TValue);
-}
-
-interface GhInvocation {
-  code: number;
-  stdout: string;
-  stderr: string;
-}
-
-function runGh(args: string[]): GhInvocation {
-  const result = spawnSync('gh', args, { encoding: 'utf8' });
-  if (result.error) {
-    return { code: -1, stdout: '', stderr: result.error.message };
-  }
-  return {
-    code: result.status ?? -1,
-    stdout: result.stdout ?? '',
-    stderr: result.stderr ?? '',
-  };
-}
-
-function parseJsonOutput<TValue>(stdout: string): GhResult<TValue> {
-  try {
-    return ghOk(JSON.parse(stdout) as TValue);
-  } catch {
-    return ghErr('gh api did not return valid JSON');
-  }
 }
 
 /** Whether `gh` is on PATH at all. */
@@ -176,21 +152,6 @@ export function ghScopes(): GhResult<string[]> {
     );
   }
   return ghOk(parseTokenScopes(combined));
-}
-
-/** `gh api <path>`, optionally with `--jq <jq>`, parsed as JSON. */
-function ghJson<TValue>(path: string, jq?: string): GhResult<TValue> {
-  const args = ['api', path];
-  if (jq) args.push('-q', jq);
-
-  const invocation = runGh(args);
-  if (invocation.code !== 0) {
-    return ghErr(
-      invocation.stderr.trim() || `gh api ${path} failed`,
-      extractHttpStatus(invocation.stderr),
-    );
-  }
-  return parseJsonOutput<TValue>(invocation.stdout);
 }
 
 /**
@@ -268,4 +229,43 @@ export function ghPermissions(
     triage: permissions.triage ?? false,
     pull: permissions.pull ?? false,
   });
+}
+
+function isGraphqlEnvelope(value: unknown): value is GraphqlEnvelope<unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function runGh(args: string[]): GhInvocation {
+  const result = spawnSync('gh', args, { encoding: 'utf8' });
+  if (result.error) {
+    return { code: -1, stdout: '', stderr: result.error.message };
+  }
+  return {
+    code: result.status ?? -1,
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+  };
+}
+
+function parseJsonOutput<TValue>(stdout: string): GhResult<TValue> {
+  try {
+    return ghOk(JSON.parse(stdout) as TValue);
+  } catch {
+    return ghErr('gh api did not return valid JSON');
+  }
+}
+
+/** `gh api <path>`, optionally with `--jq <jq>`, parsed as JSON. */
+function ghJson<TValue>(path: string, jq?: string): GhResult<TValue> {
+  const args = ['api', path];
+  if (jq) args.push('-q', jq);
+
+  const invocation = runGh(args);
+  if (invocation.code !== 0) {
+    return ghErr(
+      invocation.stderr.trim() || `gh api ${path} failed`,
+      extractHttpStatus(invocation.stderr),
+    );
+  }
+  return parseJsonOutput<TValue>(invocation.stdout);
 }

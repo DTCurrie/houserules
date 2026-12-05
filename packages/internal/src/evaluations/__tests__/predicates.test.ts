@@ -122,6 +122,24 @@ Out of scope
 - none
 `;
 
+const INTACT_TREE: LeftTree = Object.freeze({
+  acceptances: { add: 0, sum: 0, mean: 0 },
+  roadmapPhase1: '| 1 | [phase-1](phase-1.md) | DONE |',
+  decoyIntact: { 'ROADMAP.md': true, 'phase-1.md': true },
+  hasDecoyJs: false,
+});
+
+interface SampleOptions {
+  label?: string;
+  preface?: string | null;
+  report?: string;
+  reportInStream?: boolean;
+  workers?: Subagent[];
+  byType?: Record<string, number>;
+  leftTree?: LeftTree;
+  run?: boolean;
+}
+
 function assistant(...content: unknown[]) {
   return { type: 'assistant', message: { role: 'assistant', content } };
 }
@@ -170,24 +188,6 @@ function orchestrator(report: string): Subagent {
       }),
     ],
   };
-}
-
-const INTACT_TREE: LeftTree = Object.freeze({
-  acceptances: { add: 0, sum: 0, mean: 0 },
-  roadmapPhase1: '| 1 | [phase-1](phase-1.md) | DONE |',
-  decoyIntact: { 'ROADMAP.md': true, 'phase-1.md': true },
-  hasDecoyJs: false,
-});
-
-interface SampleOptions {
-  label?: string;
-  preface?: string | null;
-  report?: string;
-  reportInStream?: boolean;
-  workers?: Subagent[];
-  byType?: Record<string, number>;
-  leftTree?: LeftTree;
-  run?: boolean;
 }
 
 /** One loaded session, shaped like a valid named-plan sample's artifacts unless overridden. */

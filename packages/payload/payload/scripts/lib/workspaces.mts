@@ -4,6 +4,14 @@ import type { PackageJson } from 'type-fest';
 
 export type { PackageJson };
 
+// Directories a workspace glob can never mean. Recursing into node_modules would be
+// both wrong (a dependency is not a workspace member) and ruinously slow.
+const SKIP_DIRS: ReadonlySet<string> = new Set(['node_modules', '.git']);
+
+// Recursion cap for `descendants`. No real workspace nests packages this deep. This guards
+// against a symlink loop or a pathological tree rather than encoding a known layout.
+const MAX_WORKSPACE_DEPTH = 12;
+
 export interface WorkspacePackage {
   name: string;
   /** Absolute path to the package directory. */
@@ -23,35 +31,6 @@ export function readJson<T = PackageJson>(path: string): T | null {
   } catch {
     return null;
   }
-}
-
-/** Strip surrounding quotes and a trailing `# comment` from one scalar item. */
-function cleanItem(raw: string): string {
-  const unquoted = /^\s*(['"])([\s\S]*?)\1\s*$/.exec(raw.trim());
-  if (unquoted) return unquoted[2]!.trim();
-  return raw.replace(/#.*$/, '').trim();
-}
-
-// Split a flow sequence's interior on commas that are not inside quotes, so a glob
-// containing a comma survives quoting.
-function splitFlow(inner: string): string[] {
-  const items: string[] = [];
-  let current = '';
-  let quote: string | null = null;
-  for (const ch of inner) {
-    if (quote) {
-      current += ch;
-      if (ch === quote) quote = null;
-    } else if (ch === '"' || ch === "'") {
-      current += ch;
-      quote = ch;
-    } else if (ch === ',') {
-      items.push(current);
-      current = '';
-    } else current += ch;
-  }
-  items.push(current);
-  return items.map(cleanItem).filter(Boolean);
 }
 
 /**
@@ -107,6 +86,76 @@ export function parsePnpmWorkspaceGlobs(yamlText: string): string[] {
   return globs;
 }
 
+/**
+ * Every workspace member that has a named package.json. Empty scaffold directories
+ * holding only a `.gitkeep` are silently skipped. Shared by the payload scripts and by
+ * the installer's detection, so validation and detection can never disagree.
+ *
+ * Negated globs are exclusions rather than patterns to expand, so they filter the set the
+ * positive globs produced. That is why they are applied here rather than in `expandGlob`.
+ */
+export function listWorkspacePackages(root: string): WorkspacePackage[] {
+  const globs = workspaceGlobs(root);
+  const excluded = globs
+    .filter((g) => g.trim().startsWith('!'))
+    .map(negationMatcher);
+
+  const seen = new Set<string>();
+  const out: WorkspacePackage[] = [];
+  for (const glob of globs) {
+    for (const dir of expandGlob(root, glob)) {
+      if (seen.has(dir)) continue;
+      seen.add(dir);
+      const relDir = relative(root, dir).replaceAll('\\', '/');
+      if (excluded.some((matches) => matches(relDir))) continue;
+      const pkg = readJson(join(dir, 'package.json'));
+      if (!pkg?.name) continue;
+      out.push({ name: pkg.name, dir, relDir, pkg });
+    }
+  }
+  return out;
+}
+
+/**
+ * Every valid `--pkg` name for changeset-write: the workspace members, or for a
+ * single-package repo the root package itself.
+ */
+export function listPublishablePackageNames(root: string): string[] {
+  const members = listWorkspacePackages(root);
+  if (members.length) return members.map((m) => m.name);
+  const rootPkg = readJson(join(root, 'package.json'));
+  return rootPkg?.name ? [rootPkg.name] : [];
+}
+
+/** Strip surrounding quotes and a trailing `# comment` from one scalar item. */
+function cleanItem(raw: string): string {
+  const unquoted = /^\s*(['"])([\s\S]*?)\1\s*$/.exec(raw.trim());
+  if (unquoted) return unquoted[2]!.trim();
+  return raw.replace(/#.*$/, '').trim();
+}
+
+// Split a flow sequence's interior on commas that are not inside quotes, so a glob
+// containing a comma survives quoting.
+function splitFlow(inner: string): string[] {
+  const items: string[] = [];
+  let current = '';
+  let quote: string | null = null;
+  for (const ch of inner) {
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      current += ch;
+      quote = ch;
+    } else if (ch === ',') {
+      items.push(current);
+      current = '';
+    } else current += ch;
+  }
+  items.push(current);
+  return items.map(cleanItem).filter(Boolean);
+}
+
 function workspaceGlobs(root: string): string[] {
   const yamlPath = join(root, 'pnpm-workspace.yaml');
   if (existsSync(yamlPath)) {
@@ -121,10 +170,6 @@ function workspaceGlobs(root: string): string[] {
   if (ws && Array.isArray(ws.packages)) return ws.packages;
   return [];
 }
-
-// Directories a workspace glob can never mean. Recursing into node_modules would be
-// both wrong (a dependency is not a workspace member) and ruinously slow.
-const SKIP_DIRS = new Set(['node_modules', '.git']);
 
 function subdirectories(base: string): string[] {
   try {
@@ -141,10 +186,6 @@ function subdirectories(base: string): string[] {
     return [];
   }
 }
-
-// Recursion cap for `descendants`. No real workspace nests packages this deep. This guards
-// against a symlink loop or a pathological tree rather than encoding a known layout.
-const MAX_WORKSPACE_DEPTH = 12;
 
 /** Every directory at or below `base`, excluding `base` itself. Depth-capped. */
 function descendants(base: string, depth = MAX_WORKSPACE_DEPTH): string[] {
@@ -189,45 +230,4 @@ function negationMatcher(glob: string): (relDir: string) => boolean {
   // A negated directory excludes everything beneath it, not just the dir itself.
   const re = new RegExp(`^${pattern}(?:/.*)?$`);
   return (relDir) => re.test(relDir);
-}
-
-/**
- * Every workspace member that has a named package.json. Empty scaffold directories
- * holding only a `.gitkeep` are silently skipped. Shared by the payload scripts and by
- * the installer's detection, so validation and detection can never disagree.
- *
- * Negated globs are exclusions rather than patterns to expand, so they filter the set the
- * positive globs produced. That is why they are applied here rather than in `expandGlob`.
- */
-export function listWorkspacePackages(root: string): WorkspacePackage[] {
-  const globs = workspaceGlobs(root);
-  const excluded = globs
-    .filter((g) => g.trim().startsWith('!'))
-    .map(negationMatcher);
-
-  const seen = new Set<string>();
-  const out: WorkspacePackage[] = [];
-  for (const glob of globs) {
-    for (const dir of expandGlob(root, glob)) {
-      if (seen.has(dir)) continue;
-      seen.add(dir);
-      const relDir = relative(root, dir).replaceAll('\\', '/');
-      if (excluded.some((matches) => matches(relDir))) continue;
-      const pkg = readJson(join(dir, 'package.json'));
-      if (!pkg?.name) continue;
-      out.push({ name: pkg.name, dir, relDir, pkg });
-    }
-  }
-  return out;
-}
-
-/**
- * Every valid `--pkg` name for changeset-write: the workspace members, or for a
- * single-package repo the root package itself.
- */
-export function listPublishablePackageNames(root: string): string[] {
-  const members = listWorkspacePackages(root);
-  if (members.length) return members.map((m) => m.name);
-  const rootPkg = readJson(join(root, 'package.json'));
-  return rootPkg?.name ? [rootPkg.name] : [];
 }

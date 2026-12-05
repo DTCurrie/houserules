@@ -41,8 +41,28 @@ import { basename, dirname, join } from 'node:path';
 const SCHEMA_VERSION = 'plan-doc-writes@1';
 const DEFAULT_LINT_WINDOW = 5;
 const EXIT_USAGE = 2;
-const TOOL_WRITE_NAMES = new Set(['Write', 'Edit', 'MultiEdit']);
+const TOOL_WRITE_NAMES: ReadonlySet<string> = new Set([
+  'Write',
+  'Edit',
+  'MultiEdit',
+]);
 const SIDES = ['before', 'after'];
+const PLAN_DOC =
+  /(?:^|\/)\.claude\/plans\/((?:[^/]+\/)+(?:(?:ROADMAP|PLAN|MILESTONE)\.md|phase-[^/]*\.md))$/;
+const planPathInCommand = /\.claude\/plans\/[^\s"'`;|&)]+\.md/g;
+const redirectIntoPlan =
+  /(?<![0-9&>])>>?\s*["']?[^\s"'&;|]*\.claude\/plans\/[^\s"'`;|&)]+\.md/g;
+const SED_IN_PLACE = /\bsed\s+(?:-[a-zA-Z]*\s+)*-[a-zA-Z]*i/;
+const TEE = /\btee\b/;
+const PLAN_STATE_SET = /\bplan-state(?:\.mjs|\.mts)?\s+set\s+["']?([^\s"']+)/;
+const PLAN_SCAFFOLD =
+  /\bplan-scaffold(?:\.mjs|\.mts)?\s+["']?([a-z0-9-]+)["']?\s+--phases\b/;
+const NOT_A_PATH = /[*<>$`{}]|\.claude\//;
+const PLAN_LINT = /\bplan-lint\.m[jt]s\b/;
+const FINDING_LINE = /\b(ERROR|WARN)\s+\[/;
+const PLANS_SEGMENT = '.claude/plans/';
+const USAGE =
+  'usage: node plan-doc-writes.ts --landed <iso-date> [--sessions <sessions.txt>] [--lint-window <n>] [--json <out>] [<main.jsonl>...]';
 
 type Json = Record<string, unknown>;
 
@@ -121,22 +141,6 @@ interface SideSummary {
 function isJson(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
-const PLAN_DOC =
-  /(?:^|\/)\.claude\/plans\/((?:[^/]+\/)+(?:(?:ROADMAP|PLAN|MILESTONE)\.md|phase-[^/]*\.md))$/;
-const PLAN_PATH_IN_COMMAND = /\.claude\/plans\/[^\s"'`;|&)]+\.md/g;
-const REDIRECT_INTO_PLAN =
-  /(?<![0-9&>])>>?\s*["']?[^\s"'&;|]*\.claude\/plans\/[^\s"'`;|&)]+\.md/g;
-const SED_IN_PLACE = /\bsed\s+(?:-[a-zA-Z]*\s+)*-[a-zA-Z]*i/;
-const TEE = /\btee\b/;
-const PLAN_STATE_SET = /\bplan-state(?:\.mjs|\.mts)?\s+set\s+["']?([^\s"']+)/;
-const PLAN_SCAFFOLD =
-  /\bplan-scaffold(?:\.mjs|\.mts)?\s+["']?([a-z0-9-]+)["']?\s+--phases\b/;
-const NOT_A_PATH = /[*<>$`{}]|\.claude\//;
-const PLAN_LINT = /\bplan-lint\.m[jt]s\b/;
-const FINDING_LINE = /\b(ERROR|WARN)\s+\[/;
-const PLANS_SEGMENT = '.claude/plans/';
-const USAGE =
-  'usage: node plan-doc-writes.ts --landed <iso-date> [--sessions <sessions.txt>] [--lint-window <n>] [--json <out>] [<main.jsonl>...]';
 
 function usageError(message: string): never {
   console.error(message);
@@ -276,12 +280,12 @@ function bashWrittenDocs(command: string): string[] {
     );
     if (key) written.add(key);
   }
-  for (const redirect of command.matchAll(REDIRECT_INTO_PLAN)) {
-    const path = redirect[0].match(PLAN_PATH_IN_COMMAND)?.[0];
+  for (const redirect of command.matchAll(redirectIntoPlan)) {
+    const path = redirect[0].match(planPathInCommand)?.[0];
     if (path) add(path);
   }
   if (SED_IN_PLACE.test(command) || TEE.test(command)) {
-    for (const path of command.match(PLAN_PATH_IN_COMMAND) ?? []) add(path);
+    for (const path of command.match(planPathInCommand) ?? []) add(path);
   }
   const stateSet = command.match(PLAN_STATE_SET);
   if (stateSet) {
@@ -512,9 +516,12 @@ function summarize(
 }
 
 function formatRows(header: string[], rows: string[][]): string {
-  const widths = header.map((name, column) =>
-    Math.max(name.length, ...rows.map((row) => row[column]!.length)),
-  );
+  const widths: number[] = [];
+  for (const [column, name] of header.entries()) {
+    const cellLengths: number[] = [];
+    for (const row of rows) cellLengths.push(row[column]!.length);
+    widths.push(Math.max(name.length, ...cellLengths));
+  }
   function format(row: string[]): string {
     return row
       .map((cell, column) => cell.padEnd(widths[column]!))

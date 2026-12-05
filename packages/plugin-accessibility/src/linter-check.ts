@@ -8,19 +8,6 @@ import semver from 'semver';
  */
 const CURRENT_ESLINT_RANGE = '^10.0.0';
 
-/** One package that satisfies a requirement, and the `eslint` peer range it declares. */
-interface LinterCandidate {
-  /** The package name a repo declares. */
-  name: string;
-  /** What the hint tells the user to install, pinned where the latest rejects an older eslint. */
-  install: string;
-  /** The package's `eslint` peer range, copied from npm. Absent when it has no `eslint` peer. */
-  eslintPeer?: string;
-}
-
-/** Packages that each satisfy one requirement. The first whose peer range fits is the hint. */
-type Requirement = readonly [LinterCandidate, ...LinterCandidate[]];
-
 // Peer ranges as read from npm on 2026-11-19, from eslint-plugin-jsx-a11y 6.10.2 and
 // eslint-plugin-jsx-a11y-x 0.2.0.
 const JSX_A11Y: Requirement = [
@@ -50,18 +37,6 @@ const ASTRO_PLUGIN: Requirement = [
     eslintPeer: '>=8.57.0',
   },
 ];
-
-/**
- * A markup framework, and the accessibility linting a repo using it should have. The plugin
- * ships routing and reasoning. The mechanical checking belongs to these, and every one of them
- * is better at it than anything houserules would write. A framework is covered when every one
- * of its requirements has a declared package.
- */
-interface FrameworkLinters {
-  framework: string;
-  dependencies: readonly string[];
-  requires: readonly Requirement[];
-}
 
 const LINTERS_BY_FRAMEWORK: readonly FrameworkLinters[] = [
   {
@@ -99,6 +74,72 @@ const LINTERS_BY_FRAMEWORK: readonly FrameworkLinters[] = [
     requires: [ASTRO_PLUGIN, JSX_A11Y],
   },
 ];
+
+/** One package that satisfies a requirement, and the `eslint` peer range it declares. */
+interface LinterCandidate {
+  /** The package name a repo declares. */
+  name: string;
+  /** What the hint tells the user to install, pinned where the latest rejects an older eslint. */
+  install: string;
+  /** The package's `eslint` peer range, copied from npm. Absent when it has no `eslint` peer. */
+  eslintPeer?: string;
+}
+
+/** Packages that each satisfy one requirement. The first whose peer range fits is the hint. */
+type Requirement = readonly [LinterCandidate, ...LinterCandidate[]];
+
+/**
+ * A markup framework, and the accessibility linting a repo using it should have. The plugin
+ * ships routing and reasoning. The mechanical checking belongs to these, and every one of them
+ * is better at it than anything houserules would write. A framework is covered when every one
+ * of its requirements has a declared package.
+ */
+interface FrameworkLinters {
+  framework: string;
+  dependencies: readonly string[];
+  requires: readonly Requirement[];
+}
+
+/**
+ * Warns when a repo has a markup framework and no accessibility linter for it.
+ *
+ * This is where the plugin's central decision becomes visible to someone who never read the
+ * README: houserules routes and reasons, the linter checks. A repo with neither is relying on the
+ * agent to catch by hand what a linter catches mechanically.
+ *
+ * The install hint names only the missing requirements, at a version whose `eslint` peer range
+ * admits the `eslint` the repo declares.
+ *
+ * Pure and read-only, per the `check` contract. A missing manifest, a `dependencies` field that
+ * is not an object, a workspace package with no package.json, and an `eslint` range that is not
+ * semver all return cleanly rather than throwing, because a doctor check that throws takes the
+ * whole report down with it.
+ */
+export function checkAccessibilityLinter(ctx: Ctx): CheckResult {
+  const declared = declaredDependencies(ctx);
+  const eslintRanges = declaredEslintRanges(declared.get('eslint') ?? []);
+  const findings: Finding[] = [];
+  const readouts: string[] = [];
+
+  for (const entry of LINTERS_BY_FRAMEWORK) {
+    const usesFramework = entry.dependencies.some((name) => declared.has(name));
+    if (!usesFramework) continue;
+
+    const missing = entry.requires.filter(
+      (requirement) => !isRequirementDeclared(requirement, declared),
+    );
+    if (missing.length === 0) {
+      readouts.push(coveredReadout(entry, declared));
+    } else {
+      findings.push(missingLinterFinding(entry, missing, eslintRanges));
+    }
+  }
+
+  if (findings.length === 0 && readouts.length === 0) {
+    readouts.push('accessibility: no markup framework detected');
+  }
+  return { findings, readouts };
+}
 
 /**
  * Every dependency declared anywhere in the repo, root and workspace packages alike, with each
@@ -204,43 +245,13 @@ function missingLinterFinding(
   };
 }
 
-/**
- * Warns when a repo has a markup framework and no accessibility linter for it.
- *
- * This is where the plugin's central decision becomes visible to someone who never read the
- * README: houserules routes and reasons, the linter checks. A repo with neither is relying on the
- * agent to catch by hand what a linter catches mechanically.
- *
- * The install hint names only the missing requirements, at a version whose `eslint` peer range
- * admits the `eslint` the repo declares.
- *
- * Pure and read-only, per the `check` contract. A missing manifest, a `dependencies` field that
- * is not an object, a workspace package with no package.json, and an `eslint` range that is not
- * semver all return cleanly rather than throwing, because a doctor check that throws takes the
- * whole report down with it.
- */
-export function checkAccessibilityLinter(ctx: Ctx): CheckResult {
-  const declared = declaredDependencies(ctx);
-  const eslintRanges = declaredEslintRanges(declared.get('eslint') ?? []);
-  const findings: Finding[] = [];
-  const readouts: string[] = [];
-
-  for (const entry of LINTERS_BY_FRAMEWORK) {
-    const usesFramework = entry.dependencies.some((name) => declared.has(name));
-    if (!usesFramework) continue;
-
-    const missing = entry.requires.filter(
-      (requirement) => !requirement.some(({ name }) => declared.has(name)),
-    );
-    if (missing.length === 0) {
-      readouts.push(coveredReadout(entry, declared));
-    } else {
-      findings.push(missingLinterFinding(entry, missing, eslintRanges));
-    }
+/** Whether the repo declares at least one package that satisfies the requirement. */
+function isRequirementDeclared(
+  requirement: Requirement,
+  declared: ReadonlyMap<string, string[]>,
+): boolean {
+  for (const { name } of requirement) {
+    if (declared.has(name)) return true;
   }
-
-  if (findings.length === 0 && readouts.length === 0) {
-    readouts.push('accessibility: no markup framework detected');
-  }
-  return { findings, readouts };
+  return false;
 }

@@ -8,98 +8,6 @@ import {
   type SubagentRecord,
 } from './subagent-records.js';
 
-/** Stored head of a Bash command. Similarity and denial rendering compare heads only. */
-const COMMAND_PREVIEW_LENGTH = 200;
-
-// How a user-typed slash command appears inside a user message.
-const COMMAND_NAME_PATTERN = /<command-name>\/([a-z0-9-]+)<\/command-name>/g;
-
-// How the harness encodes a user's permission denial and an interrupt inside a tool_result.
-const DENIAL_PREFIX = "The user doesn't want to proceed with this tool use";
-const INTERRUPT_PREFIX = '[Request interrupted by user';
-
-/** One hook attachment. Attachments exist only when the hook emitted output. */
-export interface HookFire {
-  hookName: string;
-  exitCode?: number | undefined;
-  stderr: string;
-  content: string;
-  durationMs?: number | undefined;
-  toolUseID?: string | undefined;
-  /** Tool_use count the session had seen at this fire, anchoring one with no toolUseID. */
-  afterToolUseCount: number;
-}
-
-/** A PreToolUse refusal the harness recorded as an error tool_result rather than an attachment. */
-export interface HookOutcome {
-  tool: string;
-  toolUseId?: string | undefined;
-  /** The hook's stderr, with the echoed hook command stripped. */
-  stderr: string;
-  isSubagent: boolean;
-}
-
-/** One hook inside a `stop_hook_summary` record, named as the record names it. */
-interface StopHookRun {
-  /** The hook's `statusMessage` when it set one, otherwise its command. Never mapped here. */
-  command: string;
-  durationMs?: number | undefined;
-}
-
-/**
- * One `system` record with subtype `stop_hook_summary`: every Stop hook that ran at one turn
- * end, including the quiet runs no attachment records.
- */
-interface StopHookSummary {
-  hooks: StopHookRun[];
-  /** Entries in the record's `hookErrors`. */
-  errorCount: number;
-  preventedContinuation: boolean;
-  /** The record's `version` stamp, e.g. `2.1.327`. */
-  version?: string | undefined;
-  isSubagent: boolean;
-  /** The record's timestamp in epoch milliseconds, when it parsed. */
-  ts?: number | undefined;
-  /** The transcript file name the per-session token row carries as `file`. */
-  file: string;
-}
-
-/** One main-chain API response, counted once on the same basis as the token totals. */
-export interface MainRequest {
-  ts?: number | undefined;
-  model?: string | undefined;
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  /** The 1-hour TTL part of `cacheWrite`, from `usage.cache_creation.ephemeral_1h_input_tokens`. */
-  cacheWrite1h: number;
-}
-
-interface ToolUse {
-  id: string;
-  name: string;
-  /** First {@link COMMAND_PREVIEW_LENGTH} chars of a Bash command, empty for other tools. */
-  command: string;
-  /** Set only for a model-initiated Skill tool call. */
-  skill?: string | undefined;
-  /** Set only for an `Artifact` tool call that names an `action` input. */
-  action?: string | undefined;
-  ts?: number | undefined;
-  isSidechain: boolean;
-}
-
-interface ToolResultMeta {
-  toolUseId?: string | undefined;
-  bytes: number;
-  denied: boolean;
-  interrupted: boolean;
-  /** Whether the result came from a subagent transcript. */
-  isSubagent: boolean;
-  /** The zsh error signatures the result text holds, from {@link ZSH_SIGNATURES}. Never the text. */
-  zshSignatures: string[];
-}
-
 /** Case-sensitive substrings that mark a zsh error in a Bash result. */
 export const ZSH_SIGNATURES = [
   'no matches found',
@@ -109,10 +17,72 @@ export const ZSH_SIGNATURES = [
   'zsh: unquoted',
 ] as const;
 
-/** A slash command the user typed. It injects the skill with no Skill tool call. */
-interface CommandFire {
-  skill: string;
+/** Claude Code stamped subagent transcripts with placeholder token usage before this release. */
+export const REAL_SUBAGENT_USAGE_FROM = '2.1.307';
+
+/** Stored head of a Bash command. Similarity and denial rendering compare heads only. */
+const COMMAND_PREVIEW_LENGTH = 200;
+
+// How a user-typed slash command appears inside a user message.
+const commandNamePattern = /<command-name>\/([a-z0-9-]+)<\/command-name>/g;
+
+// How the harness encodes a user's permission denial and an interrupt inside a tool_result.
+const DENIAL_PREFIX = "The user doesn't want to proceed with this tool use";
+const INTERRUPT_PREFIX = '[Request interrupted by user';
+const realSubagentUsageFromParts =
+  REAL_SUBAGENT_USAGE_FROM.split('.').map(Number);
+
+const KIT_VERSION_PATTERN = /^\[houserules\] kit (\S+)\s*$/m;
+
+const RESIDENT_ATTACHMENT_TYPES: ReadonlySet<string> = new Set([
+  'prompt_snapshot',
+  'instructions',
+  'skill_listing',
+  'agent_listing_delta',
+  'output_style_instructions',
+  'nested_memory',
+]);
+
+const UNNAMED_NESTED_FILE = '(unnamed)';
+
+const HOOK_ERROR_PATTERN = /^PreToolUse:(\w+) hook error: ?/;
+// On an exit-2 refusal the harness echoes the hook command in brackets before the stderr, and
+// the wrapper's own fallback text sits inside that command, so only the text after this marker
+// is the stderr. A JSON deny's reason follows the label with no command.
+const HOOK_COMMAND_START = '[';
+const HOOK_COMMAND_END = ']: ';
+
+/** One hook attachment. Attachments exist only when the hook emitted output. */
+export interface HookFire {
+  hookName: string;
+  stderr: string;
+  content: string;
+  /** Tool_use count the session had seen at this fire, anchoring one with no toolUseID. */
+  afterToolUseCount: number;
+  exitCode?: number | undefined;
+  durationMs?: number | undefined;
+  toolUseID?: string | undefined;
+}
+
+/** A PreToolUse refusal the harness recorded as an error tool_result rather than an attachment. */
+export interface HookOutcome {
+  tool: string;
+  /** The hook's stderr, with the echoed hook command stripped. */
+  stderr: string;
+  isSubagent: boolean;
+  toolUseId?: string | undefined;
+}
+
+/** One main-chain API response, counted once on the same basis as the token totals. */
+export interface MainRequest {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  /** The 1-hour TTL part of `cacheWrite`, from `usage.cache_creation.ephemeral_1h_input_tokens`. */
+  cacheWrite1h: number;
   ts?: number | undefined;
+  model?: string | undefined;
 }
 
 export interface SessionEvents {
@@ -143,17 +113,6 @@ export interface UsageSlice {
   cacheWrite1h?: number;
 }
 
-export function emptyUsageSlice(): UsageSlice {
-  return {
-    turns: 0,
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    cacheWrite1h: 0,
-  };
-}
-
 /** Token telemetry for one transcript file, the shape the token section renders. */
 export interface FileUsage {
   file: string;
@@ -162,53 +121,21 @@ export interface FileUsage {
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  /** The 1-hour TTL part of `cacheWrite`. Absent in a document exported before the field existed. */
-  cacheWrite1h?: number;
   toolResults: number;
   models: Set<string>;
   sidechainTurns: number;
   skippedLines: number;
   /** Subagent records left out of the token counts: Claude Code before 2.1.307 wrote placeholder usage. */
   excludedPlaceholderRecords: number;
-  /** Earliest and latest timestamped record in this session, folded subagents included, epoch ms. */
-  firstTs?: number;
-  lastTs?: number;
   /** The same counts split by origin: the main conversation against its folded subagents. */
   byOrigin: { main: UsageSlice; subagent: UsageSlice };
   /** The same counts keyed by model id, so a nested run shows its sonnet share. */
   byModel: Map<string, UsageSlice>;
-}
-
-/**
- * The always-loaded context a session started with, read from the attachments Claude Code
- * writes at session start: the `prompt_snapshot` system prompt, the `instructions` files
- * (CLAUDE.md and auto memory), the `skill_listing`, the initial `agent_listing_delta`, and the
- * `output_style_instructions` prompt. Sizes only, never text or paths, so an export built from
- * this carries nothing to redact. `nested_memory` loads accumulate over the whole session,
- * since a nested CLAUDE.md enters context on demand rather than at start.
- */
-interface ResidentCapture {
-  sessionId: string;
-  ts?: number | undefined;
-  /** How the session was launched, e.g. `cli` for interactive and `sdk-cli` for headless. */
-  entrypoint?: string | undefined;
-  systemPromptBytes?: number;
-  /** One entry per file in the first `instructions` attachment, e.g. `Project`, `AutoMem`. */
-  instructionFiles: { type: string; bytes: number }[];
-  skillListingBytes?: number;
-  skillCount?: number | undefined;
-  agentListingBytes?: number;
-  agentCount?: number | undefined;
-  outputStyleBytes?: number;
-  nestedMemoryLoads: number;
-  nestedMemoryBytes: number;
-  /** The same nested loads split by transcript origin, so a subagent-heavy session shows. */
-  nestedMemoryByOrigin: {
-    main: { loads: number; bytes: number };
-    subagent: { loads: number; bytes: number };
-  };
-  /** Loads and bytes per loaded file path. A load that names no path counts under `(unnamed)`. */
-  nestedMemoryFiles: Map<string, { loads: number; bytes: number }>;
+  /** The 1-hour TTL part of `cacheWrite`. Absent in a document exported before the field existed. */
+  cacheWrite1h?: number;
+  /** Earliest and latest timestamped record in this session, folded subagents included, epoch ms. */
+  firstTs?: number;
+  lastTs?: number;
 }
 
 export interface Corpus {
@@ -244,6 +171,101 @@ export interface CorpusOptions {
    * with its subagent transcripts. A file with no timestamps falls back to its mtime.
    */
   since?: number | undefined;
+}
+
+/** Every skill invocation: model Skill tool calls plus user-typed slash commands. */
+export interface SkillFire {
+  skill: string;
+  sessionId: string;
+  source: 'model' | 'user';
+  ts?: number | undefined;
+}
+
+/** One hook inside a `stop_hook_summary` record, named as the record names it. */
+interface StopHookRun {
+  /** The hook's `statusMessage` when it set one, otherwise its command. Never mapped here. */
+  command: string;
+  durationMs?: number | undefined;
+}
+
+/**
+ * One `system` record with subtype `stop_hook_summary`: every Stop hook that ran at one turn
+ * end, including the quiet runs no attachment records.
+ */
+interface StopHookSummary {
+  hooks: StopHookRun[];
+  /** Entries in the record's `hookErrors`. */
+  errorCount: number;
+  preventedContinuation: boolean;
+  isSubagent: boolean;
+  /** The transcript file name the per-session token row carries as `file`. */
+  file: string;
+  /** The record's `version` stamp, e.g. `2.1.327`. */
+  version?: string | undefined;
+  /** The record's timestamp in epoch milliseconds, when it parsed. */
+  ts?: number | undefined;
+}
+
+interface ToolUse {
+  id: string;
+  name: string;
+  /** First {@link COMMAND_PREVIEW_LENGTH} chars of a Bash command, empty for other tools. */
+  command: string;
+  isSidechain: boolean;
+  /** Set only for a model-initiated Skill tool call. */
+  skill?: string | undefined;
+  /** Set only for an `Artifact` tool call that names an `action` input. */
+  action?: string | undefined;
+  ts?: number | undefined;
+}
+
+interface ToolResultMeta {
+  bytes: number;
+  denied: boolean;
+  interrupted: boolean;
+  /** Whether the result came from a subagent transcript. */
+  isSubagent: boolean;
+  /** The zsh error signatures the result text holds, from {@link ZSH_SIGNATURES}. Never the text. */
+  zshSignatures: string[];
+  toolUseId?: string | undefined;
+}
+
+/** A slash command the user typed. It injects the skill with no Skill tool call. */
+interface CommandFire {
+  skill: string;
+  ts?: number | undefined;
+}
+
+/**
+ * The always-loaded context a session started with, read from the attachments Claude Code
+ * writes at session start: the `prompt_snapshot` system prompt, the `instructions` files
+ * (CLAUDE.md and auto memory), the `skill_listing`, the initial `agent_listing_delta`, and the
+ * `output_style_instructions` prompt. Sizes only, never text or paths, so an export built from
+ * this carries nothing to redact. `nested_memory` loads accumulate over the whole session,
+ * since a nested CLAUDE.md enters context on demand rather than at start.
+ */
+interface ResidentCapture {
+  sessionId: string;
+  /** One entry per file in the first `instructions` attachment, e.g. `Project`, `AutoMem`. */
+  instructionFiles: { type: string; bytes: number }[];
+  nestedMemoryLoads: number;
+  nestedMemoryBytes: number;
+  /** The same nested loads split by transcript origin, so a subagent-heavy session shows. */
+  nestedMemoryByOrigin: {
+    main: { loads: number; bytes: number };
+    subagent: { loads: number; bytes: number };
+  };
+  /** Loads and bytes per loaded file path. A load that names no path counts under `(unnamed)`. */
+  nestedMemoryFiles: Map<string, { loads: number; bytes: number }>;
+  ts?: number | undefined;
+  /** How the session was launched, e.g. `cli` for interactive and `sdk-cli` for headless. */
+  entrypoint?: string | undefined;
+  systemPromptBytes?: number;
+  skillListingBytes?: number;
+  skillCount?: number | undefined;
+  agentListingBytes?: number;
+  agentCount?: number | undefined;
+  outputStyleBytes?: number;
 }
 
 interface Usage {
@@ -318,6 +340,17 @@ interface TranscriptRecord {
   message?: TranscriptMessage;
 }
 
+export function emptyUsageSlice(): UsageSlice {
+  return {
+    turns: 0,
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cacheWrite1h: 0,
+  };
+}
+
 export function emptyCorpus(slugs: string[]): Corpus {
   return {
     slugs,
@@ -335,23 +368,6 @@ export function emptyCorpus(slugs: string[]): Corpus {
     bashCalls: [],
     subagents: [],
   };
-}
-
-function readSubagentMeta(metaPath: string): SubagentMeta {
-  try {
-    const parsed = JSON.parse(readFileSync(metaPath, 'utf8')) as {
-      agentType?: unknown;
-      model?: unknown;
-    };
-    return {
-      ...(typeof parsed.agentType === 'string'
-        ? { agentType: parsed.agentType }
-        : {}),
-      ...(typeof parsed.model === 'string' ? { model: parsed.model } : {}),
-    };
-  } catch {
-    return {};
-  }
 }
 
 /**
@@ -424,44 +440,6 @@ export function readCorpus(
   return corpus;
 }
 
-function firstTimestamp(text: string): number | undefined {
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    let record: TranscriptRecord;
-    try {
-      record = JSON.parse(line) as TranscriptRecord;
-    } catch {
-      continue;
-    }
-    const ts = Date.parse(record.timestamp ?? '');
-    if (ts) return ts;
-  }
-  return undefined;
-}
-
-function startedAt(text: string, path: string): number {
-  return firstTimestamp(text) ?? statSync(path).mtimeMs;
-}
-
-function createFileUsage(file: string): FileUsage {
-  return {
-    file,
-    turns: 0,
-    input: 0,
-    output: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    cacheWrite1h: 0,
-    toolResults: 0,
-    models: new Set(),
-    sidechainTurns: 0,
-    skippedLines: 0,
-    excludedPlaceholderRecords: 0,
-    byOrigin: { main: emptyUsageSlice(), subagent: emptyUsageSlice() },
-    byModel: new Map(),
-  };
-}
-
 /**
  * One pass over a transcript's lines, feeding both the per-file token aggregate and the
  * per-session event lists. Records with no sessionId fall back to the file name as the
@@ -516,14 +494,6 @@ export function ingestTranscript(
     corpus.bashCalls.push({ ...call, session: fallbackSession });
 }
 
-/** Every skill invocation: model Skill tool calls plus user-typed slash commands. */
-export interface SkillFire {
-  skill: string;
-  ts?: number | undefined;
-  sessionId: string;
-  source: 'model' | 'user';
-}
-
 export function skillFires(corpus: Corpus, skillName?: string): SkillFire[] {
   const fires: SkillFire[] = [];
   for (const [sessionId, session] of corpus.sessions) {
@@ -547,10 +517,60 @@ export function skillFires(corpus: Corpus, skillName?: string): SkillFire[] {
   return fires;
 }
 
-/** Claude Code stamped subagent transcripts with placeholder token usage before this release. */
-export const REAL_SUBAGENT_USAGE_FROM = '2.1.307';
-const REAL_SUBAGENT_USAGE_FROM_PARTS =
-  REAL_SUBAGENT_USAGE_FROM.split('.').map(Number);
+function readSubagentMeta(metaPath: string): SubagentMeta {
+  try {
+    const parsed = JSON.parse(readFileSync(metaPath, 'utf8')) as {
+      agentType?: unknown;
+      model?: unknown;
+    };
+    return {
+      ...(typeof parsed.agentType === 'string'
+        ? { agentType: parsed.agentType }
+        : {}),
+      ...(typeof parsed.model === 'string' ? { model: parsed.model } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function firstTimestamp(text: string): number | undefined {
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    let record: TranscriptRecord;
+    try {
+      record = JSON.parse(line) as TranscriptRecord;
+    } catch {
+      continue;
+    }
+    const ts = Date.parse(record.timestamp ?? '');
+    if (ts) return ts;
+  }
+  return undefined;
+}
+
+function startedAt(text: string, path: string): number {
+  return firstTimestamp(text) ?? statSync(path).mtimeMs;
+}
+
+function createFileUsage(file: string): FileUsage {
+  return {
+    file,
+    turns: 0,
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    cacheWrite1h: 0,
+    toolResults: 0,
+    models: new Set(),
+    sidechainTurns: 0,
+    skippedLines: 0,
+    excludedPlaceholderRecords: 0,
+    byOrigin: { main: emptyUsageSlice(), subagent: emptyUsageSlice() },
+    byModel: new Map(),
+  };
+}
 
 /**
  * True when a record's `version` is numerically below `REAL_SUBAGENT_USAGE_FROM`. A missing
@@ -559,7 +579,7 @@ const REAL_SUBAGENT_USAGE_FROM_PARTS =
 function isPlaceholderUsageVersion(version: string | undefined): boolean {
   const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '');
   if (!match) return false;
-  for (const [i, floor] of REAL_SUBAGENT_USAGE_FROM_PARTS.entries()) {
+  for (const [i, floor] of realSubagentUsageFromParts.entries()) {
     const part = Number(match[i + 1]);
     if (part !== floor) return part < floor;
   }
@@ -709,15 +729,14 @@ function extractEvents(
       if (block?.type === 'tool_result') {
         const parts = textParts(block.content);
         recordHookOutcome(session, block, parts.join('\n'), isSubagent);
+        const zshSignatures = collectZshSignatures(parts);
         session.toolResults.push({
           toolUseId: block.tool_use_id,
           bytes: JSON.stringify(block.content ?? '').length,
           denied: parts.some((part) => part.startsWith(DENIAL_PREFIX)),
           interrupted: parts.some((part) => part.startsWith(INTERRUPT_PREFIX)),
           isSubagent,
-          zshSignatures: ZSH_SIGNATURES.filter((signature) =>
-            parts.some((part) => part.includes(signature)),
-          ),
+          zshSignatures,
         });
       } else if (
         block?.type === 'text' &&
@@ -761,8 +780,6 @@ function extractEvents(
   }
 }
 
-const KIT_VERSION_PATTERN = /^\[houserules\] kit (\S+)\s*$/m;
-
 // A resumed session replays its first banner, so the first one seen stays.
 function recordKitVersion(
   attachment: HookAttachment,
@@ -792,12 +809,10 @@ function stopHookSummaryOf(
         command?: unknown;
         durationMs?: unknown;
       };
-      const command =
-        typeof entry.statusMessage === 'string' && entry.statusMessage
-          ? entry.statusMessage
-          : typeof entry.command === 'string'
-            ? entry.command
-            : undefined;
+      let command: string | undefined;
+      if (typeof entry.statusMessage === 'string' && entry.statusMessage)
+        command = entry.statusMessage;
+      else if (typeof entry.command === 'string') command = entry.command;
       if (command === undefined) continue;
       hooks.push({
         command,
@@ -830,17 +845,6 @@ function trackRecordStamps(
   if (usage.firstTs === undefined || ts < usage.firstTs) usage.firstTs = ts;
   if (usage.lastTs === undefined || ts > usage.lastTs) usage.lastTs = ts;
 }
-
-const RESIDENT_ATTACHMENT_TYPES = new Set([
-  'prompt_snapshot',
-  'instructions',
-  'skill_listing',
-  'agent_listing_delta',
-  'output_style_instructions',
-  'nested_memory',
-]);
-
-const UNNAMED_NESTED_FILE = '(unnamed)';
 
 function utf8Bytes(value: unknown): number {
   return typeof value === 'string' ? Buffer.byteLength(value, 'utf8') : 0;
@@ -930,12 +934,10 @@ function recordResidentCapture(
         capture.nestedMemoryByOrigin[isSubagent ? 'subagent' : 'main'];
       origin.loads += 1;
       origin.bytes += bytes;
-      const nestedPath =
-        typeof attachment.path === 'string'
-          ? attachment.path
-          : typeof content === 'object' && typeof content.path === 'string'
-            ? content.path
-            : UNNAMED_NESTED_FILE;
+      let nestedPath = UNNAMED_NESTED_FILE;
+      if (typeof attachment.path === 'string') nestedPath = attachment.path;
+      else if (typeof content === 'object' && typeof content.path === 'string')
+        nestedPath = content.path;
       const file = capture.nestedMemoryFiles.get(nestedPath) ?? {
         loads: 0,
         bytes: 0,
@@ -962,20 +964,13 @@ function scanUserCommands(
     corpus.seenCommandUuids.add(record.uuid);
   }
   for (const text of textParts(record.message?.content))
-    for (const match of text.matchAll(COMMAND_NAME_PATTERN))
+    for (const match of text.matchAll(commandNamePattern))
       if (match[1] !== undefined)
         session.commandFires.push({
           skill: match[1],
           ts: Date.parse(record.timestamp ?? '') || undefined,
         });
 }
-
-const HOOK_ERROR_PATTERN = /^PreToolUse:(\w+) hook error: ?/;
-// On an exit-2 refusal the harness echoes the hook command in brackets before the stderr, and
-// the wrapper's own fallback text sits inside that command, so only the text after this marker
-// is the stderr. A JSON deny's reason follows the label with no command.
-const HOOK_COMMAND_START = '[';
-const HOOK_COMMAND_END = ']: ';
 
 /** The refusal text after the label, without the echoed command an exit-2 refusal carries. */
 function refusalReasonOf(afterLabel: string): string {
@@ -1005,6 +1000,15 @@ function recordHookOutcome(
     stderr: refusalReasonOf(text.slice(hookError[0].length)),
     isSubagent,
   });
+}
+
+/** The {@link ZSH_SIGNATURES} any of `parts` holds, in signature order. */
+function collectZshSignatures(parts: string[]): string[] {
+  const found: string[] = [];
+  for (const signature of ZSH_SIGNATURES) {
+    if (parts.some((part) => part.includes(signature))) found.push(signature);
+  }
+  return found;
 }
 
 function textParts(content: unknown): string[] {
