@@ -195,6 +195,20 @@ export function useTheme(): ThemeContext {
   returns `undefined` in that case, so the hook tests for it. `createContext`'s `get` throws
   a generic error instead, and its `has` function, from Svelte 5.57, lets the hook test first.
 
+From 5.57, the hook tests with `has` before it reads:
+
+```typescript
+// useTheme.svelte.ts, Svelte 5.57 and later
+const [getTheme, setTheme, hasTheme] = createContext<ThemeContext>();
+
+export function useTheme(part: string): ThemeContext {
+  if (!hasTheme()) {
+    throw new Error(`${part} must be rendered inside a <ThemeRoot>.`);
+  }
+  return getTheme();
+}
+```
+
 ## Lifecycle
 
 - **Never call `onDestroy` in a `.svelte` component.** Subscribe inside `$effect` and return
