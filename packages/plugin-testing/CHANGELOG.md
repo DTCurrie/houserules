@@ -1,5 +1,11 @@
 # @houserules/plugin-testing
 
+## 0.3.9
+
+### Patch Changes
+
+- 688a43f: Rules gain code standards for TypeScript, naming, spec helpers, prose, changesets, and Svelte.
+
 ## 0.3.8
 
 ### Patch Changes

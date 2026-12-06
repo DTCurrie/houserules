@@ -1,5 +1,11 @@
 # @houserules/plugin-svelte
 
+## 0.3.2
+
+### Patch Changes
+
+- 688a43f: Rules gain code standards for TypeScript, naming, spec helpers, prose, changesets, and Svelte.
+
 ## 0.3.1
 
 ### Patch Changes

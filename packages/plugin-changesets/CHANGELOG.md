@@ -1,5 +1,13 @@
 # @houserules/plugin-changesets
 
+## 0.6.3
+
+### Patch Changes
+
+- 688a43f: Rules gain code standards for TypeScript, naming, spec helpers, prose, changesets, and Svelte.
+- 688a43f: Changeset gate and writer accept `none` as a release level for a touched package.
+- 60a2e5b: The changeset Stop hook no longer matches a target with no `sourcePath` against paths under `undefined/`.
+
 ## 0.6.2
 
 ### Patch Changes
