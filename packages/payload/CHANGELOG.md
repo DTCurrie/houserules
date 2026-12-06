@@ -1,5 +1,11 @@
 # @houserules/payload
 
+## 0.8.3
+
+### Patch Changes
+
+- 688a43f: The Bash guard quotes an unquoted `--flag=GLOB` word under zsh instead of refusing it, with a `guard.zshGlob` setting.
+
 ## 0.8.2
 
 ### Patch Changes

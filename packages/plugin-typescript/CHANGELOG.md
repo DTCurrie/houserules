@@ -1,5 +1,11 @@
 # @houserules/plugin-typescript
 
+## 0.1.6
+
+### Patch Changes
+
+- 688a43f: Rules gain code standards for TypeScript, naming, spec helpers, prose, changesets, and Svelte.
+
 ## 0.1.5
 
 ### Patch Changes

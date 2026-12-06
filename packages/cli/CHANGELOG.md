@@ -1,5 +1,22 @@
 # @houserules/cli
 
+## 0.23.0
+
+### Minor Changes
+
+- 688a43f: The Bash guard quotes an unquoted `--flag=GLOB` word under zsh instead of refusing it, with a `guard.zshGlob` setting.
+
+### Patch Changes
+
+- 688a43f: verify-changed works from a git worktree that has no config of its own.
+- 688a43f: `update` names the file to fix when the schema rejects the config.
+- 688a43f: Rules gain code standards for TypeScript, naming, spec helpers, prose, changesets, and Svelte.
+- Updated dependencies [688a43f]
+- Updated dependencies [688a43f]
+- Updated dependencies [688a43f]
+  - @houserules/api@0.13.0
+  - @houserules/payload@0.8.3
+
 ## 0.22.0
 
 ### Minor Changes

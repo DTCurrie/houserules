@@ -1,5 +1,11 @@
 # @houserules/plugin-prose
 
+## 0.2.7
+
+### Patch Changes
+
+- 688a43f: Rules gain code standards for TypeScript, naming, spec helpers, prose, changesets, and Svelte.
+
 ## 0.2.6
 
 ### Patch Changes

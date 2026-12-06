@@ -1,5 +1,18 @@
 # @houserules/api
 
+## 0.13.0
+
+### Minor Changes
+
+- 688a43f: `ModuleDef` and `PayloadBuilders` function members are function-typed properties, which rejects a handler with a narrower parameter.
+- 688a43f: The Bash guard quotes an unquoted `--flag=GLOB` word under zsh instead of refusing it, with a `guard.zshGlob` setting.
+
+### Patch Changes
+
+- Updated dependencies [688a43f]
+- Updated dependencies [688a43f]
+  - @houserules/payload@0.8.3
+
 ## 0.12.1
 
 ### Patch Changes
