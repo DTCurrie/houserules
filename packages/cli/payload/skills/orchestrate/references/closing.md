@@ -26,6 +26,12 @@ A wave 1 barrier of phase 1 in member `device` of milestone `tetherbox-mvp` writ
 `.../tetherbox-mvp/device/phase-1-wave-1/`. The barrier of step `sign-up` writes to
 `.../tetherbox-mvp/step-sign-up/`. No other nesting is valid.
 
+## Bounded background runs
+
+Every background Bash call a worker makes goes through `node .claude/scripts/run-bounded.mjs`, which kills the run's process group at a deadline. The tag is `<plan slug>/<N>`, such as `auth-rework/2`, and each worker brief carries it on a `Tag:` line.
+
+At each wave barrier and before the phase's `DONE`, run `run-bounded.mjs reap --tag <plan slug>/<N>`. It kills each live run and prints `reaped <pgid> <command>` per run, and each one goes under `Out of scope`. A phase is not `DONE` while `run-bounded.mjs list --tag <plan slug>/<N>` prints a run. The orchestrator's own keepalive carries no tag, so a reap never kills it.
+
 ## The diff budget at a wave close
 
 A phase's diff has a budget, measured against the phase base. The base is the `Base:` line above

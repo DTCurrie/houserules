@@ -424,6 +424,18 @@ describe('rerun-unchanged', () => {
     );
   });
 
+  it('rejects two identical keepalive launches wrapped in run-bounded.mjs in the background', () => {
+    const launch = call('Bash', {
+      command: `node /r/.claude/scripts/run-bounded.mjs --timeout-ms 330000 -- '${keepaliveCommand}'`,
+      run_in_background: true,
+    });
+
+    assertNone(
+      transcript('hi', [step(launch), step(launch)]),
+      'rerun-unchanged',
+    );
+  });
+
   it('still matches two identical keepalive commands run in the foreground', () => {
     const launch = call('Bash', { command: keepaliveCommand });
 

@@ -10,6 +10,7 @@ export const group: ModuleGroup = 'optional';
 // when not. Read by the root `verify:module-references` check.
 export const uses: ModuleRequirement[] = [
   { id: 'prose-voice', package: '@houserules/plugin-prose' },
+  { id: 'core' },
   { id: 'orchestrate' },
 ];
 

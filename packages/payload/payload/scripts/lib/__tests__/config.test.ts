@@ -1,10 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { realpathSync } from 'node:fs';
 
-import { loadExtensionsSafe, repoRoot, repoRootSafe } from '../config.mjs';
+import {
+  loadConfigSafe,
+  loadExtensionsSafe,
+  repoRoot,
+  repoRootSafe,
+  resolveConfigRoot,
+} from '../config.mjs';
 
 const roots: string[] = [];
 
@@ -303,6 +315,39 @@ function expectFailure({ cwd, env }: RootCase): void {
   });
 }
 
+function writeConfig(root: string, config: Record<string, unknown>): void {
+  mkdirSync(`${root}/.claude`, { recursive: true });
+  writeFileSync(
+    `${root}/.claude/houserules.config.json`,
+    JSON.stringify(config),
+  );
+}
+
+function buildLinkedWorktree(): { main: string; worktree: string } {
+  const base = scratch('kit-config-root-');
+  const main = initRepository(`${base}/main`);
+  commitEmpty(main);
+  runGit('-C', main, 'worktree', 'add', '-q', `${base}/worktree`);
+  return { main, worktree: `${base}/worktree` };
+}
+
+function buildSeparateGitDirRepository(): { root: string; store: string } {
+  const base = scratch('kit-config-root-');
+  const store = makeDirectory(`${base}/store`);
+  initRepository(`${base}/repo`, '--separate-git-dir', `${store}/repo.git`);
+  return { root: `${base}/repo`, store };
+}
+
+function stubGitRecordingCalls(): string {
+  const bin = scratch('kit-fake-git-');
+  const marker = `${bin}/called`;
+  writeFileSync(`${bin}/git`, `#!/bin/sh\n: > '${marker}'\nexit 1\n`, {
+    mode: 0o755,
+  });
+  vi.stubEnv('PATH', bin);
+  return marker;
+}
+
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -504,6 +549,119 @@ describe('loadExtensionsSafe', () => {
 
     expect(loadExtensionsSafe(root)).toEqual({
       shareVariables: ['KEPT'],
+      manifestIgnoreKeys: [],
+    });
+  });
+});
+
+describe('resolveConfigRoot', () => {
+  it('returns the main checkout from a linked worktree that has no config', () => {
+    const { main, worktree } = buildLinkedWorktree();
+    writeConfig(main, { packageManager: 'yarn' });
+
+    expect(resolveConfigRoot(worktree)).toBe(main);
+  });
+
+  it('returns the worktree when the worktree holds its own config', () => {
+    const { main, worktree } = buildLinkedWorktree();
+    writeConfig(main, { packageManager: 'yarn' });
+    writeConfig(worktree, { packageManager: 'bun' });
+
+    expect(resolveConfigRoot(worktree)).toBe(worktree);
+  });
+
+  it('returns the worktree when the main checkout has no config either', () => {
+    const { worktree } = buildLinkedWorktree();
+
+    expect(resolveConfigRoot(worktree)).toBe(worktree);
+  });
+
+  it('returns its own root when .git is a file whose git dir is not named .git, as in a submodule', () => {
+    const { root, store } = buildSeparateGitDirRepository();
+    writeConfig(store, { packageManager: 'yarn' });
+
+    expect(resolveConfigRoot(root)).toBe(root);
+  });
+
+  it('returns the worktree when its main checkout was deleted', () => {
+    const { main, worktree } = buildLinkedWorktree();
+    rmSync(main, { recursive: true, force: true });
+
+    expect(resolveConfigRoot(worktree)).toBe(worktree);
+  });
+
+  it('returns a directory outside any repository unchanged', () => {
+    const directory = scratch('kit-no-git-');
+
+    expect(resolveConfigRoot(directory)).toBe(directory);
+  });
+
+  it('spawns no git process for a main checkout with no config', () => {
+    const main = initRepository(scratch('kit-config-root-') + '/main');
+    const marker = stubGitRecordingCalls();
+
+    resolveConfigRoot(main);
+
+    expect(existsSync(marker), 'the resolver ran git').toBe(false);
+  });
+
+  it('asks git for the common dir when .git is a file', () => {
+    const { worktree } = buildLinkedWorktree();
+    const marker = stubGitRecordingCalls();
+
+    resolveConfigRoot(worktree);
+
+    expect(existsSync(marker), 'the resolver never ran git').toBe(true);
+  });
+});
+
+describe('loadConfigSafe from a linked worktree', () => {
+  it('reads the main checkout config when the worktree has none', () => {
+    const { main, worktree } = buildLinkedWorktree();
+    writeConfig(main, { packageManager: 'yarn' });
+
+    expect(loadConfigSafe(worktree)).toEqual({
+      packageManager: 'yarn',
+      targets: [],
+    });
+  });
+
+  it('reads the worktree config over the main checkout config', () => {
+    const { main, worktree } = buildLinkedWorktree();
+    writeConfig(main, { packageManager: 'yarn' });
+    writeConfig(worktree, { packageManager: 'bun' });
+
+    expect(loadConfigSafe(worktree)).toEqual({
+      packageManager: 'bun',
+      targets: [],
+    });
+  });
+
+  it('returns the defaults when the main checkout has no config', () => {
+    const { worktree } = buildLinkedWorktree();
+
+    expect(loadConfigSafe(worktree)).toEqual({ targets: [] });
+  });
+
+  it('returns the defaults outside any repository without throwing', () => {
+    const directory = scratch('kit-no-git-');
+
+    expect(loadConfigSafe(directory)).toEqual({ targets: [] });
+  });
+});
+
+describe('loadExtensionsSafe from a linked worktree', () => {
+  it('reads the main checkout fragments when the worktree has no config', () => {
+    const { main, worktree } = buildLinkedWorktree();
+    writeConfig(main, { packageManager: 'yarn' });
+    mkdirSync(`${main}/.claude/extensions`, { recursive: true });
+    writeFileSync(
+      `${main}/.claude/extensions/wireit.json`,
+      JSON.stringify({ shareVariables: ['WIREIT_PARALLEL'] }),
+    );
+
+    expect(loadExtensionsSafe(worktree)).toEqual({
+      shareVariables: ['WIREIT_PARALLEL'],
       manifestIgnoreKeys: [],
     });
   });

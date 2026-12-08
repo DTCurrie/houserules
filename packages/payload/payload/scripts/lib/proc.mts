@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, statSync, type Stats } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 
@@ -12,8 +12,39 @@ const DISCOVERY_ENV = [
 
 const GITDIR_PREFIX = 'gitdir: ';
 const FALSE_VALUES: ReadonlySet<string> = new Set(['false', 'no', 'off', '0']);
+/** How often a finished {@link spawnBounded} run checks whether its group is gone. */
+const GROUP_POLL_MS = 25;
 
 const rootByCwd = new Map<string, string>();
+
+/** How a {@link spawnBounded} run ended. */
+export interface BoundedResult {
+  /** The command's exit code, or null when a signal ended it or it never started. */
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  /** True when the deadline passed and the run's process group was killed. */
+  timedOut: boolean;
+  /** Set when the command could not start, such as `ENOENT`. */
+  error?: Error;
+}
+
+/** Where a {@link spawnBounded} command runs and what it inherits. */
+export interface BoundedOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  /** `inherit` passes output through. `pipe` leaves `child.stdout` and `child.stderr` to the caller. */
+  stdio: 'inherit' | 'pipe';
+}
+
+/** A started {@link spawnBounded} run. */
+export interface BoundedRun {
+  /** The command's process, the leader of its own process group, so its pid is the group id. */
+  child: ChildProcess;
+  /** Resolves once the command has exited and its group is gone or killed. Never rejects. */
+  done: Promise<BoundedResult>;
+  /** Kills the group now: a terminate signal, then a kill signal after the grace. */
+  kill: () => void;
+}
 
 /**
  * Runs git and returns its stdout, or null on any failure (not a repo, git absent,
@@ -85,6 +116,89 @@ export function readStdinJson<T = Record<string, unknown>>(): T {
 export function tail(text: string, n: number): string {
   const lines = text.split('\n');
   return lines.length <= n ? text : lines.slice(-n).join('\n');
+}
+
+/**
+ * Runs `command` in its own process group under a wall-clock deadline, printing nothing.
+ * Past `deadlineMs` the group gets SIGTERM, then SIGKILL `graceMs` later, so a child the
+ * command started dies with it. When the command exits on its own, any process it left in
+ * its group gets the same terminate-then-kill before `done` resolves. A process that left
+ * the group, such as one that called `setsid`, is out of reach. An undefined deadline means
+ * none. POSIX only, since it signals the group by negative pid.
+ */
+export function spawnBounded(
+  command: string,
+  args: readonly string[],
+  deadlineMs: number | undefined,
+  graceMs: number,
+  options: BoundedOptions,
+): BoundedRun {
+  const child = spawn(command, [...args], {
+    cwd: options.cwd,
+    env: options.env,
+    stdio: options.stdio === 'pipe' ? ['ignore', 'pipe', 'pipe'] : 'inherit',
+    detached: true,
+  });
+  let isTimedOut = false;
+  let isGraceOver = false;
+  let isClosed = false;
+  let graceTimer: NodeJS.Timeout | undefined;
+
+  function signalGroup(signal: NodeJS.Signals | 0): boolean {
+    if (child.pid === undefined) return false;
+    try {
+      process.kill(-child.pid, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function kill(): void {
+    if (graceTimer !== undefined || !signalGroup('SIGTERM')) return;
+    graceTimer = setTimeout(() => {
+      isGraceOver = true;
+      signalGroup('SIGKILL');
+    }, graceMs);
+  }
+
+  const deadlineTimer =
+    deadlineMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          isTimedOut = true;
+          kill();
+        }, deadlineMs);
+  child.on('close', () => {
+    isClosed = true;
+  });
+
+  const done = new Promise<BoundedResult>((resolve) => {
+    child.on('error', (error) => {
+      clearTimeout(deadlineTimer);
+      clearTimeout(graceTimer);
+      resolve({ code: null, signal: null, timedOut: isTimedOut, error });
+    });
+    child.on('exit', (code, signal) => {
+      clearTimeout(deadlineTimer);
+      kill();
+      const startedAt = Date.now();
+      const poll = setInterval(() => {
+        const isGroupAlive = signalGroup(0) && !isGraceOver;
+        const isOutputPending = !isClosed && Date.now() - startedAt < graceMs;
+        if (isGroupAlive || isOutputPending) return;
+        clearInterval(poll);
+        clearTimeout(graceTimer);
+        signalGroup('SIGKILL');
+        // An escaped process can hold the pipes open forever, so stop waiting for them.
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        resolve({ code, signal, timedOut: isTimedOut });
+      }, GROUP_POLL_MS);
+    });
+  });
+
+  return { child, done, kill };
 }
 
 /**

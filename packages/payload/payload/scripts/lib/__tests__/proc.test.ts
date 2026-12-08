@@ -2,14 +2,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
+  existsSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { spawnBounded } from '../proc.mjs';
 
 const scratchDirectories: string[] = [];
+
+const DEADLINE_MS = 300;
+const GRACE_MS = 300;
+const LIVENESS_WAIT_MS = 3000;
 
 const answeredByGit = [
   ['a subdirectory cwd', subdirectoryOfRepository],
@@ -284,6 +291,40 @@ async function resolveIn({ cwd, env }: RootCase): Promise<string> {
   return inDirectory(cwd, () => repoRoot());
 }
 
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitUntilGone(pid: number): Promise<boolean> {
+  const deadline = Date.now() + LIVENESS_WAIT_MS;
+  while (isAlive(pid) && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  const isGone = !isAlive(pid);
+  if (!isGone) process.kill(pid, 'SIGKILL');
+  return isGone;
+}
+
+async function waitForPidFile(path: string): Promise<number> {
+  const deadline = Date.now() + LIVENESS_WAIT_MS;
+  while (Date.now() < deadline) {
+    const text = existsSync(path) ? readFileSync(path, 'utf8').trim() : '';
+    if (text !== '') return Number(text);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`no pid written to ${path}`);
+}
+
+function runShell(script: string, deadlineMs: number | undefined) {
+  return spawnBounded('sh', ['-c', script], deadlineMs, GRACE_MS, {
+    stdio: 'pipe',
+  });
+}
+
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -353,5 +394,70 @@ describe('repoRoot', () => {
     vi.stubEnv('GIT_DIR', `${other}/.git`);
 
     expect(inDirectory(rootCase.cwd, () => repoRoot())).toBe(rootCase.root);
+  });
+});
+
+describe('spawnBounded', () => {
+  it('passes the exit code of a command that ends on its own, not timed out', async () => {
+    const result = await runShell('exit 3', DEADLINE_MS).done;
+
+    expect(result).toEqual({ code: 3, signal: null, timedOut: false });
+  });
+
+  it('kills a command and the child it started past the deadline, resolving timed out', async () => {
+    const pidFile = `${scratch()}/child.pid`;
+    const run = runShell(`sleep 30 & echo $! > ${pidFile}; wait`, DEADLINE_MS);
+    const childPid = await waitForPidFile(pidFile);
+
+    const result = await run.done;
+
+    expect(result.timedOut).toBe(true);
+    expect(await waitUntilGone(childPid)).toBe(true);
+    expect(isAlive(run.child.pid!)).toBe(false);
+  });
+
+  it('kills a command that traps and ignores SIGTERM after the grace', async () => {
+    const pidFile = `${scratch()}/pid`;
+    const run = runShell(
+      `trap '' TERM; echo $$ > ${pidFile}; while true; do sleep 1; done`,
+      DEADLINE_MS,
+    );
+    const pid = await waitForPidFile(pidFile);
+
+    const result = await run.done;
+
+    expect(result.timedOut).toBe(true);
+    expect(result.signal).toBe('SIGKILL');
+    expect(await waitUntilGone(pid)).toBe(true);
+  });
+
+  it('kills a child left in the group by a command that exited, before done resolves', async () => {
+    const pidFile = `${scratch()}/child.pid`;
+    const run = runShell(
+      `sleep 30 >/dev/null 2>&1 & echo $! > ${pidFile}`,
+      undefined,
+    );
+
+    const result = await run.done;
+
+    const childPid = await waitForPidFile(pidFile);
+    expect(result).toEqual({ code: 0, signal: null, timedOut: false });
+    expect(await waitUntilGone(childPid)).toBe(true);
+  });
+
+  it('resolves with error set for a missing binary, without rejecting', async () => {
+    const run = spawnBounded(
+      'no-such-binary-houserules',
+      [],
+      DEADLINE_MS,
+      GRACE_MS,
+      { stdio: 'pipe' },
+    );
+
+    const result = await run.done;
+
+    expect(result.code).toBeNull();
+    expect(result.timedOut).toBe(false);
+    expect((result.error as NodeJS.ErrnoException).code).toBe('ENOENT');
   });
 });

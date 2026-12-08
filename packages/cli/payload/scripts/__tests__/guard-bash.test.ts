@@ -432,6 +432,9 @@ describe('guardRefusalFor, given an unquoted --flag=GLOB under zsh', () => {
     'zsh -c "grep -r x --include=*.ts ."',
     'bash -c "echo x$(grep -r x --format=*.x .)"',
     'bash -c "echo x`grep -r x --exclude=?.x .`"',
+    'bash -c "zsh -c \'grep -r x --include=*.ts .\'"',
+    'zsh -c "bash -c \\"zsh -c \'grep -r x --include=*.ts .\'\\""',
+    'echo $(bash -c "zsh -c \'grep -r x --include=*.ts .\'")',
   ])('refuses "%s", since zsh itself runs the nested command', (cmd) => {
     useShell('/bin/zsh');
 
@@ -445,6 +448,7 @@ describe('guardRefusalFor, given an unquoted --flag=GLOB under zsh', () => {
     'eval "grep -r x --include=\'[ab].ts\' ."',
     'zsh -c "grep -r x --include=\'*.ts\' ."',
     "echo $(grep -r x '--format=*.x' .)",
+    'bash -c "zsh -c \'grep -r x --include=\\"*.ts\\" .\'"',
   ])('allows the quoted value in "%s"', (cmd) => {
     useShell('/bin/zsh');
 
@@ -458,11 +462,30 @@ describe('guardRefusalFor, given an unquoted --flag=GLOB under zsh', () => {
     "dash -c 'grep -r x --format=*.x .'",
     "bash -c 'echo x$(grep -r x --f=*.x .)'",
     "sh -c 'echo x`grep -r x --f=?.x .`'",
-    'bash -c "zsh -c \'grep -r x --include=*.ts .\'"',
+    'zsh -c "bash -c \'grep -r x --include=*.ts .\'"',
   ])('allows "%s", since a non-zsh shell runs the glob', (cmd) => {
     useShell('/bin/zsh');
 
     expect(guardRefusalFor(cmd)).toBeNull();
+  });
+
+  it.each(['rewrite', 'block'])(
+    'refuses a zsh -c nested under bash -c when zshGlob is %s, since a nested word is never rewritten',
+    (zshGlob) => {
+      useZshRepo({ zshGlob });
+
+      expect(
+        guardRefusalFor('bash -c "zsh -c \'grep -r x --include=*.ts .\'"'),
+      ).toContain("--include='*.ts'");
+    },
+  );
+
+  it('does not rewrite a zsh -c nested under bash -c when zshGlob is rewrite', () => {
+    useZshRepo({ zshGlob: 'rewrite' });
+
+    expect(
+      zshGlobRewriteFor('bash -c "zsh -c \'grep -r x --include=*.ts .\'"'),
+    ).toBeNull();
   });
 
   it('allows the unquoted form under bash', () => {
@@ -1242,5 +1265,122 @@ describe('guard-bash.mjs', () => {
 
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/--diagnose requires a transcript path/);
+  });
+});
+
+describe('guard-bash subagent background commands', () => {
+  function backgroundPayload(
+    command: string,
+    opts: { agentId?: string; background?: boolean | undefined } = {},
+  ): string {
+    return JSON.stringify({
+      tool_input: { command, run_in_background: opts.background },
+      agent_id: opts.agentId,
+    });
+  }
+
+  function useWrapperRepo(hasWrapper = true): {
+    root: string;
+    wrapper: string;
+  } {
+    const root = useInstalledRepo('pnpm-monorepo');
+    const wrapper = join(root, '.claude/scripts/run-bounded.mjs');
+    if (!hasWrapper) rmSync(wrapper);
+    return { root, wrapper };
+  }
+
+  it('refuses a subagent background command and shows it rewritten', () => {
+    const { root, wrapper } = useWrapperRepo();
+
+    const r = runScript(root, SCRIPT, {
+      input: backgroundPayload("pnpm test --grep 'a b'", {
+        agentId: 'agent-1',
+        background: true,
+      }),
+    });
+
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('run-bounded.mjs');
+    expect(r.stderr).toContain(
+      `node ${realpathSync(wrapper)} --tag <tag> -- 'pnpm test --grep '\\''a b'\\'''`,
+    );
+  });
+
+  it('allows the same call wrapped in run-bounded.mjs', () => {
+    const { root, wrapper } = useWrapperRepo();
+
+    const r = runScript(root, SCRIPT, {
+      input: backgroundPayload(`node ${wrapper} --tag p/4 -- 'pnpm test'`, {
+        agentId: 'agent-1',
+        background: true,
+      }),
+    });
+
+    expect(r.status).toBe(0);
+  });
+
+  it('allows a wrapped call after a cd', () => {
+    const { root, wrapper } = useWrapperRepo();
+
+    const r = runScript(root, SCRIPT, {
+      input: backgroundPayload(
+        `cd /some/dir && node ${wrapper} --timeout-ms 5000 -- 'pnpm test'`,
+        { agentId: 'agent-1', background: true },
+      ),
+    });
+
+    expect(r.status).toBe(0);
+  });
+
+  it('refuses a wrapped call with a command chained after it', () => {
+    const { root, wrapper } = useWrapperRepo();
+
+    const r = runScript(root, SCRIPT, {
+      input: backgroundPayload(`node ${wrapper} -- 'pnpm test'; rm -rf x`, {
+        agentId: 'agent-1',
+        background: true,
+      }),
+    });
+
+    expect(r.status).toBe(2);
+  });
+
+  it('allows a main-conversation background command', () => {
+    const { root } = useWrapperRepo();
+
+    const r = runScript(root, SCRIPT, {
+      input: backgroundPayload('pnpm test', { background: true }),
+    });
+
+    expect(r.status).toBe(0);
+  });
+
+  it.each([undefined, false])(
+    'allows a subagent foreground command (run_in_background %s)',
+    (background) => {
+      const { root } = useWrapperRepo();
+
+      const r = runScript(root, SCRIPT, {
+        input: backgroundPayload('pnpm test', {
+          agentId: 'agent-1',
+          background,
+        }),
+      });
+
+      expect(r.status).toBe(0);
+    },
+  );
+
+  it('allows a subagent background command when no wrapper sits beside the guard', () => {
+    const { root } = useWrapperRepo(false);
+
+    const r = runScript(root, SCRIPT, {
+      input: backgroundPayload('pnpm test', {
+        agentId: 'agent-1',
+        background: true,
+      }),
+    });
+
+    expect(r.status).toBe(0);
   });
 });

@@ -284,6 +284,14 @@ const HouseConfigSchema = z.strictObject({
         .describe(
           'Whether a task-worker iterates against `verify.relatedCommand`, the file-level test command, when that key is set. Unset or true uses it in worker loops only. False keeps every worker acceptance package-level.',
         ),
+      backgroundTimeoutMs: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe(
+          'Wall-clock deadline in milliseconds for a background command run through `run-bounded.mjs` when the call passes no `--timeout-ms`. Unset means 900000, 15 minutes. Past it the command\'s process group is killed and the run reports "timed out after <n>s".',
+        ),
     })
     .optional()
     .describe(

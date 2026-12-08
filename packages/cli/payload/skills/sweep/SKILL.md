@@ -78,6 +78,10 @@ matches`, or `blocked: <reason>`. It must **not** paste diffs, file contents, or
 > matching `<pattern>`. Do not reformat, do not fix unrelated issues, do not explain. Reply with one
 > line: `<package>: edited N file(s)`.
 
+A shard whose edit is made by a script carries a structural acceptance per touched file, such as a
+compile of it or a count of a structural marker against `HEAD`. A script that rebuilt files from
+blanked text wiped their markup, and a green text check missed it.
+
 ## 4. Collect counts + verify
 
 Tally the one-liners into a single table of package → count. Then you, the sweep's dispatcher, verify

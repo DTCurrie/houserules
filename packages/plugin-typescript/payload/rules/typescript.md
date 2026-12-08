@@ -38,9 +38,10 @@ type ConnectionStatus = 'connected' | 'disconnected' | 'connecting';
 
 - **A named function is a `function` declaration**, at top level and inside a function body.
   Arrows are for callbacks, object members, and a `const` typed by a named function type.
-  Hoisting keeps any file order safe, `asserts` signatures need no `const` annotation, and
-  overloads work. Lint: core `func-style` with `declaration` and `allowTypeAnnotation`. It
-  has no autofix.
+  Arrows are also for a function whose body relies on the narrowing of a captured `const`,
+  since a declaration is hoisted and its body loses the narrowing. Hoisting keeps any file
+  order safe, `asserts` signatures need no `const` annotation, and overloads work. Lint: core
+  `func-style` with `declaration` and `allowTypeAnnotation`. It has no autofix.
 - **A function member is a function-typed property**, `register: (series: Series) => void`,
   never method shorthand. Shorthand parameters are checked bivariantly even under
   `strictFunctionTypes`. The same holds in object literals, where a function member is an
@@ -50,7 +51,8 @@ type ConnectionStatus = 'connected' | 'disconnected' | 'connecting';
 ### Order
 
 - **Members read in this order:** required readonly, optional readonly, required mutable,
-  optional mutable, required functions, optional functions. It applies to interfaces, type
+  optional mutable, required functions, optional functions. A property typed as a function
+  counts as a function, including through an alias. It applies to interfaces, type
   literals, classes, and object literals. A getter alone counts as readonly, and a getter with
   a setter counts as mutable. The order is a recommendation, not a requirement, because member
   order can change behavior. An object literal's key order shows through `Object.keys`,

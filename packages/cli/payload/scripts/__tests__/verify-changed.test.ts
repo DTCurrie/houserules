@@ -71,6 +71,24 @@ interface JobSpan {
   end: number;
 }
 
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitUntilGone(pid: number): Promise<boolean> {
+  const deadline = Date.now() + 3000;
+  while (isAlive(pid) && Date.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  const isGone = !isAlive(pid);
+  if (!isGone) process.kill(pid, 'SIGKILL');
+  return isGone;
+}
+
 function pkg(
   name: string,
   dependencies: Record<string, string> = {},
@@ -1243,6 +1261,24 @@ describe('verify-changed.mjs --run', () => {
     expect(readFileSync(join(root, 'runner-calls.txt'), 'utf8')).toMatch(
       /--filter @fix\/cityville verify/,
     );
+  });
+
+  it('kills the child a timed-out step left running and keeps the timed-out report line', async () => {
+    useStubVerifyRunner(root, { timeoutMs: 1000 });
+    writeFileSync(
+      join(root, 'stub-runner.sh'),
+      '#!/bin/sh\nsleep 30 &\necho $! > grandchild.pid\nwait\n',
+    );
+    const r = runScript(root, SCRIPT, { args: ['--run'] });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toMatch(
+      /@fix\/cityville: FAIL \(verify, timed out after 1s\)/,
+    );
+    const grandchildPid = Number(
+      readFileSync(join(root, 'grandchild.pid'), 'utf8').trim(),
+    );
+
+    expect(await waitUntilGone(grandchildPid)).toBe(true);
   });
 
   it('leaves a slow step uncapped when verify.timeoutMs is unset', () => {

@@ -11,6 +11,8 @@ const GREP_TEST = /^grep\s+-qE?(?:\s|$)/;
 const INCREMENT = new RegExp(
   String.raw`^(${NAME})=\$\(\(\s*(${NAME})\s*\+\s*1\s*\)\)$`,
 );
+const BOUNDED_WRAPPER =
+  /^node\s+\S*run-bounded\.mjs(?:\s+--[a-z][a-z-]*\s+\S+)*\s+--\s+'([^']*)'$/;
 const AND = '&&';
 // Outside quotes, each of these ends a test and starts a command of its own.
 const COMMAND_BREAKS: ReadonlySet<string> = new Set([
@@ -27,7 +29,8 @@ const COMMAND_BREAKS: ReadonlySet<string> = new Set([
  * `packages/cli/payload/agents/phase-orchestrator.md` prescribes. The loop's condition is a
  * counter test, a `grep -q` or `grep -qE` test, or one of each joined by `&&`. Its body is one
  * `sleep <n>`, plus the counter's increment when the condition tests a counter, and a loop that
- * runs any other command is not a keepalive.
+ * runs any other command is not a keepalive. Either form also counts as the one single-quoted
+ * argument after `--` of a `run-bounded.mjs` call, which is how a subagent starts it.
  *
  * It never reads `run_in_background`, so each caller checks that itself.
  *
@@ -37,8 +40,9 @@ const COMMAND_BREAKS: ReadonlySet<string> = new Set([
 export function isKeepaliveCommand(command: unknown): boolean {
   if (typeof command !== 'string') return false;
   const trimmed = command.trim();
-  if (BARE_SLEEP.test(trimmed)) return true;
-  const loop = WAIT_LOOP.exec(trimmed);
+  const unwrapped = BOUNDED_WRAPPER.exec(trimmed)?.[1]?.trim() ?? trimmed;
+  if (BARE_SLEEP.test(unwrapped)) return true;
+  const loop = WAIT_LOOP.exec(unwrapped);
   if (!loop) return false;
   const [, initialized, condition, body] = loop;
   // Groups 2 and 3 are not optional in WAIT_LOOP, so a match always fills them.

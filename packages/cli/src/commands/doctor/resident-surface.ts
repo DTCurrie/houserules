@@ -608,11 +608,6 @@ function globlessRuleFiles(root: string): string[] {
   return out;
 }
 
-/**
- * Every `SKILL.md` under `dir`, at any depth. Claude Code accepts a category-organized
- * layout (`skills/<category>/<name>/SKILL.md`), not only the flat `skills/<name>/SKILL.md`
- * one level down, so a directory holding a `SKILL.md` is not assumed to be a leaf.
- */
 function isFileFollowingSymlinks(entry: Dirent, abs: string): boolean {
   if (entry.isFile()) return true;
   if (!entry.isSymbolicLink()) return false;
@@ -642,6 +637,11 @@ function frontmatterField(text: string, field: string): string | null {
   return captured.trim().replace(/^['"]|['"]$/g, '');
 }
 
+/**
+ * Every `SKILL.md` under `dir`, at any depth. Claude Code accepts a category-organized
+ * layout (`skills/<category>/<name>/SKILL.md`), not only the flat `skills/<name>/SKILL.md`
+ * one level down, so a directory holding a `SKILL.md` is not assumed to be a leaf.
+ */
 function findSkillFiles(dir: string): string[] {
   let entries: Dirent[];
   try {

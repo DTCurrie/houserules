@@ -176,6 +176,7 @@ and **never restates or overrides a standing rule**.
 > Acceptance: `<share prefix> <command(s), scoped to your owned paths>` is your iteration loop. Run
 > it, fix what is red, run it again, and stop the moment it goes green. Run each command in its own
 > Bash call, untailed, report it as run, and name each failing test and its error.
+> Tag: `<plan slug>/<N>`, the `--tag` of each background run.
 > Constraints: `<the phase's Standing rulings and PLAN.md's Approach this slice must respect>`.
 
 Hand a worker its slice, seam, and constraints, not the plan.

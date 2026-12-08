@@ -273,7 +273,7 @@ export interface ModLocations {
 interface BashPayload {
   cwd?: string;
   permission_mode?: string;
-  tool_input?: { command?: string };
+  tool_input?: { command?: string; run_in_background?: boolean };
   transcript_path?: string;
   agent_id?: string;
   agent_type?: string;
@@ -549,12 +549,13 @@ function customMessageOf(rule: { pattern: string; message?: string }): string {
 /**
  * What the guard does with a `--flag=GLOB` word left unquoted under zsh, which drops the
  * whole command with `no matches found` and exit 0. Nothing under any other shell, and
- * nothing when `guard.zshGlob` is `off`. A nested command zsh itself runs is checked too,
- * meaning a substitution, backticks, a heredoc expansion, `eval`, or `zsh -c`. A command a
- * `bash -c` or `sh -c` layer runs is skipped, since that shell passes an unmatched glob
- * through. In `rewrite` mode a word in a top-level segment is quoted, and the command is
- * refused instead when any glob word is nested, cannot be quoted safely, or the command did
- * not tokenize cleanly.
+ * nothing when `guard.zshGlob` is `off`. A nested command zsh itself runs is checked too.
+ * A substitution, backticks, a heredoc expansion, or `eval` runs in its parent's shell. A
+ * `<shell> -c` layer runs in that shell, whatever ran its parent, so `zsh -c` is checked
+ * even under `bash -c`, and a command a `bash -c` or `sh -c` layer runs is skipped, since
+ * that shell passes an unmatched glob through. In `rewrite` mode a word in a top-level
+ * segment is quoted, and the command is refused instead when any glob word is nested, cannot
+ * be quoted safely, or the command did not tokenize cleanly.
  */
 function zshGlobVerdictOf(
   cmd: string,
@@ -848,7 +849,9 @@ class ShellScanner {
   /** Scans the script a `bash -c`, `sh -c`, or `eval` runs as commands of its own. */
   private scanNestedShell(words: string[]): void {
     const [program = '', ...args] = words;
-    if (program === 'eval') return this.scanNested(args.join(' '), true);
+    if (program === 'eval') {
+      return this.scanNested(args.join(' '), this.runsInZsh);
+    }
     if (!SHELL_PROGRAMS.has(basename(program))) return;
     const flagIndex = args.findIndex((arg) => SHELL_COMMAND_FLAG_RE.test(arg));
     if (flagIndex === -1) return;
@@ -860,15 +863,18 @@ class ShellScanner {
     }
   }
 
-  /** @param isZshScript Whether zsh itself runs the script, given that it runs this scanner's source. */
-  private scanNested(source: string, isZshScript: boolean): void {
+  /**
+   * @param runsInZsh Whether zsh itself runs `source`. A `<shell> -c` layer decides this from
+   * its own program, whatever shell ran its parent.
+   */
+  private scanNested(source: string, runsInZsh: boolean): void {
     new ShellScanner(
       source,
       0,
       this.out,
       this.depth + 1,
       this.isLenient,
-      this.runsInZsh && isZshScript,
+      runsInZsh,
     ).run(false);
   }
 
@@ -985,7 +991,7 @@ class ShellScanner {
     }
     if (index >= this.source.length) this.fail('unclosed `');
     this.pos = index + 1;
-    this.scanNested(body, true);
+    this.scanNested(body, this.runsInZsh);
     this.append(SUBSTITUTION_WORD);
   }
 
@@ -1763,6 +1769,60 @@ function modRefusalOrNull(
   }
 }
 
+const BOUNDED_WRAPPER_NAMES: ReadonlySet<string> = new Set([
+  'run-bounded.mjs',
+  'run-bounded.mts',
+]);
+
+/**
+ * Whether `cmd` is one `node run-bounded.mjs ...` command, after any leading `cd <dir> &&`.
+ * Anything chained after it, or a command that did not tokenize cleanly, is not bounded.
+ */
+function isBoundedCommand(cmd: string): boolean {
+  const tokenized = tokenizeCommand(cmd);
+  if (!tokenized.isClean) return false;
+  const segments = [...tokenized.segments];
+  while (segments.length > 1 && segments[0]?.words[0] === 'cd') {
+    if (segments[0].separator !== '&&' || segments[0].isNested) return false;
+    segments.shift();
+  }
+  const [only] = segments;
+  if (segments.length !== 1 || !only || only.isNested) return false;
+  const [program, script = ''] = only.words;
+  return program === 'node' && BOUNDED_WRAPPER_NAMES.has(basename(script));
+}
+
+/**
+ * The refusal for a subagent's background command that does not run through the bounded
+ * wrapper, or null. `wrapperPath` is the wrapper beside the guard. A missing wrapper allows.
+ */
+function boundedRefusalFor(cmd: string, wrapperPath: string): string | null {
+  if (!existsSync(wrapperPath) || isBoundedCommand(cmd)) return null;
+  const quoted = `'${cmd.replaceAll("'", `'\\''`)}'`;
+  return (
+    `Blocked by houserules guard: a subagent's background command runs with no deadline, so a hung ` +
+    `command outlives the worker. Run it through run-bounded.mjs, which kills it at its deadline: ` +
+    `\`node ${wrapperPath} --tag <tag> -- ${quoted}\`. The tag comes from your brief.\n`
+  );
+}
+
+/** The bounded-wrapper refusal for this call, or null. Fails open on any error. */
+function boundedRefusalOrNull(
+  cmd: string,
+  input: BashPayload | null | undefined,
+): string | null {
+  if (typeof input?.agent_id !== 'string' || input.agent_id === '') return null;
+  if (input.tool_input?.run_in_background !== true) return null;
+  try {
+    return boundedRefusalFor(
+      cmd,
+      join(dirname(fileURLToPath(import.meta.url)), 'run-bounded.mjs'),
+    );
+  } catch {
+    return null;
+  }
+}
+
 /** The zsh glob rewrite of `cmd`, or null. Fails open to the command as written. */
 function zshGlobRewriteOrNull(cmd: string): string | null {
   try {
@@ -1812,6 +1872,12 @@ function main(): void {
     input.agent_id !== ''
   ) {
     process.stderr.write(writeGateRefusal);
+    process.exit(2);
+  }
+
+  const boundedRefusal = boundedRefusalOrNull(checked, input);
+  if (boundedRefusal) {
+    process.stderr.write(boundedRefusal);
     process.exit(2);
   }
 

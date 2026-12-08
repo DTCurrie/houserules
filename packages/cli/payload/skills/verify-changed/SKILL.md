@@ -18,7 +18,9 @@ its output in the same turn, with no turn boundary.
    the foreground with `timeout: 600000`. The output is the compact result, so read it directly.
 3. If the preview lists more than 8 packages, start the same command with `run_in_background: true`
    instead. Then end the turn. When the background command's exit notice starts the next turn, read
-   the output file it names.
+   the output file it names. A subagent starts it as
+   `node .claude/scripts/run-bounded.mjs -- node .claude/scripts/verify-changed.mjs --run`, because
+   the Bash guard refuses a subagent's background call that skips the wrapper.
 4. When the run has exited, `Read` the output file if you did not already have it. It is small, so
    read all of it.
 

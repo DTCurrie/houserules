@@ -9,7 +9,7 @@ export const group: ModuleGroup = 'optional';
 
 // Modules this one's shipped prose hands off to when installed, and skips or falls back from
 // when not. Read by the root `verify:module-references` check.
-export const uses: ModuleRequirement[] = [{ id: 'ready' }];
+export const uses: ModuleRequirement[] = [{ id: 'core' }, { id: 'ready' }];
 
 export function hint(ctx: Ctx): string {
   return ctx.isMonorepo

@@ -69,6 +69,12 @@ value)` to read reactive state without taking a dependency.
   throws `props_invalid_value` when a parent binds `undefined` to a prop that has one. Supply
   the fallback where the value is read, as in `hidden ?? false`, or through a function
   binding. Document why the binding exists if the reason is not obvious from the prop name.
+- **An event a component emits is an `on<event>` prop in lowercase**, as in `onconfirm`,
+  never `onConfirm`. A callback that only sets a value the parent holds is not a callback
+  prop. The value is `$bindable`, and the caller binds it, with a function binding
+  `bind:x={get, set}` when it does more on set. Its getter is written inline when it is one
+  expression, `bind:open={() => isOpen, setOpen}`, and is `read<X>` otherwise. A function
+  prop named for the external API method it calls keeps that name.
 - Never touch `window` or `document` at module scope. That code runs on the server too,
   where those globals do not exist.
 
@@ -84,6 +90,8 @@ value)` to read reactive state without taking a dependency.
   that needs another order wins.
 - **A function in the instance script is a `function` declaration.** Arrows are for markup
   handlers and callbacks. Hoisting keeps any order safe.
+- **For member order, `Snippet`, `Attachment`, and the `*EventHandler` types from
+  `svelte/elements` count as functions.** `Component` is a value.
 
 ## Attribute Order
 
@@ -191,7 +199,9 @@ export function useTheme(): ThemeContext {
   The hook is never named `use<X>Context`. `<X>Context` names the type only.
 - **A hook checks its own placement.** A hook that needs its provider takes the name of the
   part that calls it, and throws `<part> must be rendered inside a <Root>.` when no provider
-  set the context. A caller never pairs a hook with an assertion of its own. `getContext`
+  set the context. When the one root every app renders always provides the context, the hook
+  throws. It returns `undefined` only for a part designed to render on its own, with props as
+  the fallback. A caller never pairs a hook with an assertion of its own. `getContext`
   returns `undefined` in that case, so the hook tests for it. `createContext`'s `get` throws
   a generic error instead, and its `has` function, from Svelte 5.57, lets the hook test first.
 
@@ -263,7 +273,9 @@ whitespace at the start and end of a tag, so those line breaks never render.
 
 Whitespace between two nodes still collapses to one space. Where Prettier breaks a line
 between two inline siblings that touched, such as `<strong>` followed by `<em>`, a space
-appears between them. Read the diff of the first reformat for that case.
+appears between them. A closing inline tag followed by punctuation also gains a space before
+the period or comma. To find every visible change, compile each component before and after
+the first reformat and compare the output.
 
 ```json
 {
