@@ -1,5 +1,17 @@
 # @houserules/api
 
+## 0.14.0
+
+### Minor Changes
+
+- 3ea8d6a: Subagent background commands run under the `run-bounded.mjs` deadline wrapper, defaulting to `orchestrate.backgroundTimeoutMs`.
+
+### Patch Changes
+
+- Updated dependencies [3ea8d6a]
+- Updated dependencies [3ea8d6a]
+  - @houserules/payload@0.9.0
+
 ## 0.13.0
 
 ### Minor Changes
