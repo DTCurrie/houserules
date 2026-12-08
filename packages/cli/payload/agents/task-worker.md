@@ -120,7 +120,13 @@ starting it there saves the blocked minutes and lets you end your turn. Run such
 re-invokes you with the exit code and an output file path, never the output, so read that file for the
 result. Never hand back a report before every background command you started has exited. It is interim, and the dispatcher discards it.
 The excuse is "the acceptance was still running, so I reported what I had", and the answer is to end the
-turn and wait for the notification.
+turn and wait for the notification. The deadline below is what bounds that wait.
+
+Run every background command through `node .claude/scripts/run-bounded.mjs --tag <tag> -- <command>`, with the tag from your brief. Under a `Root:`, read the script from the main checkout by absolute path. The Bash guard refuses a background call that skips the wrapper and shows the rewrite.
+
+Finish a baseline run before your first edit to a file it covers, so a baseline is never backgrounded and then edited under.
+
+Report a command that hit its deadline with its `timed out after <n>s` line among the failures, because the exit code is 124 and the run did not finish.
 
 **Run every command your brief lists, and report every result.** A brief that pairs a test run with a
 typecheck is asking for both, because most JS test runners strip types instead of checking them and a

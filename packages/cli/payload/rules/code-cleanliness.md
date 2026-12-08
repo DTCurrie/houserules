@@ -33,34 +33,39 @@ reference doc linked below.
   primitive, a `Symbol` key, a regex literal without the `g` or `y` flag, a table typed
   `ReadonlySet` or `ReadonlyMap`, or an `as const` table nobody mutates. Another instance or
   anything with behavior is camelCase, such as `Annotation.define(...)` or a table of
-  functions. An enum-like `as const` object whose type shares its name stays PascalCase. In
-  specs, fixture data a test renders is camelCase, and tuning numbers and config strings stay
-  `SCREAMING_SNAKE`. The casing is the convention readers scan by, so breaking it costs a
-  re-read.
+  functions. A plain data literal nobody mutates gets `as const` added, and without the
+  marker it is camelCase. An enum-like `as const` object whose type shares its name stays
+  PascalCase. In specs, a value the test feeds to the subject or its setup is camelCase
+  fixture data, rendered or not. An expected value the test only asserts against, a tuning
+  number, and a config string stay `SCREAMING_SNAKE`. A renamed fixture can be shadowed by a
+  parameter of the same name: renaming `PROPS` to `props` let a `props` parameter shadow it,
+  so `{ ...props, ...props }` dropped fields. The casing is the convention readers scan by,
+  so breaking it costs a re-read.
 - **Types are `PascalCase`.** This casing is the convention readers scan by, so breaking it
   costs a re-read.
 - **Functions start with a verb from a fixed vocabulary.**
 
-  | Verb      | Use                                  |
-  | --------- | ------------------------------------ |
-  | `query`   | DOM elements                         |
-  | `read`    | DOM text or attributes               |
-  | `measure` | rects, sizes, offsets                |
-  | `compute` | numbers from inputs                  |
-  | `find`    | a search that may return `undefined` |
-  | `collect` | lists gathered from nested data      |
-  | `build`   | fixtures and structures              |
-  | `format`  | strings                              |
-  | `wait`    | promises                             |
-  | `place`   | positions                            |
-  | `fetch`   | a network request                    |
-  | `resolve` | a value with a fallback              |
+  | Verb      | Use                                                        |
+  | --------- | ---------------------------------------------------------- |
+  | `query`   | DOM elements                                               |
+  | `read`    | DOM text or attributes, or a current value through a thunk |
+  | `measure` | rects, sizes, offsets                                      |
+  | `compute` | numbers from inputs                                        |
+  | `find`    | a search that may return `undefined`                       |
+  | `collect` | lists gathered from nested data                            |
+  | `build`   | fixtures and structures                                    |
+  | `format`  | strings                                                    |
+  | `wait`    | promises                                                   |
+  | `place`   | positions                                                  |
+  | `fetch`   | a network request                                          |
+  | `resolve` | a value with a fallback                                    |
   - **Other verbs:** fine where none of these fits.
   - **Never `get`:** it reads as a getter.
   - **Listeners:** named `on<event>` in lowercase, like the DOM, never `handle*`. When one
     component listens for the same event on two elements, the name takes the element, as in
     `onframekeydown`. A forwarded consumer handler of the same name is aliased where props
-    are destructured, and the listener keeps the plain name.
+    are destructured, and the listener keeps the plain name. Callback props a component
+    exposes follow the framework's own rule, when one is installed.
   - **Attachments:** named for the behavior they attach, never with an `on` prefix.
   - **Exempt:** `is`/`has` predicates, `create`/`provide`/`use`, thunks and getters in
     options objects, names that mirror an external API, `aToB` conversions, and accessor

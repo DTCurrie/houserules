@@ -6,7 +6,7 @@
  *
  * Degrades to full scope and exit 0 on any git or config failure, because a verify helper
  * must never block a session on its own error. A real verify failure under --run still
- * exits 2. With verify.timeoutMs set, a step that outlives it is killed and reported as
+ * exits 2. With verify.timeoutMs set, a step that outlives it loses its whole process group and is reported as
  * "<pkg>: FAIL (<step>, timed out after <n>s)" (n = timeoutMs / 1000, e.g. 0.5 or 30).
  *
  * Modes:
@@ -43,9 +43,7 @@
  * commands is reported as skipped, never as passing.
  */
 
-import { spawn } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 import {
@@ -60,7 +58,7 @@ import {
   listWorkspacePackages,
   type WorkspacePackage,
 } from '@houserules/payload/workspaces';
-import { git, tail } from '@houserules/payload/proc';
+import { git, spawnBounded, tail } from '@houserules/payload/proc';
 import {
   budgetFor,
   divideShare,
@@ -70,9 +68,12 @@ import {
   type BudgetSignals,
 } from '@houserules/payload/resource-budget';
 
-/** The share variables a caller sets when this run sits inside its own budget. */
 const MILLISECONDS_PER_SECOND = 1000;
 
+/** How long a timed-out step's group has to exit on SIGTERM before SIGKILL. */
+const STEP_KILL_GRACE_MS = 5000;
+
+/** The share variables a caller sets when this run sits inside its own budget. */
 const SHARE_VARIABLES = [
   'VITEST_MAX_WORKERS',
   'pnpm_config_workspace_concurrency',
@@ -83,8 +84,6 @@ const SHARE_VARIABLES = [
  * `>`, so a workspace package never takes it, even one named like the root `package.json`.
  */
 const ROOT_ENTRY_ID = '<root>';
-
-const CONFIG_PATH = '.claude/houserules.config.json';
 
 /** Where the changed-path list came from. */
 export type ScopeSource = 'git' | 'paths' | 'full';
@@ -615,22 +614,6 @@ function selectScope(
   }
 }
 
-/**
- * The directory whose config applies to the work tree at `root`. A linked worktree does not
- * carry the gitignored config, so it falls back to the main checkout's, found through the git
- * common directory. A work tree with its own config, or a repo with no main checkout config,
- * keeps `root`.
- */
-function configRootFor(root: string): string {
-  if (existsSync(join(root, CONFIG_PATH))) return root;
-  const commonDir = git(root, ['rev-parse', '--git-common-dir'])?.trim();
-  if (!commonDir) return root;
-  const absoluteCommonDir = resolve(root, commonDir);
-  if (basename(absoluteCommonDir) !== '.git') return root;
-  const mainCheckout = dirname(absoluteCommonDir);
-  return existsSync(join(mainCheckout, CONFIG_PATH)) ? mainCheckout : root;
-}
-
 async function main() {
   const { mode, isFullScope, paths } = parseArgs(process.argv.slice(2));
   if (isFullScope && paths) {
@@ -641,8 +624,7 @@ async function main() {
   }
 
   const root = repoRoot();
-  const configRoot = configRootFor(root);
-  const config = loadConfigSafe(configRoot);
+  const config = loadConfigSafe(root);
   const verify: RunnerBlock = config.verify ?? {};
   const runner = verify.runner ?? config.packageManager ?? 'pnpm';
   const filterFlag = verify.filterFlag ?? '--filter';
@@ -725,7 +707,7 @@ async function main() {
       process.env,
       readSignals,
       verify.concurrent !== false,
-      loadExtensionsSafe(configRoot).shareVariables,
+      loadExtensionsSafe(root).shareVariables,
     ),
     verify.timeoutMs,
   );
@@ -737,60 +719,41 @@ async function main() {
 }
 
 /**
- * Runs one step as a child and resolves once it closes, never rejecting. With `cap` set, a
- * step still running after `cap` ms is sent SIGTERM and resolves with an `ETIMEDOUT` error.
- * `output` is the step's stdout followed by its stderr.
+ * Runs one step through `spawnBounded` and resolves once it and its process group are
+ * done, never rejecting. With `cap` set, a step still running after `cap` ms loses its
+ * whole group, SIGTERM then SIGKILL after the grace, and resolves with an `ETIMEDOUT`
+ * error. `output` is the step's stdout followed by its stderr.
  */
-function runStep(
+async function runStep(
   runner: string,
   argv: string[],
   root: string,
   env: NodeJS.ProcessEnv,
   cap: number | undefined,
 ): Promise<StepResult> {
-  return new Promise((resolve) => {
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    let error: Error | undefined;
-    let isSettled = false;
-    const child = spawn(runner, argv, {
-      cwd: root,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const timer =
-      cap === undefined
-        ? undefined
-        : setTimeout(() => {
-            error = Object.assign(new Error(`spawn ${runner} ETIMEDOUT`), {
-              code: 'ETIMEDOUT',
-            });
-            child.kill('SIGTERM');
-          }, cap);
-    function finish(
-      status: number | null,
-      signal: NodeJS.Signals | null,
-    ): void {
-      if (isSettled) return;
-      isSettled = true;
-      clearTimeout(timer);
-      resolve({
-        status,
-        signal,
-        ...(error && { error }),
-        output:
-          Buffer.concat(stdout).toString('utf8') +
-          Buffer.concat(stderr).toString('utf8'),
-      });
-    }
-    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
-    child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
-    child.on('error', (spawnError) => {
-      error ??= spawnError;
-      finish(null, null);
-    });
-    child.on('close', finish);
+  const stdout: Buffer[] = [];
+  const stderr: Buffer[] = [];
+  const run = spawnBounded(runner, argv, cap, STEP_KILL_GRACE_MS, {
+    cwd: root,
+    env,
+    stdio: 'pipe',
   });
+  run.child.stdout?.on('data', (chunk: Buffer) => stdout.push(chunk));
+  run.child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk));
+  const result = await run.done;
+  const error = result.timedOut
+    ? Object.assign(new Error(`spawn ${runner} ETIMEDOUT`), {
+        code: 'ETIMEDOUT',
+      })
+    : result.error;
+  return {
+    status: result.code,
+    signal: result.signal,
+    ...(error && { error }),
+    output:
+      Buffer.concat(stdout).toString('utf8') +
+      Buffer.concat(stderr).toString('utf8'),
+  };
 }
 
 /** Runs `entry`'s steps in order, stopping at the first failure. */

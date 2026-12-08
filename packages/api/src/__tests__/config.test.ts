@@ -130,6 +130,30 @@ describe('parseHouseConfig', () => {
     },
   );
 
+  it('accepts orchestrate.backgroundTimeoutMs as a positive integer', () => {
+    const config = {
+      ...minimalConfig,
+      orchestrate: { backgroundTimeoutMs: 900000 },
+    };
+    expect(parseHouseConfig(JSON.stringify(config))).toEqual(config);
+  });
+
+  it('leaves orchestrate.backgroundTimeoutMs unset when omitted, so the wrapper default applies', () => {
+    const config = { ...minimalConfig, orchestrate: { maxWorkers: 4 } };
+    expect(parseHouseConfig(JSON.stringify(config))).toEqual(config);
+  });
+
+  it.each([0, -1000, 1.5, '900000'])(
+    'rejects orchestrate.backgroundTimeoutMs of %s',
+    (backgroundTimeoutMs) => {
+      const raw = JSON.stringify({
+        ...minimalConfig,
+        orchestrate: { backgroundTimeoutMs },
+      });
+      expect(() => parseHouseConfig(raw)).toThrow(HouseConfigError);
+    },
+  );
+
   it('accepts changesets.gateIgnore as a list of path globs', () => {
     const config = {
       ...minimalConfig,

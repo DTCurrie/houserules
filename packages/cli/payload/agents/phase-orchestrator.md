@@ -71,13 +71,19 @@ close-of-phase reviewers alike. A mapper or reviewer has no slice, so add a row 
 sub-plan's `## Slices` table when you send it. Its id column names it, such as `mapper-1` or
 `review-security`, its owns column holds `none`, and its status is `DISPATCHED` until it reports,
 then `DONE`. Start a keepalive with `run_in_background: true` and `<sub-plan>` replaced by your
-sub-plan's path:
+sub-plan's path. The loop is this:
 
 ```sh
-i=0; while [ "$i" -lt 54 ] && grep -qE '\|[[:space:]]*(DISPATCHED|REVISING)[[:space:]]*\|' <sub-plan>; do sleep 5; i=$((i+1)); done
+i=0; while [ "$i" -lt 54 ] && grep -qE "\|[[:space:]]*(DISPATCHED|REVISING)[[:space:]]*\|" <sub-plan>; do sleep 5; i=$((i+1)); done
 ```
 
-It runs 270 seconds, or until no row in your table is `DISPATCHED` or `REVISING`. The table write
+The Bash guard refuses a background call that skips `run-bounded.mjs`, so send the loop, single-quoted, as the one argument after `--`. Give it no `--tag`, so a barrier `reap` never kills it, and a `--timeout-ms` above its 270 seconds:
+
+```sh
+node .claude/scripts/run-bounded.mjs --timeout-ms 330000 -- '<the loop>'
+```
+
+Under a `Root:`, read the script from the main checkout by absolute path. It runs 270 seconds, or until no row in your table is `DISPATCHED` or `REVISING`. The table write
 that records the last report stops it within 5 seconds, with no stop step of yours. End the turn,
 and start another each time it wakes you with a row still `DISPATCHED` or `REVISING`. A wake inside
 300 seconds re-reads your cached context, and a later one rewrites all of it, so no wake exceeds 270
@@ -85,6 +91,8 @@ seconds, however long the wait runs. The agent's report arrives as a message and
 
 Never use a plain `sleep 270` as the keepalive, because it cannot end early. One outlived its wave
 and held back the `finished` notice for 85 seconds after the report. The next wave waited with it.
+
+Put the line `Tag: <plan slug>/<N>` in each worker brief. At each wave barrier and before the phase's `DONE`, run `node .claude/scripts/run-bounded.mjs reap --tag <plan slug>/<N>` and report each run it killed under `Out of scope`. A phase is not `DONE` while `run-bounded.mjs list --tag <plan slug>/<N>` prints a run. The rules are in `references/closing.md` "Bounded background runs".
 
 Never start a long-lived process, such as a dev server or a watcher. If a slice needs one running,
 its address arrives in your brief. When it is missing, return `NEEDS_RULING` asking for it. The main

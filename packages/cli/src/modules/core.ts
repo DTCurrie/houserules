@@ -106,6 +106,12 @@ function libActions(): Action[] {
       'guard-mods.mjs',
       'PreToolUse guard: a Write/Edit/MultiEdit into a Claude Code mod directory in a mode that loads mods without asking',
     ),
+    // guard-bash.mjs refuses a subagent's unwrapped background call only when this sits beside it.
+    script(
+      id,
+      'run-bounded.mjs',
+      'Deadline wrapper for a background command: kills its process group at the deadline, with list and reap by tag',
+    ),
   );
   // Inert until a prompt actually references a logged ID. Verified on the stock CLI:
   // UserPromptSubmit exit-0 stdout is added to context, same as SessionStart. Reads any

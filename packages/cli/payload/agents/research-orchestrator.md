@@ -105,13 +105,13 @@ Each round runs these steps in order.
 When every researcher you spawned and have not heard back from is waiting on its own background
 work, the harness sees no live child and nudges you to hand back. Do not. A hand-back ends your
 run with the round open. Start a keepalive with `run_in_background: true`, with one
-`[ ! -f <path> ]` test for each `Output:` path in the batch:
+`[ ! -f <path> ]` test for each `Output:` path in the batch. The Bash guard refuses a background call that skips `run-bounded.mjs`, so the loop is the one argument after `--`, with no `--tag` and a `--timeout-ms` above its 270 seconds:
 
 ```sh
-i=0; while [ "$i" -lt 54 ] && { [ ! -f <output-1> ] || [ ! -f <output-2> ]; }; do sleep 5; i=$((i+1)); done
+node .claude/scripts/run-bounded.mjs --timeout-ms 330000 -- 'i=0; while [ "$i" -lt 54 ] && { [ ! -f <output-1> ] || [ ! -f <output-2> ]; }; do sleep 5; i=$((i+1)); done'
 ```
 
-It runs 270 seconds at most, or until every `Output:` file exists. End the turn. Each time it wakes
+Under a `Root:`, read the script from the main checkout by absolute path. It runs 270 seconds at most, or until every `Output:` file exists. End the turn. Each time it wakes
 you with an `Output:` file still missing, start another. A report arrives as a message and wakes
 you too. When every `Output:` file exists and a report is still missing, end the turn with no
 keepalive, because that report's message wakes you. Start a keepalive only when none from this

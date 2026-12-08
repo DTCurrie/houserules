@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 
-import { findRepoRoot, repoRoot } from './proc.mjs';
+import { findRepoRoot, git, repoRoot } from './proc.mjs';
 
 /** What `filterFlag` means when a runner block omits it: a workspace, filtered per package. */
 export const DEFAULT_FILTER_FLAG = '--filter';
@@ -49,6 +49,8 @@ export const READ_GUARD_DEFAULTS = {
  * specifics ship with the plugin for that tool and no core script names one.
  */
 export const EXTENSIONS_DIR = '.claude/extensions';
+
+const CONFIG_PATH = '.claude/houserules.config.json';
 
 const EMPTY = Object.freeze({ targets: [] });
 const cache = new Map();
@@ -139,11 +141,16 @@ export interface HouseConfig {
   instructionsFile?: 'CLAUDE.md' | 'AGENTS.md';
   /** Read by the design plugin's `design.mjs`: the stylesheet Tailwind compiles, repo-root-relative. */
   design?: { themeEntry?: string };
-  /** `maxWorkers` is read by `wave-ceiling.mjs`: the per-wave worker ceiling, overriding the machine-derived one. */
+  /**
+   * `maxWorkers` is read by `wave-ceiling.mjs`: the per-wave worker ceiling, overriding the
+   * machine-derived one. `backgroundTimeoutMs` is read by `run-bounded.mjs`: the deadline
+   * when a call passes no `--timeout-ms`.
+   */
   orchestrate?: {
     workerTools?: string[];
     maxWorkers?: number;
     fileLevelAcceptance?: boolean;
+    backgroundTimeoutMs?: number;
   };
   [key: string]: unknown;
 }
@@ -217,6 +224,26 @@ export function requireRepoRoot(): string {
 }
 
 /**
+ * The directory the config for the work tree at `root` is read from. A config in `root` wins.
+ * A linked worktree does not carry the gitignored config, so when `<root>/.git` is a file and
+ * git names a common directory called `.git`, its parent, the main checkout, is returned when it
+ * holds a config. Every other case, a submodule included, returns `root`. Never throws.
+ *
+ * Spawns no process unless `<root>/.git` is a file, since the Bash guard calls this on every
+ * Bash call and most repos are not linked worktrees.
+ */
+export function resolveConfigRoot(root: string): string {
+  if (existsSync(join(root, CONFIG_PATH))) return root;
+  if (!isDotGitFile(root)) return root;
+  const commonDir = git(root, ['rev-parse', '--git-common-dir'])?.trim();
+  if (!commonDir) return root;
+  const absoluteCommonDir = resolve(root, commonDir);
+  if (basename(absoluteCommonDir) !== '.git') return root;
+  const mainCheckout = dirname(absoluteCommonDir);
+  return existsSync(join(mainCheckout, CONFIG_PATH)) ? mainCheckout : root;
+}
+
+/**
  * Reads `<repo>/.claude/houserules.config.json`, the declarative file adapting the scripts to a
  * repo's package layout and toolchain. CLI-style scripts demand a config and exit loudly
  * without one. Hooks must call `loadConfigSafe()` instead.
@@ -226,7 +253,7 @@ export function loadConfig(
   { required = true }: { required?: boolean } = {},
 ): HouseConfig {
   if (cache.has(root)) return cache.get(root);
-  const path = resolve(root, '.claude/houserules.config.json');
+  const path = resolve(resolveConfigRoot(root), CONFIG_PATH);
   let config;
   if (!existsSync(path)) {
     if (required) {
@@ -273,14 +300,16 @@ export function loadConfigSafe(root?: string): HouseConfig {
 
 /**
  * Merges every `*.json` fragment under {@link EXTENSIONS_DIR}, in filename order, with each
- * list deduplicated. Never throws: a missing directory, an unreadable file, a fragment that
- * is not JSON, or a key that is not a string array contributes nothing.
+ * list deduplicated. The directory is read under {@link resolveConfigRoot}, since it is
+ * gitignored like the config. Never throws: a missing directory, an unreadable file, a
+ * fragment that is not JSON, or a key that is not a string array contributes nothing.
  */
 export function loadExtensionsSafe(root: string): ToolExtensions {
   const merged: ToolExtensions = { shareVariables: [], manifestIgnoreKeys: [] };
+  const directory = join(resolveConfigRoot(root), EXTENSIONS_DIR);
   let names: string[];
   try {
-    names = readdirSync(join(root, EXTENSIONS_DIR))
+    names = readdirSync(directory)
       .filter((name) => name.endsWith('.json'))
       .sort();
   } catch {
@@ -290,7 +319,7 @@ export function loadExtensionsSafe(root: string): ToolExtensions {
     let fragment: Record<string, unknown>;
     try {
       fragment = JSON.parse(
-        readFileSync(join(root, EXTENSIONS_DIR, name), 'utf8'),
+        readFileSync(join(directory, name), 'utf8'),
       ) as Record<string, unknown>;
     } catch {
       continue;
@@ -303,6 +332,14 @@ export function loadExtensionsSafe(root: string): ToolExtensions {
     }
   }
   return merged;
+}
+
+function isDotGitFile(root: string): boolean {
+  try {
+    return statSync(join(root, '.git')).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function stringsIn(value: unknown): string[] {
