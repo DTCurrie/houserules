@@ -1,5 +1,11 @@
 # @houserules/plugin-typescript
 
+## 0.1.7
+
+### Patch Changes
+
+- 3ea8d6a: Code standards rules clarify callback props, spec fixture casing, member order, and getter naming.
+
 ## 0.1.6
 
 ### Patch Changes

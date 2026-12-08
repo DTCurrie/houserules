@@ -1,5 +1,21 @@
 # @houserules/cli
 
+## 0.24.0
+
+### Minor Changes
+
+- 3ea8d6a: Subagent background commands run under the `run-bounded.mjs` deadline wrapper, defaulting to `orchestrate.backgroundTimeoutMs`.
+
+### Patch Changes
+
+- 3ea8d6a: Bash guard refuses an unquoted --flag=GLOB in a `zsh -c` nested under another shell's `-c`.
+- 3ea8d6a: Code standards rules clarify callback props, spec fixture casing, member order, and getter naming.
+- 3ea8d6a: Payload scripts run from a linked git worktree read the main checkout's config and extensions.
+- Updated dependencies [3ea8d6a]
+- Updated dependencies [3ea8d6a]
+  - @houserules/payload@0.9.0
+  - @houserules/api@0.14.0
+
 ## 0.23.0
 
 ### Minor Changes
