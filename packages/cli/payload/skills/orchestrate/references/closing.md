@@ -34,15 +34,16 @@ At each wave barrier and before the phase's `DONE`, run `run-bounded.mjs reap --
 
 ## The diff budget at a wave close
 
-A phase's diff has a budget, measured against the phase base. The base is the `Base:` line above
+A phase's diff has a budget. The phase base is the `Base:` line above
 the slice table in the sub-plan's `## Slices` section, written once when the phase went
-`IN PROGRESS`. A commit between waves does not reset the figure. Lock and generated files count like
-any other file.
+`IN PROGRESS`. The figure is measured from the commit on the `Committed:` line under `Base:` when
+that line names one, and from `Base:` otherwise. An owner commit is the checkpoint and resets the
+figure. Lock and generated files count like any other file.
 
 At every wave close, after the status table, run:
 
 ```
-node .claude/scripts/diff-size.mjs --base <Base: sha> [--lines <n>] [--files <n>] [--paths <root,root>]
+node .claude/scripts/diff-size.mjs --base <Committed: sha, else Base: sha> [--lines <n>] [--files <n>] [--paths <root,root>]
 ```
 
 When the sub-plan header carries `**Budget:** <lines> lines, <files> files`, pass those values as
@@ -65,10 +66,10 @@ tree counts, so a sibling phase on the same base spends this phase's budget.
   A new budget the owner states goes in the sub-plan's `## Notes & decisions`, and later wave
   closes in this phase pass it. The §8 UI-review condition never does.
 
-- **Past two thirds, with steps remaining** is an exit 0 that still stops the run. When either
-  printed count is more than two thirds of its limit and the sub-plan has an unticked step, the
-  budget will break before the phase ends. Stop at this wave close and return one recommendation,
-  never a menu. In a nested run it is `PHASE <slug>/<N>: NEEDS_RULING`, and in a flat run the
+- **Past two thirds, with steps remaining** is an exit 0 that still stops the run, measured from the
+  same base. When either printed count is
+  more than two thirds of its limit and the sub-plan has an unticked step, the budget will break
+  before the phase ends. Stop at this wave close and return one recommendation, never a menu. In a nested run it is `PHASE <slug>/<N>: NEEDS_RULING`, and in a flat run the
   dispatcher tells the owner. The recommendation is these parts, in order:
   1. The printed `diff-size` line and the remaining steps, each named.
   2. One of two actions. When a remaining step writes a path this phase already changed, the

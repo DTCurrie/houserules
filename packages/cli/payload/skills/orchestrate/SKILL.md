@@ -277,7 +277,7 @@ where the tree is quiet enough to touch globally:
 3. **Recheck the wave.** Rerun each slice's acceptance, then typecheck the packages the wave
    touched. The full verify runs once, at §8, never per wave.
 4. **Update the slice table** in place, then print the status table (§4), the wave-close printing.
-   Under it, print the `diff-size.mjs --base <Base:>` line, run with any `**Budget:**` values.
+   Under it, print the `diff-size.mjs` line, as `closing.md` gives it.
    Exit 1 stops the run for the owner's ruling. Print, never run,
    `git add <owned paths>` and `git commit -m "<plan slug> phase <N> wave <n>"`, then go on. When
    `git rev-parse HEAD` matches neither `Base:` nor `Committed:`, print its short hash and update

@@ -47,8 +47,8 @@ worktree is seeded from the main working tree as it stands:
   fixer, `/tidy`, typechecks, tests, and every git call, as `cd <Root> && …` or `git -C <Root>`.
   `diff-size.mjs` run from the main checkout measures the wrong tree.
 - **Each worker brief carries `Root:` unchanged.**
-- **The phase base is the tree id.** Write it on the `Base:` line, marked `(worktree tree)`. Read
-  it back from the worktree's git directory:
+- **The phase base is the tree id.** Write it on the `Base:` line, marked `(worktree tree)`.
+  It stays the budget base, since a worktree phase has no commit lines and so no owner commit lands inside it. Read it back from the worktree's git directory:
 
   ```
   cd <Root> && node <main>/.claude/scripts/diff-size.mjs --base "$(cat "$(git rev-parse --git-dir)/houserules-base")" --paths <Domain roots>

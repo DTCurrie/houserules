@@ -446,6 +446,56 @@ describe('rerun-unchanged', () => {
 
     assert.equal(found.count, 1);
   });
+
+  const boundedChecks = {
+    'one flag': "--tag x/1 -- 'pnpm test'",
+    'no flags': "-- 'pnpm test'",
+    'two flags': "--tag x/1 --timeout-ms 600000 -- 'pnpm test'",
+    'a double-quoted command': '--tag x/1 -- "pnpm test"',
+    'an unquoted command': '--tag x/1 -- pnpm test',
+    "the guard's escaped single quote":
+      "--tag x/1 -- 'pnpm test -- -t '\\''rerun'\\'''",
+  };
+  for (const [label, args] of Object.entries(boundedChecks))
+    it(`matches two identical background check launches wrapped in run-bounded.mjs with ${label}`, () => {
+      const launch = call('Bash', {
+        command: `node .claude/scripts/run-bounded.mjs ${args}`,
+        run_in_background: true,
+      });
+
+      const found = episodes(
+        transcript('hi', [step(launch), step(launch)]),
+        'rerun-unchanged',
+      );
+
+      assert.equal(found.count, 1);
+    });
+
+  it('matches a wrapped check launch after the same bare check', () => {
+    const wrapped = call('Bash', {
+      command: "node .claude/scripts/run-bounded.mjs --tag x/1 -- 'pnpm test'",
+      run_in_background: true,
+    });
+
+    const found = episodes(
+      transcript('hi', [step(pnpmTest), step(wrapped)]),
+      'rerun-unchanged',
+    );
+
+    assert.equal(found.count, 1);
+  });
+
+  it('rejects two identical wrapped launches of a command that is not a check', () => {
+    const launch = call('Bash', {
+      command: "node .claude/scripts/run-bounded.mjs --tag x/1 -- 'ls -la'",
+      run_in_background: true,
+    });
+
+    assertNone(
+      transcript('hi', [step(launch), step(launch)]),
+      'rerun-unchanged',
+    );
+  });
 });
 
 describe('reread-unchanged', () => {
@@ -1507,7 +1557,7 @@ describe('classify with rules off', () => {
 });
 
 describe('cli', () => {
-  it('prints waste-audit@4 with every kind, and exits 2 with no input', () => {
+  it('prints waste-audit@5 with every kind, and exits 2 with no input', () => {
     const dir = mkdtempSync(join(tmpdir(), 'waste-audit-'));
     const file = join(dir, 'session.jsonl');
     writeFileSync(
@@ -1530,7 +1580,7 @@ describe('cli', () => {
     });
     assert.equal(run.status, 0);
     const parsed = parseAudit(run.stdout);
-    assert.equal(parsed.schema, 'waste-audit@4');
+    assert.equal(parsed.schema, 'waste-audit@5');
     assert.equal(parsed.sessions, 1);
     assert.deepEqual(
       parsed.kinds.map((entry) => entry.kind),

@@ -494,6 +494,46 @@ describe('guardRefusalFor, given an unquoted --flag=GLOB under zsh', () => {
     expect(guardRefusalFor('grep -rn x --include=*.ts .')).toBeNull();
   });
 
+  it('refuses an unquoted glob word in a zsh -c layer under bash SHELL', () => {
+    useShell('/bin/bash');
+
+    expect(guardRefusalFor('zsh -c "grep -r --include=*.ts foo ."')).toContain(
+      "--include='*.ts'",
+    );
+  });
+
+  it('allows the quoted value in a zsh -c layer under bash SHELL', () => {
+    useShell('/bin/bash');
+
+    expect(
+      guardRefusalFor('zsh -c "grep -r --include=\'*.ts\' foo ."'),
+    ).toBeNull();
+  });
+
+  it('refuses a zsh -c layer nested under bash -c when SHELL is bash', () => {
+    useShell('/bin/bash');
+
+    expect(
+      guardRefusalFor('bash -c "zsh -c \'grep --include=*.ts x .\'"'),
+    ).toContain("--include='*.ts'");
+  });
+
+  it('allows a bash -c layer holding an unquoted glob word when SHELL is bash', () => {
+    useShell('/bin/bash');
+
+    expect(guardRefusalFor('bash -c "grep --include=*.ts x ."')).toBeNull();
+  });
+
+  it('states both exit codes in the refusal', () => {
+    useShell('/bin/zsh');
+
+    const refusal = guardRefusalFor('zsh -c "grep --include=*.ts x ."');
+
+    expect(refusal).toContain('exits 1');
+    expect(refusal).toContain('feeds a pipe');
+    expect(refusal).toContain('exits 0');
+  });
+
   it('allows the unquoted form when SHELL is unset', () => {
     useShell(undefined);
 

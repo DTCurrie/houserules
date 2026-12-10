@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Classifies the tool calls in Claude Code transcripts into eight waste kinds and prints one
- * `waste-audit@4` JSON object on stdout.
+ * `waste-audit@5` JSON object on stdout.
  *
  * Usage: node waste-audit.ts [--ablate] [--sessions <sessions.txt>] [<transcript.jsonl> ...]
  *
@@ -45,7 +45,7 @@ import {
 } from '../../../../cli/dist/commands/report/bash-wall.js';
 import { lookupModelPrice } from '../../../../cli/dist/commands/report/model-prices.js';
 import { isCompactionRecord } from './compaction.ts';
-import { isKeepaliveCommand } from './keepalive.ts';
+import { isKeepaliveCommand, unwrapBounded } from './keepalive.ts';
 
 /** The correction rules `--ablate` turns off one at a time. */
 export const RULE_IDS = [
@@ -58,7 +58,7 @@ export const RULE_IDS = [
   'acceptance-claims',
 ];
 
-const SCHEMA_VERSION = 'waste-audit@4';
+const SCHEMA_VERSION = 'waste-audit@5';
 
 const CACHE_WRITE_5M_MULTIPLE = 1.25;
 const CACHE_WRITE_1H_MULTIPLE = 2;
@@ -139,7 +139,7 @@ const TASK_OUTPUT_PATH = /\/tasks\/[^/]+\.output$/;
 
 const KIND_RULES = {
   'rerun-unchanged':
-    "A Bash check command whose normalized text equals an earlier one in the same transcript, with no Write, Edit, or NotebookEdit call and no non-check Bash call that edits a file (sed -i, perl -i, a > or >> redirect, tee, mv, cp, or a python3 or node heredoc that writes) between them. A call whose result opens with the auto mode classifier's no-verdict text never ran and counts as neither run, and a keepalive launched with run_in_background never counts.",
+    "A Bash check command whose normalized text equals an earlier one in the same transcript, with a node run-bounded.mjs [flags] -- '<command>' launch read as the command it wraps, with no Write, Edit, or NotebookEdit call and no non-check Bash call that edits a file (sed -i, perl -i, a > or >> redirect, tee, mv, cp, or a python3 or node heredoc that writes) between them. A call whose result opens with the auto mode classifier's no-verdict text never ran and counts as neither run, and a keepalive launched with run_in_background never counts.",
   'reread-unchanged':
     'A Read of a file_path already Read with the same offset and limit, with no Write, Edit, or NotebookEdit to that path between them. A compaction boundary clears the Read history, and a path matching /tasks/*.output never counts, since a background task rewrites it.',
   'ask-to-act-gap': `In a main transcript, the calls between a user text message that asks for a change and the first Write, Edit, git commit or push, or gh pr or issue create, edit, or comment after it, when there are at least ${ASK_TO_ACT_MIN_CALLS} of them and no other user text message or compaction arrives first. A compaction summary or continuation message is not an ask.`,
@@ -182,7 +182,7 @@ const finders: Record<KindName, (context: FindContext) => Episode[]> = {
 const USAGE =
   'Usage: node waste-audit.ts [--ablate] [--sessions <sessions.txt>] [<transcript.jsonl> ...]';
 
-/** The `waste-audit@4` document. */
+/** The `waste-audit@5` document. */
 export interface WasteAuditDocument {
   schema: string;
   sessions: number;
@@ -414,7 +414,7 @@ export function classify(
 }
 
 /**
- * Folds per-file classifications into the `waste-audit@4` document. The `small-agent` kind
+ * Folds per-file classifications into the `waste-audit@5` document. The `small-agent` kind
  * entry, and no other, carries `agentTypes`, one `{ agentType, count, calls, wallSeconds,
  * costUsd }` per distinct agent type with `null` as its own element, sorted by cost descending.
  */
@@ -800,6 +800,11 @@ function bashCommand(call: Call): string | undefined {
     ? normalize(call.input.command)
     : undefined;
 }
+/** A Bash call's command, read through a `run-bounded.mjs` wrapper, so a wrapped and a bare check compare equal. */
+function resolveBashCommand(call: Call): string | undefined {
+  const command = bashCommand(call);
+  return command === undefined ? undefined : unwrapBounded(command);
+}
 
 function isClassifierBlock(event: ResultEvent): boolean {
   return (
@@ -829,7 +834,7 @@ function findRerunUnchanged({
     if (event.type === 'result') {
       if (!isBlockSkipOn || !isClassifierBlock(event)) continue;
       blocked.add(event.call.index);
-      const command = bashCommand(event.call);
+      const command = resolveBashCommand(event.call);
       if (firstRunOf.get(command) === event.call) firstRunOf.delete(command);
       continue;
     }
@@ -839,7 +844,7 @@ function findRerunUnchanged({
       firstRunOf.clear();
       continue;
     }
-    const command = bashCommand(call);
+    const command = resolveBashCommand(call);
     if (command === undefined) continue;
     if (!CHECK_COMMAND.test(command)) {
       if (BASH_EDIT.test(command)) firstRunOf.clear();

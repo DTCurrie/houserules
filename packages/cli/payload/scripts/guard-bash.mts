@@ -292,6 +292,13 @@ interface DenyRule {
 }
 
 /** One simple command, its words after quote removal, joined for the segment rules. */
+/**
+ * Which shell runs a segment. `top-level` is the user's own shell, with no `<shell> -c` layer
+ * above it, so only `SHELL` says whether it is zsh. `zsh-layer` is a `zsh -c` layer's
+ * script, zsh whatever `SHELL` is. `other-shell` is a `bash -c` or `sh -c` layer's script.
+ */
+type ZshContext = 'top-level' | 'zsh-layer' | 'other-shell';
+
 interface CommandSegment {
   text: string;
   /** The words after quote removal, with any wrapper such as `env` or `sudo` removed. */
@@ -300,8 +307,8 @@ interface CommandSegment {
   separator: string;
   /** Whether it runs from a substitution, a heredoc expansion, `sh -c`, or `eval`. */
   isNested: boolean;
-  /** Whether zsh itself runs it, with no `bash -c` or `sh -c` layer between it and the top level. */
-  runsInZsh: boolean;
+  /** Which shell runs it. See `ZshContext`. */
+  zshContext: ZshContext;
   /** The targets of its output redirections (`>`, `>>`, `>|`, `&>`), after quote removal. */
   redirectTargets: string[];
   /** Every `NAME=value` assignment made up to and including this command, in the same scan. */
@@ -455,7 +462,7 @@ export function guardRefusalFor(
 /**
  * `cmd` with each unquoted `--flag=GLOB` word in a top-level segment quoted as
  * `--flag='GLOB'`, every other byte kept. Null when `guard.zshGlob` is not `rewrite`, the
- * shell is not zsh, nothing needs quoting, or `guardRefusalFor` refuses the glob instead.
+ * `SHELL` does not end in `/zsh`, nothing needs quoting, or `guardRefusalFor` refuses the glob instead.
  */
 export function zshGlobRewriteFor(cmd: string): string | null {
   const guard = { ...GUARD_DEFAULTS, ...(loadConfigSafe().guard ?? {}) };
@@ -548,8 +555,10 @@ function customMessageOf(rule: { pattern: string; message?: string }): string {
 
 /**
  * What the guard does with a `--flag=GLOB` word left unquoted under zsh, which drops the
- * whole command with `no matches found` and exit 0. Nothing under any other shell, and
- * nothing when `guard.zshGlob` is `off`. A nested command zsh itself runs is checked too.
+ * command with `no matches found`. Outside a pipe, zsh abandons the rest of the list and
+ * exits 1. When the glob word's command feeds a pipe, the pipeline exits 0 and the list goes
+ * on. A top-level segment is checked only when `SHELL` ends in `/zsh`. A `zsh -c` layer's
+ * segment is checked whatever `SHELL` is. Nothing when `guard.zshGlob` is `off`.
  * A substitution, backticks, a heredoc expansion, or `eval` runs in its parent's shell. A
  * `<shell> -c` layer runs in that shell, whatever ran its parent, so `zsh -c` is checked
  * even under `bash -c`, and a command a `bash -c` or `sh -c` layer runs is skipped, since
@@ -563,10 +572,11 @@ function zshGlobVerdictOf(
   zshGlob: 'rewrite' | 'block' | 'off',
 ): ZshGlobVerdict {
   if (zshGlob === 'off') return { kind: 'none' };
-  if (!process.env.SHELL?.endsWith('/zsh')) return { kind: 'none' };
+  const isZshLogin = process.env.SHELL?.endsWith('/zsh') === true;
   const topLevel: GlobFlagWord[] = [];
   for (const segment of tokenized.segments) {
-    if (!segment.runsInZsh) continue;
+    if (segment.zshContext === 'other-shell') continue;
+    if (segment.zshContext === 'top-level' && !isZshLogin) continue;
     for (const word of segment.unquotedGlobFlags) {
       const isRewritable =
         zshGlob === 'rewrite' &&
@@ -586,7 +596,7 @@ function zshGlobVerdictOf(
 function formatGlobRefusal(word: string): string {
   const equals = word.indexOf('=');
   const quoted = `${word.slice(0, equals)}='${word.slice(equals + 1)}'`;
-  return `Blocked by houserules guard: \`${word}\` has an unquoted glob, and zsh drops the whole command with \`no matches found\` and exit 0. Quote the value: \`${quoted}\`.\n`;
+  return `Blocked by houserules guard: \`${word}\` has an unquoted glob, and zsh drops the command with \`no matches found\`. Outside a pipe, zsh abandons the rest of the list and exits 1. When this command feeds a pipe, the pipeline exits 0 and the list goes on. Quote the value: \`${quoted}\`.\n`;
 }
 
 /** `cmd` with the value of each word in `words` single-quoted, located by source offset. */
@@ -635,7 +645,7 @@ function tokenizeCommand(cmd: string): TokenizedCommand {
   for (const isLenient of [false, true]) {
     const segments: CommandSegment[] = [];
     try {
-      new ShellScanner(cmd, 0, segments, 0, isLenient, true).run(false);
+      new ShellScanner(cmd, 0, segments, 0, isLenient, 'top-level').run(false);
       return { segments, isClean: !isLenient };
     } catch {
       // A strict failure retries leniently. A lenient one falls through to the raw match.
@@ -650,7 +660,7 @@ class ShellScanner {
   private readonly out: CommandSegment[];
   private readonly depth: number;
   private readonly isLenient: boolean;
-  private readonly runsInZsh: boolean;
+  private readonly zshContext: ZshContext;
   private pos: number;
   private words: string[] = [];
   private word = '';
@@ -674,7 +684,7 @@ class ShellScanner {
     out: CommandSegment[],
     depth: number,
     isLenient: boolean,
-    runsInZsh: boolean,
+    zshContext: ZshContext,
   ) {
     if (depth > MAX_NESTING) throw new ShellSyntaxError('nesting too deep');
     this.source = source;
@@ -682,7 +692,7 @@ class ShellScanner {
     this.out = out;
     this.depth = depth;
     this.isLenient = isLenient;
-    this.runsInZsh = runsInZsh;
+    this.zshContext = zshContext;
   }
 
   /**
@@ -838,7 +848,7 @@ class ShellScanner {
       words,
       separator,
       isNested: this.depth > 0,
-      runsInZsh: this.runsInZsh,
+      zshContext: this.zshContext,
       redirectTargets,
       assignments: [...this.assignments],
       unquotedGlobFlags,
@@ -850,7 +860,7 @@ class ShellScanner {
   private scanNestedShell(words: string[]): void {
     const [program = '', ...args] = words;
     if (program === 'eval') {
-      return this.scanNested(args.join(' '), this.runsInZsh);
+      return this.scanNested(args.join(' '), this.zshContext);
     }
     if (!SHELL_PROGRAMS.has(basename(program))) return;
     const flagIndex = args.findIndex((arg) => SHELL_COMMAND_FLAG_RE.test(arg));
@@ -859,22 +869,25 @@ class ShellScanner {
       .slice(flagIndex + 1)
       .find((arg) => !arg.startsWith('-'));
     if (script !== undefined) {
-      this.scanNested(script, basename(program) === 'zsh');
+      this.scanNested(
+        script,
+        basename(program) === 'zsh' ? 'zsh-layer' : 'other-shell',
+      );
     }
   }
 
   /**
-   * @param runsInZsh Whether zsh itself runs `source`. A `<shell> -c` layer decides this from
-   * its own program, whatever shell ran its parent.
+   * @param zshContext Which shell runs `source`. A `<shell> -c` layer decides this from its
+   * own program, whatever shell ran its parent.
    */
-  private scanNested(source: string, runsInZsh: boolean): void {
+  private scanNested(source: string, zshContext: ZshContext): void {
     new ShellScanner(
       source,
       0,
       this.out,
       this.depth + 1,
       this.isLenient,
-      runsInZsh,
+      zshContext,
     ).run(false);
   }
 
@@ -969,7 +982,7 @@ class ShellScanner {
       this.out,
       this.depth + 1,
       this.isLenient,
-      this.runsInZsh,
+      this.zshContext,
     );
     this.pos = inner.run(true);
     this.append(SUBSTITUTION_WORD);
@@ -991,7 +1004,7 @@ class ShellScanner {
     }
     if (index >= this.source.length) this.fail('unclosed `');
     this.pos = index + 1;
-    this.scanNested(body, this.runsInZsh);
+    this.scanNested(body, this.zshContext);
     this.append(SUBSTITUTION_WORD);
   }
 
@@ -1079,7 +1092,7 @@ class ShellScanner {
         this.out,
         this.depth,
         this.isLenient,
-        this.runsInZsh,
+        this.zshContext,
       ).readUnquotedHeredocBody();
     }
   }
