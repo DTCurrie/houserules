@@ -773,6 +773,60 @@ describe('acceptance-rerun-after-report', () => {
     assertNone(text, 'acceptance-rerun-after-report');
   });
 
+  const unnamedFailure = 'Exit code 1\nℹ tests 3\nℹ fail 1';
+  const boundedReruns = {
+    'the tail inside the quotes': [
+      `node .claude/scripts/run-bounded.mjs --tag x/1 -- '${acceptance} | tail -5'`,
+      `node .claude/scripts/run-bounded.mjs --tag x/1 -- '${acceptance} | tail -40'`,
+    ],
+    'the tail outside the wrapper': [
+      `node .claude/scripts/run-bounded.mjs -- '${acceptance}' | tail -5`,
+      `node .claude/scripts/run-bounded.mjs -- '${acceptance}' | tail -40`,
+    ],
+    'a bare failing run first': [
+      `${acceptance} | tail -5`,
+      `node .claude/scripts/run-bounded.mjs --tag x/1 --timeout-ms 600000 -- "${acceptance}"`,
+    ],
+  };
+  for (const [label, [failingRun, rerun]] of Object.entries(boundedReruns))
+    it(`matches a run-bounded.mjs rerun after a failing run that named no test, with ${label}`, () => {
+      const text = transcript('hi', [
+        step(call('Bash', { command: failingRun }, unnamedFailure)),
+        step(call('Bash', { command: rerun })),
+      ]);
+
+      const found = episodes(text, 'acceptance-rerun-after-report');
+
+      assert.equal(found.count, 1);
+    });
+
+  it('matches a run-bounded.mjs launch of a command the report quotes bare', () => {
+    const text = transcript('hi', [
+      step({ ...dispatch, output: report }),
+      step(
+        call('Bash', {
+          command: `node .claude/scripts/run-bounded.mjs --tag x/1 -- '${acceptance}'`,
+          run_in_background: true,
+        }),
+      ),
+    ]);
+
+    const found = episodes(text, 'acceptance-rerun-after-report');
+
+    assert.equal(found.count, 1);
+  });
+
+  it('rejects a run-bounded.mjs rerun of a failing command that is not a check', () => {
+    const launch =
+      "node .claude/scripts/run-bounded.mjs --tag x/1 -- 'ls -la /missing'";
+    const text = transcript('hi', [
+      step(call('Bash', { command: launch }, 'Exit code 1')),
+      step(call('Bash', { command: launch })),
+    ]);
+
+    assertNone(text, 'acceptance-rerun-after-report');
+  });
+
   it('claims a call rerun-unchanged also matches once, so kind shares sum within the total', () => {
     const failing = 'Exit code 1\nℹ tests 3\nℹ fail 1';
     const text = transcript('hi', [

@@ -404,7 +404,10 @@ comment states its shape, and a change to that shape bumps the version string in
   starts at or above a gitignored directory. Version 5 changes the `KIND_RULES` text of
   `rerun-unchanged`: a `node run-bounded.mjs [flags] -- '<command>'` launch counts as the command
   it wraps, so two identical wrapped check launches, or a wrapped and a bare one, count one
-  episode. A version 4 output undercounts the reruns a subagent launched through the wrapper.
+  episode. It changes the text of `acceptance-rerun-after-report` the same way: a wrapped launch
+  of a command the report quotes counts, and a wrapped rerun shares its failing run's key with
+  the bare command. A version 4 output undercounts the reruns a subagent launched through the
+  wrapper.
 - `doc-conformance@1`, written to `--json` by `doc-conformance.ts`.
 - `wait-timeline@2`, written to `--json` by `wait-timeline.ts`. Each `waits[]` element keeps
   `endedBy`, the event that ended the wait, beside `awaited`, the event the waiter was blocked on.

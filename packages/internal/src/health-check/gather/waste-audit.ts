@@ -143,7 +143,7 @@ const KIND_RULES = {
   'reread-unchanged':
     'A Read of a file_path already Read with the same offset and limit, with no Write, Edit, or NotebookEdit to that path between them. A compaction boundary clears the Read history, and a path matching /tasks/*.output never counts, since a background task rewrites it.',
   'ask-to-act-gap': `In a main transcript, the calls between a user text message that asks for a change and the first Write, Edit, git commit or push, or gh pr or issue create, edit, or comment after it, when there are at least ${ASK_TO_ACT_MIN_CALLS} of them and no other user text message or compaction arrives first. A compaction summary or continuation message is not an ask.`,
-  'acceptance-rerun-after-report': `A Bash command whose text before its first pipe is at least ${MIN_VERBATIM_COMMAND_LENGTH} characters and appears verbatim in the last worker report, run after the report arrived and before the next Agent dispatch. A worker report is an Agent, Task, or SendMessage result, a task notification, or a ${HANDBACK_MARKER} message. Also a rerun of a check command, compared on its text before its first pipe, with no Write, Edit, or NotebookEdit since a failing run of it whose output held no not ok, ✖, or FAIL line.`,
+  'acceptance-rerun-after-report': `A Bash command whose text before its first pipe is at least ${MIN_VERBATIM_COMMAND_LENGTH} characters and appears verbatim in the last worker report, run after the report arrived and before the next Agent dispatch. A worker report is an Agent, Task, or SendMessage result, a task notification, or a ${HANDBACK_MARKER} message. Also a rerun of a check command, compared on its text before its first pipe, with no Write, Edit, or NotebookEdit since a failing run of it whose output held no not ok, ✖, or FAIL line. Both read a node run-bounded.mjs [flags] -- '<command>' launch as the command it wraps as well.`,
   'grep-after-wireit-skip': `A Bash grep, rg, tail, cat, or head over a log path within ${WIREIT_FOLLOW_WINDOW} calls after the result of a check command (pnpm check, test, build, or lint, npm run, wireit, verify-changed) that held a wireit skip line. A read of a path holding .output or /tasks/ never counts.`,
   'small-agent': `A subagent transcript that made fewer than ${SMALL_AGENT_MAX_CALLS} tool calls, not counting a final SubagentHandback or StructuredOutput call. Each episode carries the agentType from the .meta.json beside the transcript, or null.`,
   'plan-read-before-write': `In a transcript where plan-project hasPlanProjectFired, the non-writing calls between that fire and the first Write or Edit under ${PLANS_PATH}, when there are at least ${PLAN_READ_MIN_CALLS} of them.`,
@@ -1010,9 +1010,22 @@ function recordRunOutcome(
   const command = bashCommand(event.call);
   if (command !== undefined)
     unnamedFailureSinceWrite.set(
-      withoutPipeFilters(command),
+      resolveRerunKey(command),
       isUnnamedFailure(event.text),
     );
+}
+
+/**
+ * The text a rerun is compared on: the command a `run-bounded.mjs` launch wraps, cut at its
+ * first pipe. The pipe may sit inside the wrapped command or after the whole launch.
+ */
+function resolveRerunKey(command: string): string {
+  const unwrapped = unwrapBounded(command);
+  const inner =
+    unwrapped === command
+      ? unwrapBounded(withoutPipeFilters(command))
+      : unwrapped;
+  return withoutPipeFilters(inner);
 }
 
 /** A command the last report quotes, or a check rerun after a failure that named no test. */
@@ -1022,16 +1035,21 @@ function isAcceptanceRerun(
   unnamedFailureSinceWrite: ReadonlyMap<string, boolean>,
   isClaimsOn: boolean,
 ): boolean {
-  const stripped = isClaimsOn ? withoutPipeFilters(command) : command;
+  if (!isClaimsOn) return isQuotedIn(report, command);
+  const key = resolveRerunKey(command);
   const isReportRerun =
-    report !== undefined &&
-    stripped.length >= MIN_VERBATIM_COMMAND_LENGTH &&
-    report.includes(stripped);
+    isQuotedIn(report, withoutPipeFilters(command)) || isQuotedIn(report, key);
   const isBlindRerun =
-    isClaimsOn &&
-    CHECK_COMMAND.test(stripped) &&
-    unnamedFailureSinceWrite.get(stripped) === true;
+    CHECK_COMMAND.test(key) && unnamedFailureSinceWrite.get(key) === true;
   return isReportRerun || isBlindRerun;
+}
+
+function isQuotedIn(report: string | undefined, command: string): boolean {
+  return (
+    report !== undefined &&
+    command.length >= MIN_VERBATIM_COMMAND_LENGTH &&
+    report.includes(command)
+  );
 }
 
 function findGrepAfterWireitSkip({
