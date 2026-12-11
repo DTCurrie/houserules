@@ -1,5 +1,15 @@
 # @houserules/payload
 
+## 0.9.0
+
+### Minor Changes
+
+- 3ea8d6a: Subagent background commands run under the `run-bounded.mjs` deadline wrapper, defaulting to `orchestrate.backgroundTimeoutMs`.
+
+### Patch Changes
+
+- 3ea8d6a: Payload scripts run from a linked git worktree read the main checkout's config and extensions.
+
 ## 0.8.3
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @houserules/plugin-svelte
 
+## 0.3.3
+
+### Patch Changes
+
+- 3ea8d6a: Code standards rules clarify callback props, spec fixture casing, member order, and getter naming.
+
 ## 0.3.2
 
 ### Patch Changes
