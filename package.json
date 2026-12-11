@@ -351,7 +351,7 @@
     "@eslint/js": "^10.0.1",
     "@houserules/cli": "workspace:*",
     "eslint": "^10.16.0",
-    "globals": "^17.14.0",
+    "globals": "^17.15.0",
     "knip": "^6.45.1",
     "prettier": "catalog:",
     "turndown": "7.2.5",
