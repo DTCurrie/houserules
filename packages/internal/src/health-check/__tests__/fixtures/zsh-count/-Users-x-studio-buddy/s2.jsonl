@@ -1,0 +1,2 @@
+{"type":"assistant","timestamp":"2026-12-10T11:00:00Z","message":{"id":"m3","content":[{"type":"tool_use","id":"b1","name":"Bash","input":{"command":"pnpm test"}},{"type":"tool_use","id":"b2","name":"Bash","input":{"command":"cat docs/*.md"}}]}}
+{"type":"user","timestamp":"2026-12-10T11:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"b1","content":"passed"},{"type":"tool_result","tool_use_id":"b2","content":"zsh: no matches found: docs/*.md"}]}}

@@ -170,6 +170,25 @@ describe('core plan, the mod-write guard', () => {
   });
 });
 
+describe('core plan, the secrets Read guard', () => {
+  it('wires guard-secrets.mjs as a PreToolUse hook matching Read', () => {
+    const matchers = collectMatchersWiring(
+      collectHookGroups(plan(makeCtx(), makeAnswers()), 'PreToolUse'),
+      'guard-secrets.mjs',
+    );
+
+    expect(matchers).toEqual(['Read']);
+  });
+
+  it('copies guard-secrets.mjs into the install', () => {
+    const copied = plan(makeCtx(), makeAnswers()).filter(
+      (a) => a.kind === 'copy' && a.dest.endsWith('scripts/guard-secrets.mjs'),
+    );
+
+    expect(copied).toHaveLength(1);
+  });
+});
+
 describe('core plan, the manual-mode notice', () => {
   it('wires manual-mode-notice.mjs into PreToolUse matching only Skill', () => {
     expect(noticeMatchers('PreToolUse')).toEqual(['Skill']);
@@ -187,6 +206,10 @@ describe('core plan, hook failure mode', () => {
 
   it('fails closed on the guard-mods hook', () => {
     expect(hookFor('guard-mods.mjs')?.onFailure).toBe('block');
+  });
+
+  it('fails closed on the guard-secrets hook', () => {
+    expect(hookFor('guard-secrets.mjs')?.onFailure).toBe('block');
   });
 
   it('leaves the ledger-inject hook without onFailure', () => {

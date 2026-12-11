@@ -1,0 +1,2 @@
+{"type":"assistant","timestamp":"2026-12-10T09:00:00Z","message":{"id":"m2","content":[{"type":"tool_use","id":"s1","name":"Bash","input":{"command":"rm -f tmp/*.log"}}]}}
+{"type":"user","timestamp":"2026-12-10T09:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"s1","content":"zsh: no matches found: tmp/*.log"}]}}

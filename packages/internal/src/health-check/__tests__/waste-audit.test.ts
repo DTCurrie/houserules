@@ -446,6 +446,56 @@ describe('rerun-unchanged', () => {
 
     assert.equal(found.count, 1);
   });
+
+  const boundedChecks = {
+    'one flag': "--tag x/1 -- 'pnpm test'",
+    'no flags': "-- 'pnpm test'",
+    'two flags': "--tag x/1 --timeout-ms 600000 -- 'pnpm test'",
+    'a double-quoted command': '--tag x/1 -- "pnpm test"',
+    'an unquoted command': '--tag x/1 -- pnpm test',
+    "the guard's escaped single quote":
+      "--tag x/1 -- 'pnpm test -- -t '\\''rerun'\\'''",
+  };
+  for (const [label, args] of Object.entries(boundedChecks))
+    it(`matches two identical background check launches wrapped in run-bounded.mjs with ${label}`, () => {
+      const launch = call('Bash', {
+        command: `node .claude/scripts/run-bounded.mjs ${args}`,
+        run_in_background: true,
+      });
+
+      const found = episodes(
+        transcript('hi', [step(launch), step(launch)]),
+        'rerun-unchanged',
+      );
+
+      assert.equal(found.count, 1);
+    });
+
+  it('matches a wrapped check launch after the same bare check', () => {
+    const wrapped = call('Bash', {
+      command: "node .claude/scripts/run-bounded.mjs --tag x/1 -- 'pnpm test'",
+      run_in_background: true,
+    });
+
+    const found = episodes(
+      transcript('hi', [step(pnpmTest), step(wrapped)]),
+      'rerun-unchanged',
+    );
+
+    assert.equal(found.count, 1);
+  });
+
+  it('rejects two identical wrapped launches of a command that is not a check', () => {
+    const launch = call('Bash', {
+      command: "node .claude/scripts/run-bounded.mjs --tag x/1 -- 'ls -la'",
+      run_in_background: true,
+    });
+
+    assertNone(
+      transcript('hi', [step(launch), step(launch)]),
+      'rerun-unchanged',
+    );
+  });
 });
 
 describe('reread-unchanged', () => {
@@ -718,6 +768,60 @@ describe('acceptance-rerun-after-report', () => {
         ),
       ),
       step(call('Bash', { command: `${acceptance} | tail -40` })),
+    ]);
+
+    assertNone(text, 'acceptance-rerun-after-report');
+  });
+
+  const unnamedFailure = 'Exit code 1\nℹ tests 3\nℹ fail 1';
+  const boundedReruns = {
+    'the tail inside the quotes': [
+      `node .claude/scripts/run-bounded.mjs --tag x/1 -- '${acceptance} | tail -5'`,
+      `node .claude/scripts/run-bounded.mjs --tag x/1 -- '${acceptance} | tail -40'`,
+    ],
+    'the tail outside the wrapper': [
+      `node .claude/scripts/run-bounded.mjs -- '${acceptance}' | tail -5`,
+      `node .claude/scripts/run-bounded.mjs -- '${acceptance}' | tail -40`,
+    ],
+    'a bare failing run first': [
+      `${acceptance} | tail -5`,
+      `node .claude/scripts/run-bounded.mjs --tag x/1 --timeout-ms 600000 -- "${acceptance}"`,
+    ],
+  };
+  for (const [label, [failingRun, rerun]] of Object.entries(boundedReruns))
+    it(`matches a run-bounded.mjs rerun after a failing run that named no test, with ${label}`, () => {
+      const text = transcript('hi', [
+        step(call('Bash', { command: failingRun }, unnamedFailure)),
+        step(call('Bash', { command: rerun })),
+      ]);
+
+      const found = episodes(text, 'acceptance-rerun-after-report');
+
+      assert.equal(found.count, 1);
+    });
+
+  it('matches a run-bounded.mjs launch of a command the report quotes bare', () => {
+    const text = transcript('hi', [
+      step({ ...dispatch, output: report }),
+      step(
+        call('Bash', {
+          command: `node .claude/scripts/run-bounded.mjs --tag x/1 -- '${acceptance}'`,
+          run_in_background: true,
+        }),
+      ),
+    ]);
+
+    const found = episodes(text, 'acceptance-rerun-after-report');
+
+    assert.equal(found.count, 1);
+  });
+
+  it('rejects a run-bounded.mjs rerun of a failing command that is not a check', () => {
+    const launch =
+      "node .claude/scripts/run-bounded.mjs --tag x/1 -- 'ls -la /missing'";
+    const text = transcript('hi', [
+      step(call('Bash', { command: launch }, 'Exit code 1')),
+      step(call('Bash', { command: launch })),
     ]);
 
     assertNone(text, 'acceptance-rerun-after-report');
@@ -1507,7 +1611,7 @@ describe('classify with rules off', () => {
 });
 
 describe('cli', () => {
-  it('prints waste-audit@4 with every kind, and exits 2 with no input', () => {
+  it('prints waste-audit@5 with every kind, and exits 2 with no input', () => {
     const dir = mkdtempSync(join(tmpdir(), 'waste-audit-'));
     const file = join(dir, 'session.jsonl');
     writeFileSync(
@@ -1530,7 +1634,7 @@ describe('cli', () => {
     });
     assert.equal(run.status, 0);
     const parsed = parseAudit(run.stdout);
-    assert.equal(parsed.schema, 'waste-audit@4');
+    assert.equal(parsed.schema, 'waste-audit@5');
     assert.equal(parsed.sessions, 1);
     assert.deepEqual(
       parsed.kinds.map((entry) => entry.kind),

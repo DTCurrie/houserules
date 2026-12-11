@@ -23,6 +23,24 @@ const READ_GUARD_REASON = new RegExp(
 );
 const LEDGER_GATE_REASON =
   /^(Blocked by houserules subagent write gate: a subagent may not run ledger command )`.+`(\. Describe the issue and let the caller act on it\.)$/;
+// The Bash guard's zsh glob block, as the current guard prints it and as CLI 0.22.0 did. The
+// flag word and its quoted form are masked, so an export counts glob blocks without the glob.
+const GLOB_BLOCK_TEMPLATES = [
+  {
+    prefix: 'Blocked by houserules guard: `',
+    body: '` has an unquoted glob, and zsh drops the command with `no matches found`. Outside a pipe, zsh abandons the rest of the list and exits 1. When this command feeds a pipe, the pipeline exits 0 and the list goes on. Quote the value: `',
+  },
+  {
+    prefix: '`',
+    body: '` has an unquoted glob, and zsh drops the whole command with `no matches found` and exit 0. Quote the value: `',
+  },
+] as const;
+const GLOB_BLOCK_REASONS: readonly RegExp[] = GLOB_BLOCK_TEMPLATES.map(
+  ({ prefix, body }) =>
+    new RegExp(
+      `^(${escapeRegExp(prefix)})[^\`]+(${escapeRegExp(body)})[^\`]+(\`\\.)$`,
+    ),
+);
 const FIXED_REASONS: ReadonlySet<string> = new Set([
   "git commit is the user's to run. Describe what's staged and stop.",
   "git push is the user's to run.",
@@ -145,6 +163,10 @@ function redactReason(reason: string): string {
   if (read) return redactReadGuardReason(read[2] ?? '');
   const ledger = LEDGER_GATE_REASON.exec(reason);
   if (ledger) return `${ledger[1]}\`<subcommand>\`${ledger[2]}`;
+  for (const pattern of GLOB_BLOCK_REASONS) {
+    const glob = pattern.exec(reason);
+    if (glob) return `${glob[1]}<flag>${glob[2]}<quoted flag>${glob[3]}`;
+  }
   if (FIXED_REASONS.has(reason)) return reason;
   return REASON_REDACTED;
 }

@@ -72,7 +72,13 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import {
   basename,
@@ -86,7 +92,15 @@ import {
 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { GUARD_DEFAULTS, loadConfigSafe } from '@houserules/payload/config';
+import {
+  GUARD_DEFAULTS,
+  loadConfigSafe,
+  type SecretFilesConfig,
+} from '@houserules/payload/config';
+import {
+  formatSecretsRefusal,
+  isSecretsPath,
+} from '@houserules/payload/secret-files';
 import { readStdinJson } from '@houserules/payload/proc';
 
 // Matches only in COMMAND position, so the guard never fires on the same words inside
@@ -158,6 +172,9 @@ const wrapperValueOptions: Record<string, ReadonlySet<string>> = {
 // How many local-path remotes the resolver follows from the target before it refuses.
 const HOP_LIMIT = 4;
 const GIT_TIMEOUT_MS = 5000;
+
+/** Mirrors `HOOK_RUNS_LOG_PATH` in the CLI's `hook-runs-log.ts`, which payload code cannot import. */
+const RUNS_LOG_PATH = '.claude/state/hook-runs.jsonl';
 const ALLOWED_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'user.name',
   'user.email',
@@ -292,6 +309,13 @@ interface DenyRule {
 }
 
 /** One simple command, its words after quote removal, joined for the segment rules. */
+/**
+ * Which shell runs a segment. `top-level` is the user's own shell, with no `<shell> -c` layer
+ * above it, so only `SHELL` says whether it is zsh. `zsh-layer` is a `zsh -c` layer's
+ * script, zsh whatever `SHELL` is. `other-shell` is a `bash -c` or `sh -c` layer's script.
+ */
+type ZshContext = 'top-level' | 'zsh-layer' | 'other-shell';
+
 interface CommandSegment {
   text: string;
   /** The words after quote removal, with any wrapper such as `env` or `sudo` removed. */
@@ -300,8 +324,8 @@ interface CommandSegment {
   separator: string;
   /** Whether it runs from a substitution, a heredoc expansion, `sh -c`, or `eval`. */
   isNested: boolean;
-  /** Whether zsh itself runs it, with no `bash -c` or `sh -c` layer between it and the top level. */
-  runsInZsh: boolean;
+  /** Which shell runs it. See `ZshContext`. */
+  zshContext: ZshContext;
   /** The targets of its output redirections (`>`, `>>`, `>|`, `&>`), after quote removal. */
   redirectTargets: string[];
   /** Every `NAME=value` assignment made up to and including this command, in the same scan. */
@@ -448,14 +472,154 @@ export function guardRefusalFor(
     }
     return `Blocked by houserules guard: ${rule.msg}\n`;
   }
+  const secretPath = secretsPathPrintedBy(tokenized, guard.secretFiles);
+  if (secretPath !== null) return formatSecretsRefusal(secretPath);
   const verdict = zshGlobVerdictOf(cmd, tokenized, guard.zshGlob);
   return verdict.kind === 'refuse' ? verdict.message : null;
+}
+
+/** Verbs that print the content of the files they are given. */
+const PRINTING_VERBS: ReadonlySet<string> = new Set([
+  'cat',
+  'head',
+  'tail',
+  'less',
+  'more',
+  'sed',
+  'awk',
+  'cut',
+  'jq',
+  'bat',
+  'grep',
+  'rg',
+]);
+/** Verbs whose first non-flag operand is a pattern or program, not a file. */
+const PATTERN_FIRST_VERBS: ReadonlySet<string> = new Set([
+  'grep',
+  'rg',
+  'sed',
+  'awk',
+  'jq',
+]);
+const QUIET_LONG_FLAGS: ReadonlySet<string> = new Set([
+  '--files-with-matches',
+  '--count',
+  '--quiet',
+]);
+const NODE_INLINE_FLAGS = ['-e', '--eval', '-p', '--print'] as const;
+const PYTHON_INLINE_FLAGS = ['-c'] as const;
+const PYTHON_VERB_RE = /^python[0-9.]*$/;
+const REDIRECT_WORD_RE = /^(?:\d*|&)[<>]/;
+/** An output redirection operator written apart from its target, which is the next word. */
+const BARE_OUTPUT_REDIRECT_RE = /^(?:\d*|&)>+[|&]?$/;
+/** A short-flag cluster holding `-l`, `-c`, or `-q`. */
+const QUIET_SHORT_FLAG_RE = /^-[a-zA-Z]*[lcq][a-zA-Z]*$/;
+const PATH_TOKEN_RE = /[^\s'"`()[\]{},;=<>|&]+/g;
+
+/**
+ * The first secrets path, as written, that a segment of `tokenized` would print: a printing
+ * verb with a secrets operand, inline `node`/`python` code naming one, or a `<` redirect from
+ * one. Null when none, or when `guard.secretFiles.mode` is `off`.
+ */
+function secretsPathPrintedBy(
+  tokenized: TokenizedCommand,
+  config: SecretFilesConfig | undefined,
+): string | null {
+  if (config?.mode === 'off') return null;
+  const extraPatterns = config?.patterns ?? [];
+  for (const segment of tokenized.segments) {
+    const [first = '', ...rest] = segment.words;
+    const verb = basename(first);
+    const { operands, inputSources } = splitRedirections(rest);
+    const secretPath =
+      inputSources.find((path) => isSecretsPath(path, extraPatterns)) ??
+      secretInInlineCode(verb, operands, extraPatterns) ??
+      secretOperandOf(verb, operands, extraPatterns);
+    if (secretPath) return secretPath;
+  }
+  return null;
+}
+
+/** A segment's arguments split into its operands and the files its `<` redirects read. */
+function splitRedirections(words: readonly string[]): {
+  operands: string[];
+  inputSources: string[];
+} {
+  const operands: string[] = [];
+  const inputSources: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i] ?? '';
+    if (word.startsWith('<') && !word.startsWith('<<')) {
+      const source = word.length > 1 ? word.slice(1) : (words[++i] ?? '');
+      if (source) inputSources.push(source);
+      continue;
+    }
+    if (REDIRECT_WORD_RE.test(word)) {
+      if (BARE_OUTPUT_REDIRECT_RE.test(word)) i++;
+      continue;
+    }
+    operands.push(word);
+  }
+  return { operands, inputSources };
+}
+
+/** The secrets path that `verb`'s inline code, such as `node -e` text, names, or null. */
+function secretInInlineCode(
+  verb: string,
+  operands: readonly string[],
+  extraPatterns: readonly string[],
+): string | null {
+  const inlineFlags = inlineCodeFlagsOf(verb);
+  const index = operands.findIndex((word) => inlineFlags.includes(word));
+  if (index === -1) return null;
+  const tokens = operands[index + 1]?.match(PATH_TOKEN_RE) ?? [];
+  return tokens.find((token) => isSecretsPath(token, extraPatterns)) ?? null;
+}
+
+/** The secrets path a printing `verb` takes as a file operand, or null. */
+function secretOperandOf(
+  verb: string,
+  operands: readonly string[],
+  extraPatterns: readonly string[],
+): string | null {
+  if (!PRINTING_VERBS.has(verb)) return null;
+  if ((verb === 'grep' || verb === 'rg') && operands.some(isQuietGrepFlag)) {
+    return null;
+  }
+  let isPatternNext = PATTERN_FIRST_VERBS.has(verb);
+  for (let i = 0; i < operands.length; i++) {
+    const word = operands[i] ?? '';
+    if (word === '-e' || word === '-f' || word === '--regexp') {
+      isPatternNext = false;
+      i++;
+      continue;
+    }
+    if (word.startsWith('-') && word !== '-') continue;
+    if (isPatternNext) {
+      isPatternNext = false;
+      continue;
+    }
+    if (isSecretsPath(word, extraPatterns)) return word;
+  }
+  return null;
+}
+
+/** Whether `word` makes `grep` or `rg` print counts, names, or nothing instead of lines. */
+function isQuietGrepFlag(word: string): boolean {
+  return QUIET_LONG_FLAGS.has(word) || QUIET_SHORT_FLAG_RE.test(word);
+}
+
+/** The flags after which `verb` takes inline code as its next word, or none when it never does. */
+function inlineCodeFlagsOf(verb: string): readonly string[] {
+  if (verb === 'node' || verb === 'nodejs') return NODE_INLINE_FLAGS;
+  if (PYTHON_VERB_RE.test(verb)) return PYTHON_INLINE_FLAGS;
+  return [];
 }
 
 /**
  * `cmd` with each unquoted `--flag=GLOB` word in a top-level segment quoted as
  * `--flag='GLOB'`, every other byte kept. Null when `guard.zshGlob` is not `rewrite`, the
- * shell is not zsh, nothing needs quoting, or `guardRefusalFor` refuses the glob instead.
+ * `SHELL` does not end in `/zsh`, nothing needs quoting, or `guardRefusalFor` refuses the glob instead.
  */
 export function zshGlobRewriteFor(cmd: string): string | null {
   const guard = { ...GUARD_DEFAULTS, ...(loadConfigSafe().guard ?? {}) };
@@ -548,8 +712,10 @@ function customMessageOf(rule: { pattern: string; message?: string }): string {
 
 /**
  * What the guard does with a `--flag=GLOB` word left unquoted under zsh, which drops the
- * whole command with `no matches found` and exit 0. Nothing under any other shell, and
- * nothing when `guard.zshGlob` is `off`. A nested command zsh itself runs is checked too.
+ * command with `no matches found`. Outside a pipe, zsh abandons the rest of the list and
+ * exits 1. When the glob word's command feeds a pipe, the pipeline exits 0 and the list goes
+ * on. A top-level segment is checked only when `SHELL` ends in `/zsh`. A `zsh -c` layer's
+ * segment is checked whatever `SHELL` is. Nothing when `guard.zshGlob` is `off`.
  * A substitution, backticks, a heredoc expansion, or `eval` runs in its parent's shell. A
  * `<shell> -c` layer runs in that shell, whatever ran its parent, so `zsh -c` is checked
  * even under `bash -c`, and a command a `bash -c` or `sh -c` layer runs is skipped, since
@@ -563,10 +729,11 @@ function zshGlobVerdictOf(
   zshGlob: 'rewrite' | 'block' | 'off',
 ): ZshGlobVerdict {
   if (zshGlob === 'off') return { kind: 'none' };
-  if (!process.env.SHELL?.endsWith('/zsh')) return { kind: 'none' };
+  const isZshLogin = process.env.SHELL?.endsWith('/zsh') === true;
   const topLevel: GlobFlagWord[] = [];
   for (const segment of tokenized.segments) {
-    if (!segment.runsInZsh) continue;
+    if (segment.zshContext === 'other-shell') continue;
+    if (segment.zshContext === 'top-level' && !isZshLogin) continue;
     for (const word of segment.unquotedGlobFlags) {
       const isRewritable =
         zshGlob === 'rewrite' &&
@@ -586,7 +753,7 @@ function zshGlobVerdictOf(
 function formatGlobRefusal(word: string): string {
   const equals = word.indexOf('=');
   const quoted = `${word.slice(0, equals)}='${word.slice(equals + 1)}'`;
-  return `Blocked by houserules guard: \`${word}\` has an unquoted glob, and zsh drops the whole command with \`no matches found\` and exit 0. Quote the value: \`${quoted}\`.\n`;
+  return `Blocked by houserules guard: \`${word}\` has an unquoted glob, and zsh drops the command with \`no matches found\`. Outside a pipe, zsh abandons the rest of the list and exits 1. When this command feeds a pipe, the pipeline exits 0 and the list goes on. Quote the value: \`${quoted}\`.\n`;
 }
 
 /** `cmd` with the value of each word in `words` single-quoted, located by source offset. */
@@ -635,7 +802,7 @@ function tokenizeCommand(cmd: string): TokenizedCommand {
   for (const isLenient of [false, true]) {
     const segments: CommandSegment[] = [];
     try {
-      new ShellScanner(cmd, 0, segments, 0, isLenient, true).run(false);
+      new ShellScanner(cmd, 0, segments, 0, isLenient, 'top-level').run(false);
       return { segments, isClean: !isLenient };
     } catch {
       // A strict failure retries leniently. A lenient one falls through to the raw match.
@@ -650,7 +817,7 @@ class ShellScanner {
   private readonly out: CommandSegment[];
   private readonly depth: number;
   private readonly isLenient: boolean;
-  private readonly runsInZsh: boolean;
+  private readonly zshContext: ZshContext;
   private pos: number;
   private words: string[] = [];
   private word = '';
@@ -674,7 +841,7 @@ class ShellScanner {
     out: CommandSegment[],
     depth: number,
     isLenient: boolean,
-    runsInZsh: boolean,
+    zshContext: ZshContext,
   ) {
     if (depth > MAX_NESTING) throw new ShellSyntaxError('nesting too deep');
     this.source = source;
@@ -682,7 +849,7 @@ class ShellScanner {
     this.out = out;
     this.depth = depth;
     this.isLenient = isLenient;
-    this.runsInZsh = runsInZsh;
+    this.zshContext = zshContext;
   }
 
   /**
@@ -838,7 +1005,7 @@ class ShellScanner {
       words,
       separator,
       isNested: this.depth > 0,
-      runsInZsh: this.runsInZsh,
+      zshContext: this.zshContext,
       redirectTargets,
       assignments: [...this.assignments],
       unquotedGlobFlags,
@@ -850,7 +1017,7 @@ class ShellScanner {
   private scanNestedShell(words: string[]): void {
     const [program = '', ...args] = words;
     if (program === 'eval') {
-      return this.scanNested(args.join(' '), this.runsInZsh);
+      return this.scanNested(args.join(' '), this.zshContext);
     }
     if (!SHELL_PROGRAMS.has(basename(program))) return;
     const flagIndex = args.findIndex((arg) => SHELL_COMMAND_FLAG_RE.test(arg));
@@ -859,22 +1026,25 @@ class ShellScanner {
       .slice(flagIndex + 1)
       .find((arg) => !arg.startsWith('-'));
     if (script !== undefined) {
-      this.scanNested(script, basename(program) === 'zsh');
+      this.scanNested(
+        script,
+        basename(program) === 'zsh' ? 'zsh-layer' : 'other-shell',
+      );
     }
   }
 
   /**
-   * @param runsInZsh Whether zsh itself runs `source`. A `<shell> -c` layer decides this from
-   * its own program, whatever shell ran its parent.
+   * @param zshContext Which shell runs `source`. A `<shell> -c` layer decides this from its
+   * own program, whatever shell ran its parent.
    */
-  private scanNested(source: string, runsInZsh: boolean): void {
+  private scanNested(source: string, zshContext: ZshContext): void {
     new ShellScanner(
       source,
       0,
       this.out,
       this.depth + 1,
       this.isLenient,
-      runsInZsh,
+      zshContext,
     ).run(false);
   }
 
@@ -969,7 +1139,7 @@ class ShellScanner {
       this.out,
       this.depth + 1,
       this.isLenient,
-      this.runsInZsh,
+      this.zshContext,
     );
     this.pos = inner.run(true);
     this.append(SUBSTITUTION_WORD);
@@ -991,7 +1161,7 @@ class ShellScanner {
     }
     if (index >= this.source.length) this.fail('unclosed `');
     this.pos = index + 1;
-    this.scanNested(body, this.runsInZsh);
+    this.scanNested(body, this.zshContext);
     this.append(SUBSTITUTION_WORD);
   }
 
@@ -1079,7 +1249,7 @@ class ShellScanner {
         this.out,
         this.depth,
         this.isLenient,
-        this.runsInZsh,
+        this.zshContext,
       ).readUnquotedHeredocBody();
     }
   }
@@ -1881,8 +2051,37 @@ function main(): void {
     process.exit(2);
   }
 
-  if (rewritten !== null) writeUpdatedInput(input, rewritten);
+  if (rewritten !== null) {
+    recordZshGlobRewrite();
+    writeUpdatedInput(input, rewritten);
+  }
   process.exit(0);
+}
+
+/**
+ * Appends one line to the dispatcher run log saying the zsh glob rewrite changed a command.
+ * The line carries no command text and lacks the run fields, so `report` counts it apart from
+ * run records. Every failure is swallowed, since bookkeeping must never change the verdict.
+ */
+function recordZshGlobRewrite(): void {
+  try {
+    const logPath = join(
+      process.env.CLAUDE_PROJECT_DIR || process.cwd(),
+      RUNS_LOG_PATH,
+    );
+    mkdirSync(dirname(logPath), { recursive: true });
+    appendFileSync(
+      logPath,
+      JSON.stringify({
+        at: new Date().toISOString(),
+        event: 'PreToolUse',
+        script: 'guard-bash.mjs',
+        rewrite: 'zshGlob',
+      }) + '\n',
+    );
+  } catch {
+    // Bookkeeping only.
+  }
 }
 
 /**

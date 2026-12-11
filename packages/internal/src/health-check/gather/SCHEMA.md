@@ -189,6 +189,10 @@ projects[].friction.bashRetries.top[]        object        one per listed retry 
 projects[].friction.bashRetries.top[].session string       session id prefix
 projects[].friction.bashRetries.top[].count  number        the xN value
 projects[].friction.bashRetries.top[].command string       the redacted command name, verbatim
+projects[].friction.zshErrors[]              object        one per row of the zsh errors signature table, key absent when the project prints no table
+projects[].friction.zshErrors[].signature    string        the signature text, may hold spaces
+projects[].friction.zshErrors[].main         number
+projects[].friction.zshErrors[].subagent     number
 projects[].friction.denials                  object
 projects[].friction.denials.rejected         number
 projects[].friction.denials.interrupted      number
@@ -378,7 +382,7 @@ Three gather scripts write JSON whose shape lives in the script, not in a key li
 them reads this file at run time, and nothing checks their output against it. Each script's header
 comment states its shape, and a change to that shape bumps the version string in the script.
 
-- `waste-audit@4`, printed on stdout by `waste-audit.ts`. `unpricedModels` lists each model the
+- `waste-audit@5`, printed on stdout by `waste-audit.ts`. `unpricedModels` lists each model the
   report command's price table does not know. Requests from those models count as zero cost, so a
   non-empty list means the cost totals are understated. A request's span starts at the latest
   `api-request` record after its latest user record, or at that user record when none follows it.
@@ -401,7 +405,13 @@ comment states its shape, and a change to that shape bumps the version string in
   or `-C`. The `kinds` list also holds `empty-grep-retry`: a recursive Bash `grep` or `rg` whose
   output was empty, followed within five Bash calls by a grep for the same pattern that returned
   matches. The kind counts the empty call, which is the waste an ignore file causes when a search
-  starts at or above a gitignored directory.
+  starts at or above a gitignored directory. Version 5 changes the `KIND_RULES` text of
+  `rerun-unchanged`: a `node run-bounded.mjs [flags] -- '<command>'` launch counts as the command
+  it wraps, so two identical wrapped check launches, or a wrapped and a bare one, count one
+  episode. It changes the text of `acceptance-rerun-after-report` the same way: a wrapped launch
+  of a command the report quotes counts, and a wrapped rerun shares its failing run's key with
+  the bare command. A version 4 output undercounts the reruns a subagent launched through the
+  wrapper.
 - `doc-conformance@1`, written to `--json` by `doc-conformance.ts`.
 - `wait-timeline@2`, written to `--json` by `wait-timeline.ts`. Each `waits[]` element keeps
   `endedBy`, the event that ended the wait, beside `awaited`, the event the waiter was blocked on.

@@ -548,6 +548,38 @@ describe('redactDocument', () => {
     it('leaves an absent reason absent', () => {
       expect(reasonAfterRedaction(undefined)).toBeUndefined();
     });
+
+    it('masks the flag word of the current zsh glob block', () => {
+      const raw =
+        "Blocked by houserules guard: `--include=*.ts` has an unquoted glob, and zsh drops the command with `no matches found`. Outside a pipe, zsh abandons the rest of the list and exits 1. When this command feeds a pipe, the pipeline exits 0 and the list goes on. Quote the value: `--include='*.ts'`.";
+
+      const reason = reasonAfterRedaction(raw);
+
+      expect(reason).toBe(
+        'Blocked by houserules guard: `<flag>` has an unquoted glob, and zsh drops the command with `no matches found`. Outside a pipe, zsh abandons the rest of the list and exits 1. When this command feeds a pipe, the pipeline exits 0 and the list goes on. Quote the value: `<quoted flag>`.',
+      );
+      expect(reason).not.toContain('*.ts');
+    });
+
+    it('masks the flag word of the CLI 0.22.0 zsh glob block', () => {
+      const raw =
+        "`--include=*.ts` has an unquoted glob, and zsh drops the whole command with `no matches found` and exit 0. Quote the value: `--include='*.ts'`.";
+
+      const reason = reasonAfterRedaction(raw);
+
+      expect(reason).toBe(
+        '`<flag>` has an unquoted glob, and zsh drops the whole command with `no matches found` and exit 0. Quote the value: `<quoted flag>`.',
+      );
+      expect(reason).not.toContain('*.ts');
+    });
+
+    it('redacts a glob-block lookalike that carries extra text', () => {
+      expect(
+        reasonAfterRedaction(
+          "`--include=*.ts` has an unquoted glob, and zsh drops the whole command with `no matches found` and exit 0. Quote the value: `--include='*.ts'`. Also /secret/path",
+        ),
+      ).toBe('(reason redacted)');
+    });
   });
 
   describe('against the real guard output', () => {
@@ -924,6 +956,27 @@ describe('a document exported before the new readouts', () => {
     expect(imported?.hooks.stopHooks?.[0]?.timedOutRuns).toBeUndefined();
     expect(imported?.tokens.files[0]?.weightedInput).toBeUndefined();
     expect(renderHookHealth(imported!.hooks).join('\n')).toContain('a.mjs');
+  });
+
+  it('imports a run log with no zshGlobRewrites and keeps one that carries it', () => {
+    const without = preReadoutDocument();
+    const withCount = preReadoutDocument();
+    withCount.hooks.runLog = {
+      stopPaths: [],
+      ...withCount.hooks.runLog,
+      zshGlobRewrites: 2,
+    };
+    const dir = mkdtempSync(join(tmpdir(), 'report-export-zsh-'));
+    writeExportFile(join(dir, 'without.json'), without);
+    writeExportFile(join(dir, 'with.json'), withCount);
+
+    const [importedWithout, importedWith] = readImportFiles([
+      join(dir, 'without.json'),
+      join(dir, 'with.json'),
+    ]);
+
+    expect(importedWithout?.hooks.runLog?.zshGlobRewrites).toBeUndefined();
+    expect(importedWith?.hooks.runLog?.zshGlobRewrites).toBe(2);
   });
 
   it('renders with no Stop table, no result-size line, and no artifact section', () => {

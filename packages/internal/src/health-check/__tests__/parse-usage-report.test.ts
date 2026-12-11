@@ -54,6 +54,7 @@ interface UsageProject {
   installHealth: unknown;
   guardReasons: unknown;
   artifactEpisodes: unknown;
+  friction?: unknown;
 }
 
 interface ParsedUsage {
@@ -472,6 +473,58 @@ describe('parse-usage-report, sections the parser once dropped', () => {
     assert.equal(parsed.projects[0].installHealth, null);
     assert.deepEqual(parsed.projects[0].guardReasons, []);
     assert.equal(parsed.projects[0].artifactEpisodes, null);
+  });
+});
+
+describe('parse-usage-report, friction zsh errors', () => {
+  const FRICTION_HEAD = [
+    '',
+    '-- friction --',
+    '  compaction: none recorded',
+    '',
+  ];
+
+  function frictionOf(parsed: ParsedUsage): Record<string, unknown> {
+    const friction = parsed.projects[0].friction;
+    assert.ok(isRecord(friction));
+    return friction;
+  }
+
+  it('reads the signature table rows, multi-word signatures included', () => {
+    const parsed = parse(
+      fullDocument({
+        extraFence: [
+          ...FRICTION_HEAD,
+          '  zsh errors in Bash results (main / subagent):',
+          '  signature                  main  subagent',
+          '  -------------------------  ----  --------',
+          '  no matches found           113   631     ',
+          '  command not found          1,204 0       ',
+          '  zsh: unquoted              0     0       ',
+          '',
+          '  bash retries (main chain, adjacent commands >= 0.9 similar): 0 runs, 0 repeated calls',
+        ],
+      }),
+    );
+
+    assert.deepEqual(frictionOf(parsed)['zshErrors'], [
+      { signature: 'no matches found', main: 113, subagent: 631 },
+      { signature: 'command not found', main: 1204, subagent: 0 },
+      { signature: 'zsh: unquoted', main: 0, subagent: 0 },
+    ]);
+  });
+
+  it('leaves zshErrors absent when the project prints no table', () => {
+    const parsed = parse(
+      fullDocument({
+        extraFence: [
+          ...FRICTION_HEAD,
+          '  bash retries (main chain, adjacent commands >= 0.9 similar): 0 runs, 0 repeated calls',
+        ],
+      }),
+    );
+
+    assert.equal('zshErrors' in frictionOf(parsed), false);
   });
 });
 

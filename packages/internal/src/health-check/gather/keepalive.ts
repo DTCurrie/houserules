@@ -11,8 +11,10 @@ const GREP_TEST = /^grep\s+-qE?(?:\s|$)/;
 const INCREMENT = new RegExp(
   String.raw`^(${NAME})=\$\(\(\s*(${NAME})\s*\+\s*1\s*\)\)$`,
 );
+// The command after `--` is single-quoted, with the guard's '\'' escape, double-quoted, or bare words.
 const BOUNDED_WRAPPER =
-  /^node\s+\S*run-bounded\.mjs(?:\s+--[a-z][a-z-]*\s+\S+)*\s+--\s+'([^']*)'$/;
+  /^node\s+\S*run-bounded\.mjs(?:\s+--[a-z][a-z-]*\s+\S+)*\s+--\s+(?:'((?:[^']|'\\'')*)'|"([^"\\]*)"|([^\s'"\\;&|`()<>][^'"\\;&|`()<>]*))$/;
+const ESCAPED_SINGLE_QUOTE = "'\\''";
 const AND = '&&';
 // Outside quotes, each of these ends a test and starts a command of its own.
 const COMMAND_BREAKS: ReadonlySet<string> = new Set([
@@ -29,8 +31,8 @@ const COMMAND_BREAKS: ReadonlySet<string> = new Set([
  * `packages/cli/payload/agents/phase-orchestrator.md` prescribes. The loop's condition is a
  * counter test, a `grep -q` or `grep -qE` test, or one of each joined by `&&`. Its body is one
  * `sleep <n>`, plus the counter's increment when the condition tests a counter, and a loop that
- * runs any other command is not a keepalive. Either form also counts as the one single-quoted
- * argument after `--` of a `run-bounded.mjs` call, which is how a subagent starts it.
+ * runs any other command is not a keepalive. Either form also counts as the command of a
+ * `run-bounded.mjs` call, read by `unwrapBounded`, which is how a subagent starts it.
  *
  * It never reads `run_in_background`, so each caller checks that itself.
  *
@@ -39,8 +41,7 @@ const COMMAND_BREAKS: ReadonlySet<string> = new Set([
  */
 export function isKeepaliveCommand(command: unknown): boolean {
   if (typeof command !== 'string') return false;
-  const trimmed = command.trim();
-  const unwrapped = BOUNDED_WRAPPER.exec(trimmed)?.[1]?.trim() ?? trimmed;
+  const unwrapped = unwrapBounded(command);
   if (BARE_SLEEP.test(unwrapped)) return true;
   const loop = WAIT_LOOP.exec(unwrapped);
   if (!loop) return false;
@@ -52,6 +53,23 @@ export function isKeepaliveCommand(command: unknown): boolean {
     return false;
   }
   return isWaitBody(body!, counter);
+}
+
+/**
+ * Returns the command a `node run-bounded.mjs [flags] -- <command>` call runs, trimmed, or the
+ * trimmed input when it is not that call. The command may be single-quoted, double-quoted, or
+ * bare words with no quote or shell operator. A single-quoted one has each `'\''` turned back
+ * into `'`, the escape the Bash guard's suggested rewrite uses.
+ */
+export function unwrapBounded(command: string): string {
+  const trimmed = command.trim();
+  const match = BOUNDED_WRAPPER.exec(trimmed);
+  if (!match) return trimmed;
+  const [, singleQuoted, doubleQuoted, bare] = match;
+  if (singleQuoted !== undefined)
+    return singleQuoted.replaceAll(ESCAPED_SINGLE_QUOTE, "'").trim();
+  // The regex's three alternatives are exhaustive, so a match fills one of them.
+  return (doubleQuoted ?? bare!).trim();
 }
 
 /**

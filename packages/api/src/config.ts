@@ -204,6 +204,15 @@ const HouseConfigSchema = z.strictObject({
         .describe(
           'How the Bash guard handles an unquoted `--flag=GLOB` word under zsh, which drops the command with `no matches found`. `rewrite` quotes the word in a top-level segment and refuses it in a nested one, `block` refuses it, `off` allows it. Defaults to `rewrite`.',
         ),
+      secretFiles: z
+        .strictObject({
+          mode: z.enum(['block', 'off']).optional(),
+          patterns: z.array(z.string()).optional(),
+        })
+        .optional()
+        .describe(
+          'How the Bash and Read guards handle a secrets file, such as `.env.local` or `server.pem`. `block` refuses a command that prints one and a `Read` of one, `off` allows both. Defaults to `block`. `patterns` holds basename globs added to the defaults: `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*.json`, `*.p12`. `.env.example`, `.env.sample`, and `.env.template` are exempt.',
+        ),
       custom: z
         .array(z.strictObject({ pattern: z.string(), message: z.string() }))
         .optional(),

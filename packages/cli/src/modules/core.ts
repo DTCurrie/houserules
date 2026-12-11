@@ -92,6 +92,7 @@ function libActions(): Action[] {
     'permission-mode.mjs',
     'checker-input.mjs',
     'finding-blocks.mjs',
+    'secret-files.mjs',
   ]) {
     actions.push(lib(id, name));
   }
@@ -105,6 +106,11 @@ function libActions(): Action[] {
       id,
       'guard-mods.mjs',
       'PreToolUse guard: a Write/Edit/MultiEdit into a Claude Code mod directory in a mode that loads mods without asking',
+    ),
+    script(
+      id,
+      'guard-secrets.mjs',
+      'PreToolUse(Read) guard: a Read of a secrets file such as .env.local',
     ),
     // guard-bash.mjs refuses a subagent's unwrapped background call only when this sits beside it.
     script(
@@ -330,6 +336,17 @@ function settingsActions(): Action[] {
         'PreToolUse',
         'Write|Edit|MultiEdit',
         'guard-mods.mjs',
+        undefined,
+        { onFailure: 'block' },
+      ),
+    },
+    {
+      kind: 'merge-settings',
+      module: id,
+      fragment: hookFragment(
+        'PreToolUse',
+        'Read',
+        'guard-secrets.mjs',
         undefined,
         { onFailure: 'block' },
       ),

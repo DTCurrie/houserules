@@ -131,6 +131,15 @@ function run(
   });
 }
 
+function rewrite(at: string): string {
+  return JSON.stringify({
+    at,
+    event: 'PreToolUse',
+    script: 'guard-bash.mjs',
+    rewrite: 'zshGlob',
+  });
+}
+
 function rootWithLogs(current: string[], rotated: string[]): string {
   const root = mkdtempSync(join(tmpdir(), 'hook-health-log-'));
   mkdirSync(join(root, '.claude/state'), { recursive: true });
@@ -813,6 +822,38 @@ describe('computeHookHealth from the dispatcher run log', () => {
     expect(text).toContain('Stop hook paths:');
     expect(text).toContain('Bash guard duration:');
     expect(text).toMatch(/changeset-check\.mjs\s+dirty\s+2\s+1000\s+4/);
+  });
+
+  it('reads two zsh glob rewrite records as zshGlobRewrites 2, leaving guard timing unchanged, and prints the count', () => {
+    const rewriteRoot = rootWithLogs(
+      [
+        run('2026-11-03T10:00:00.000Z', 'guard-bash.mjs', 'PreToolUse', {
+          durationMilliseconds: 10,
+        }),
+        rewrite('2026-11-03T10:00:01.000Z'),
+        rewrite('2026-11-04T10:00:01.000Z'),
+        rewrite('2026-10-01T10:00:01.000Z'),
+      ],
+      [],
+    );
+
+    const report = computeHookHealth(windowedCorpus(), rewriteRoot);
+
+    expect(report.runLog?.zshGlobRewrites).toBe(2);
+    expect(report.runLog?.guard).toEqual({
+      runs: 1,
+      medianMilliseconds: 10,
+      totalSeconds: 0,
+    });
+    expect(renderHookHealth(report).join('\n')).toContain(
+      'Bash guard zsh glob rewrites: 2',
+    );
+  });
+
+  it('leaves zshGlobRewrites absent when the log holds no rewrite record', () => {
+    const report = computeHookHealth(windowedCorpus(), root);
+
+    expect(report.runLog && 'zshGlobRewrites' in report.runLog).toBe(false);
   });
 
   it('omits runLog when the root has no log', () => {
