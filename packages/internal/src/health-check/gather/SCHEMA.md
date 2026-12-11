@@ -189,6 +189,10 @@ projects[].friction.bashRetries.top[]        object        one per listed retry 
 projects[].friction.bashRetries.top[].session string       session id prefix
 projects[].friction.bashRetries.top[].count  number        the xN value
 projects[].friction.bashRetries.top[].command string       the redacted command name, verbatim
+projects[].friction.zshErrors[]              object        one per row of the zsh errors signature table, key absent when the project prints no table
+projects[].friction.zshErrors[].signature    string        the signature text, may hold spaces
+projects[].friction.zshErrors[].main         number
+projects[].friction.zshErrors[].subagent     number
 projects[].friction.denials                  object
 projects[].friction.denials.rejected         number
 projects[].friction.denials.interrupted      number

@@ -14,6 +14,7 @@ import type { HookWiring } from '@houserules/api/internal';
 export const HOOK_SCRIPTS: Record<string, string[]> = {
   core: [
     'guard-bash.mjs',
+    'guard-secrets.mjs',
     'ledger-inject.mjs',
     'notice-interim.mjs',
     'manual-mode-notice.mjs',

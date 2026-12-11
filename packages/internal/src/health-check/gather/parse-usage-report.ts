@@ -182,11 +182,18 @@ interface Denials {
   samples: { tool: string; command: string | null }[];
 }
 
+interface ZshErrorRow {
+  signature: string;
+  main: number;
+  subagent: number;
+}
+
 interface Friction {
   compaction: Compaction;
   toolResultBulk: { tool: string; results: number; bytes: number }[];
   bashRetries: BashRetries;
   denials: Denials;
+  zshErrors?: ZshErrorRow[];
 }
 
 interface ResidentRow {
@@ -737,12 +744,37 @@ function parseFriction(sec: readonly string[]): Friction {
       bytes: num(t[2]),
     }),
   );
-  return {
+  const friction: Friction = {
     compaction,
     toolResultBulk,
     bashRetries: parseBashRetries(sec, text),
     denials: parseDenials(sec, text),
   };
+  const zshErrors = parseZshErrors(sec);
+  if (zshErrors) friction.zshErrors = zshErrors;
+  return friction;
+}
+
+/** Rows of the zsh signature table, or null when the project prints none. A signature may hold spaces. */
+function parseZshErrors(section: readonly string[]): ZshErrorRow[] | null {
+  const header = section.findIndex((line) =>
+    /^\s*signature\s+main\s+subagent\s*$/.test(line),
+  );
+  if (header < 0) return null;
+  const rows: ZshErrorRow[] = [];
+  for (let i = header + 1; i < section.length; i++) {
+    const line = section[i]!;
+    if (line.trim() === '') break;
+    if (/^\s*-+(\s+-+)*\s*$/.test(line)) continue;
+    const row = /^\s*(.+?)\s+([\d,]+)\s+([\d,]+)\s*$/.exec(line);
+    if (!row) fail(`unparsed zsh errors row: ${line.trim().slice(0, 80)}`);
+    rows.push({
+      signature: row[1]!,
+      main: num(row[2]),
+      subagent: num(row[3]),
+    });
+  }
+  return rows;
 }
 
 function parseResidentRow(t: string[]): ResidentRow {

@@ -15,6 +15,7 @@ const HOOKS_THAT_MUST_NEVER_CRASH = [
   'guard-bash.mjs',
   'guard-read.mjs',
   'guard-mods.mjs',
+  'guard-secrets.mjs',
   'session-context.mjs',
   'statusline.mjs',
   'ledger-inject.mjs',

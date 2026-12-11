@@ -50,6 +50,7 @@ function wiring(...commands: string[]): Settings {
 function coreWiring(): Settings {
   return wiring(
     'node .claude/scripts/guard-bash.mjs',
+    'node .claude/scripts/guard-secrets.mjs',
     'node .claude/scripts/ledger-inject.mjs',
     'node .claude/scripts/notice-interim.mjs',
     'node .claude/scripts/manual-mode-notice.mjs',
@@ -284,7 +285,10 @@ describe('checkSettingsWiring, given an install whose settings.json runs the hoo
   const CORE_WIRING = {
     version: 1,
     events: {
-      PreToolUse: [{ script: 'guard-bash.mjs', matcher: 'Bash' }],
+      PreToolUse: [
+        { script: 'guard-bash.mjs', matcher: 'Bash' },
+        { script: 'guard-secrets.mjs', matcher: 'Read' },
+      ],
       UserPromptSubmit: [
         { script: 'ledger-inject.mjs' },
         { script: 'notice-interim.mjs' },
@@ -311,7 +315,10 @@ describe('checkSettingsWiring, given an install whose settings.json runs the hoo
     writeWiring(root, {
       version: 1,
       events: {
-        PreToolUse: [{ script: 'guard-bash.mjs', matcher: 'Bash' }],
+        PreToolUse: [
+          { script: 'guard-bash.mjs', matcher: 'Bash' },
+          { script: 'guard-secrets.mjs', matcher: 'Read' },
+        ],
         UserPromptSubmit: [
           { script: 'notice-interim.mjs' },
           { script: 'manual-mode-notice.mjs' },

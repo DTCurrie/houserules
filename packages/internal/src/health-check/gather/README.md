@@ -25,6 +25,13 @@ that holds the installs:
 8. `node $K/wait-timeline.ts --sessions $W/baseline/sessions.txt --json $W/baseline/wait-timeline.json`
 9. `node $K/doc-conformance.ts --repo <root> --issues $W/baseline/issues.json --before <capture-start> --json $W/baseline/doc-conformance.json`
 
+10. `node $K/../study/usage-study.ts <wall|cost|friction|drift|cuts> --workspace $W --local-now <doc> --local-prev <doc> --work-now <doc> --work-prev <doc> --current-cli <x.y.z>`
+    Each `<doc>` is a file name under `$W/imports/`. Run it once per subcommand, after steps 2 to 4
+    and the work report import.
+11. `node $K/../study/zsh-count.ts --root $P --since <YYYY-MM-DD>`
+    `$P` here is the projects directory of transcripts, such as `~/.claude/projects`. It prints
+    counts only.
+
 Steps 7 to 9 need none of the earlier steps. `sessions.txt` lists one transcript per line as
 `path<TAB>bytes<TAB>last-write`, with an optional fourth note field and `#` lines as comments.
 `issues.json` is `gh issue list --json body,labels,number,title` output. `--before` takes the

@@ -1,8 +1,10 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -21,6 +23,7 @@ import {
   zshGlobRewriteFor,
 } from '../guard-bash.mjs';
 import { GUARD_DEFAULTS } from '@houserules/payload/config';
+import { formatSecretsRefusal } from '@houserules/payload/secret-files';
 import { useInstalledRepo, useRepo } from '#test/repo';
 import { runIn, runScript } from '#test/run';
 
@@ -1098,6 +1101,42 @@ describe('guard-bash.mjs', () => {
     expect(r.stdout).not.toContain('permissionDecision');
   });
 
+  it('records one rewrite line in the hook run log for a rewritten command and none for a passed-through one', () => {
+    const root = useInstalledRepo('pnpm-monorepo');
+    withConfig(root, { gitStash: false });
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      SHELL: '/bin/zsh',
+      CLAUDE_PROJECT_DIR: root,
+    };
+    delete env.NODE_PATH;
+    const logPath = join(root, '.claude/state/hook-runs.jsonl');
+    function run(command: string) {
+      return spawnSync(process.execPath, [join(root, SCRIPT)], {
+        cwd: root,
+        input: JSON.stringify({ tool_input: { command } }),
+        encoding: 'utf8',
+        env,
+      });
+    }
+
+    const plain = run('ls -la');
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(existsSync(logPath)).toBe(false);
+
+    const rewritten = run('grep -r --include=*.ts foo .');
+    expect(rewritten.status, rewritten.stderr).toBe(0);
+    const lines = readFileSync(logPath, 'utf8').trim().split('\n');
+    expect(lines).toHaveLength(1);
+    const record: unknown = JSON.parse(lines[0] ?? '');
+    expect(record).toEqual({
+      at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      event: 'PreToolUse',
+      script: 'guard-bash.mjs',
+      rewrite: 'zshGlob',
+    });
+  });
+
   it('allows a rule that config disables, while leaving the other defaults on', () => {
     const root = useInstalledRepo('pnpm-monorepo');
     withConfig(root, { gitStash: false });
@@ -1422,5 +1461,68 @@ describe('guard-bash subagent background commands', () => {
     });
 
     expect(r.status).toBe(0);
+  });
+});
+
+describe('guardRefusalFor, given a command that prints a secrets file', () => {
+  it.each([
+    ["sed 's/=.*/=x/' .env.local", '.env.local'],
+    ['cat .env', '.env'],
+    ['head -5 .env.production', '.env.production'],
+    ['cat apps/web/.env.local | grep ID', 'apps/web/.env.local'],
+    [
+      "node -e \"console.log(require('fs').readFileSync('.env','utf8'))\"",
+      '.env',
+    ],
+    ['bash -c "cat .env"', '.env'],
+    ["zsh -c 'tail .env'", '.env'],
+    ['export $(cat .env)', '.env'],
+    ['while read l; do :; done < .env', '.env'],
+    ['cat .env > /tmp/out.txt', '.env'],
+    ['grep KEY .env', '.env'],
+    ['python3 -c "print(open(\'.env\').read())"', '.env'],
+    ['grep -e KEY .env', '.env'],
+    ['cat < .env', '.env'],
+  ])('refuses "%s" with the shared text for %s', (cmd, path) => {
+    expect(guardRefusalFor(cmd)).toBe(formatSecretsRefusal(path));
+  });
+
+  it.each([
+    'node script.mjs',
+    'node load.mjs .env.local',
+    'grep -l FOO .env',
+    'grep -ci FOO .env',
+    'rg --count FOO .env',
+    'test -f .env',
+    'ls -la .env',
+    'cat .env.example',
+    'cp .env.example .env',
+    'grep env README.md',
+    'grep .env README.md',
+  ])('allows "%s"', (cmd) => {
+    expect(guardRefusalFor(cmd)).toBeNull();
+  });
+
+  it('allows cat .env when guard.secretFiles.mode is off', () => {
+    useZshRepo({ secretFiles: { mode: 'off' } });
+    expect(guardRefusalFor('cat .env')).toBeNull();
+  });
+
+  it('refuses a path matching a configured pattern', () => {
+    useZshRepo({ secretFiles: { patterns: ['*.secret'] } });
+    expect(guardRefusalFor('cat db.secret')).toBe(
+      formatSecretsRefusal('db.secret'),
+    );
+    expect(guardRefusalFor('cat notes.txt')).toBeNull();
+  });
+
+  it('prints the refusal text on stderr and exits 2 from the script', () => {
+    const root = useInstalledRepo('pnpm-monorepo');
+    const result = runScript(root, SCRIPT, {
+      input: payload('cat .env.local'),
+    });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toBe(formatSecretsRefusal('.env.local'));
+    expect(result.stderr).toContain('ask the user which credentials to use');
   });
 });

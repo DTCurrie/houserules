@@ -558,6 +558,12 @@ describe('renderClaudeAdditions', () => {
     expect(body).toMatch(/Do not rewrite what is not yours to change/);
   });
 
+  it('tells the agent never to print a secrets file, even redacted', () => {
+    const body = renderClaudeAdditions(makeCtx(), makeAnswers());
+
+    expect(body).toContain('- **Never print a secrets file, even redacted.**');
+  });
+
   it('tells the agent a missing [houserules] SessionStart banner means hooks are inactive', () => {
     const body = renderClaudeAdditions(makeCtx(), makeAnswers());
 

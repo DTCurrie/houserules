@@ -17,6 +17,10 @@ export const ZSH_SIGNATURES = [
   'zsh: unquoted',
 ] as const;
 
+// A signature the Bash guard's refusal text also holds counts only in the form zsh prints.
+const ZSH_OWN_FORMS: Partial<Record<(typeof ZSH_SIGNATURES)[number], RegExp>> =
+  { 'no matches found': /no matches found: \S/ };
+
 /** Claude Code stamped subagent transcripts with placeholder token usage before this release. */
 export const REAL_SUBAGENT_USAGE_FROM = '2.1.307';
 
@@ -1006,7 +1010,11 @@ function recordHookOutcome(
 function collectZshSignatures(parts: string[]): string[] {
   const found: string[] = [];
   for (const signature of ZSH_SIGNATURES) {
-    if (parts.some((part) => part.includes(signature))) found.push(signature);
+    const pattern = ZSH_OWN_FORMS[signature];
+    const holdsSignature = parts.some((part) =>
+      pattern ? pattern.test(part) : part.includes(signature),
+    );
+    if (holdsSignature) found.push(signature);
   }
   return found;
 }

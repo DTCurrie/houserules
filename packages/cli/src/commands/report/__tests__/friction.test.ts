@@ -764,6 +764,23 @@ describe('computeFriction zshErrors', () => {
     expect(countOf(report, 'command not found')).toMatchObject({ main: 0 });
   });
 
+  it('does not count the guard glob refusal as a zsh no matches found', () => {
+    const guardRefusal =
+      'Blocked by houserules guard: `--include=*.ts` has an unquoted glob, and zsh drops the command with `no matches found`. Quote the value.';
+    const lines = [
+      ...useAndResult(
+        'b1',
+        'Bash',
+        '(eval):1: no matches found: --include=*.ts',
+      ),
+      ...useAndResult('b2', 'Bash', guardRefusal),
+    ];
+
+    const report = computeFriction(corpusFrom(lines.join('\n')));
+
+    expect(countOf(report, 'no matches found')).toMatchObject({ main: 1 });
+  });
+
   it('counts a result once when its tool use id appears twice, and ignores other tools', () => {
     const lines = [
       ...useAndResult('b1', 'Bash', 'zsh: command not found: foo'),

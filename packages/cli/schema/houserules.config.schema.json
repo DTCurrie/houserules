@@ -130,6 +130,15 @@
           "type": "string",
           "enum": ["rewrite", "block", "off"]
         },
+        "secretFiles": {
+          "description": "How the Bash and Read guards handle a secrets file, such as `.env.local` or `server.pem`. `block` refuses a command that prints one and a `Read` of one, `off` allows both. Defaults to `block`. `patterns` holds basename globs added to the defaults: `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`, `credentials*.json`, `*.p12`. `.env.example`, `.env.sample`, and `.env.template` are exempt.",
+          "type": "object",
+          "properties": {
+            "mode": { "type": "string", "enum": ["block", "off"] },
+            "patterns": { "type": "array", "items": { "type": "string" } }
+          },
+          "additionalProperties": false
+        },
         "custom": {
           "type": "array",
           "items": {

@@ -18,6 +18,7 @@ import { renderTable } from './render-table.js';
 export const GUARD_SCRIPT = 'guard-bash.mjs';
 export const STOP_TOTAL_LABEL = '(per Stop total)';
 const STOP_EVENT = 'Stop';
+const ZSH_GLOB_REWRITE = 'zshGlob';
 const TOTAL_SECONDS_DECIMALS = 1;
 const MEDIAN_PERCENTILE = 50;
 
@@ -129,6 +130,11 @@ interface RunLogReport {
   stopPaths: StopPathRow[];
   /** Timing of every `guard-bash.mjs` run. Absent when the log holds none. */
   guard?: RunLogTiming;
+  /**
+   * How many commands the guard's zsh glob rewrite changed in the window. Absent when the log
+   * holds no rewrite record, and in a document exported before rewrites were recorded.
+   */
+  zshGlobRewrites?: number;
 }
 
 interface HookAccumulator {
@@ -271,6 +277,30 @@ function readRunFile(path: string): HookRunRecord[] {
   return records;
 }
 
+/** Reads one log file's zsh glob rewrite lines, the guard's records that lack run fields. */
+function readRewriteTimes(path: string): number[] {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    return [];
+  }
+  const times: number[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (typeof parsed !== 'object' || parsed === null) continue;
+      const record = parsed as Record<string, unknown>;
+      if (record.rewrite === ZSH_GLOB_REWRITE && typeof record.at === 'string')
+        times.push(Date.parse(record.at));
+    } catch {
+      continue;
+    }
+  }
+  return times;
+}
+
 function timing(durations: number[]): RunLogTiming {
   const sorted = [...durations].sort((a, b) => a - b);
   const total = sorted.reduce((sum, duration) => sum + duration, 0);
@@ -298,11 +328,16 @@ function computeRunLog(corpus: Corpus, root: string): RunLogReport | undefined {
   const guardDurations = records
     .filter((record) => record.script === GUARD_SCRIPT)
     .map((record) => record.durationMilliseconds);
+  const zshGlobRewrites = files.flatMap(readRewriteTimes).filter((at) => {
+    if (firstTs === undefined || lastTs === undefined) return true;
+    return at >= firstTs && at <= lastTs;
+  }).length;
   return {
     stopPaths: groupStopPaths(
       records.filter((record) => record.event === STOP_EVENT),
     ),
     ...(guardDurations.length ? { guard: timing(guardDurations) } : {}),
+    ...(zshGlobRewrites > 0 ? { zshGlobRewrites } : {}),
   };
 }
 
@@ -514,6 +549,8 @@ function renderRunLog(runLog: RunLogReport): string[] {
         ],
       ),
     );
+  if (runLog.zshGlobRewrites !== undefined)
+    lines.push('', `  Bash guard zsh glob rewrites: ${runLog.zshGlobRewrites}`);
   return lines;
 }
 

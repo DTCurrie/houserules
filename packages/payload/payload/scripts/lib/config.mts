@@ -95,6 +95,15 @@ export interface ConfigTarget {
 }
 
 /**
+ * How the Bash and Read guards handle a secrets file. `block`, the default, refuses printing
+ * one. `off` allows it. `patterns` adds basename globs to the defaults in `secret-files`.
+ */
+export interface SecretFilesConfig {
+  mode?: 'block' | 'off';
+  patterns?: string[];
+}
+
+/**
  * The shape the hooks read, typed loosely on purpose. `src/core/config.ts` holds the
  * strict zod schema and is the authority on what a valid houserules.config.json looks like. This
  * reader is the other half of that split. It runs inside a user's repo with no
@@ -124,6 +133,7 @@ export interface HouseConfig {
      * top-level segment and refuses it in a nested one. `block` refuses it. `off` allows it.
      */
     zshGlob?: 'rewrite' | 'block' | 'off';
+    secretFiles?: SecretFilesConfig;
     custom?: { pattern: string; message: string }[];
   };
   changesets?: {
