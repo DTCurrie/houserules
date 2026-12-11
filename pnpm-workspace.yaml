@@ -11,7 +11,7 @@ catalog:
   prettier: ^3.10.2
   publint: ^0.3.25
   type-fest: ^6.0.3
-  typescript: ^6.0.3
+  typescript: ^7.0.2
   vitest: ^5.1.2
   wireit: ^0.15.0
 minimumReleaseAgeExclude:
