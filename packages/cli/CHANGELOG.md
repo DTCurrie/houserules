@@ -1,5 +1,20 @@
 # @houserules/cli
 
+## 0.25.0
+
+### Minor Changes
+
+- 3ba015c: The Bash and Read guards refuse printing a secrets file such as `.env`, set by `guard.secretFiles`.
+- 3ba015c: The `report` command separates the Bash guard's zsh glob rewrites and refusals from real zsh errors.
+
+### Patch Changes
+
+- 3ea8d6a: Bash guard refuses an unquoted `--flag=GLOB` inside any `zsh -c` layer under any shell and states its real exit code.
+- 44a8a27: Orchestrate measures its diff budget from the last owner commit instead of the phase base.
+- Updated dependencies [3ba015c]
+  - @houserules/api@0.15.0
+  - @houserules/payload@0.10.0
+
 ## 0.24.0
 
 ### Minor Changes

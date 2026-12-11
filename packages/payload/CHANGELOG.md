@@ -1,5 +1,11 @@
 # @houserules/payload
 
+## 0.10.0
+
+### Minor Changes
+
+- 3ba015c: The Bash and Read guards refuse printing a secrets file such as `.env`, set by `guard.secretFiles`.
+
 ## 0.9.0
 
 ### Minor Changes
