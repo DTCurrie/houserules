@@ -206,8 +206,8 @@ settings:
 catalogs:
   default:
     '@arethetypeswrong/cli':
-      specifier: ^0.18.5
-      version: 0.18.5
+      specifier: ^0.18.6
+      version: 0.18.6
     '@types/node':
       specifier: 26.6.11
       version: 26.6.11
@@ -282,7 +282,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/test':
         specifier: workspace:*
         version: link:../test
@@ -331,7 +331,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/test':
         specifier: workspace:*
         version: link:../test
@@ -432,7 +432,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -468,7 +468,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -501,7 +501,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -537,7 +537,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -570,7 +570,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -609,7 +609,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -642,7 +642,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -672,7 +672,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -705,7 +705,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -738,7 +738,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -771,7 +771,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -801,7 +801,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -831,7 +831,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/api':
         specifier: workspace:*
         version: link:../api
@@ -864,7 +864,7 @@ importers:
     devDependencies:
       '@arethetypeswrong/cli':
         specifier: 'catalog:'
-        version: 0.18.5
+        version: 0.18.6
       '@houserules/cli':
         specifier: workspace:*
         version: link:../cli
@@ -889,8 +889,8 @@ packages:
   '@andrewbranch/untar.js@1.0.4':
     resolution: {integrity: sha512-pVXSwPsLuw8IGLo2Di0EaOfsk+ntVvpkk942J/sHYIkwvtKUakEcPh7HBgZ6tuimgzKSEHgCvO4XgQ05DEbwDw==}
 
-  '@arethetypeswrong/cli@0.18.5':
-    resolution: {integrity: sha512-gM+8vRsQOD/Uc7EnBedUhkG5OCsDWE4uoak5QvomGpMpaky0Eh41p04nIMgrWb8EOmqZUJGc6zz9hsP6E56R7g==}
+  '@arethetypeswrong/cli@0.18.6':
+    resolution: {integrity: sha512-ajZVrYLevYHpVv2Hp5NA9H4Q6JfyWqpFPpFXKYw68pTuzhnI5carm3DXFGku1uoVOJhrK8aPWas8ZSYLzGUvcQ==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -2572,7 +2572,7 @@ snapshots:
 
   '@andrewbranch/untar.js@1.0.4': {}
 
-  '@arethetypeswrong/cli@0.18.5':
+  '@arethetypeswrong/cli@0.18.6':
     dependencies:
       '@arethetypeswrong/core': 0.18.5
       chalk: 4.1.2
