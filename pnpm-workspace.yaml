@@ -6,7 +6,7 @@ packages:
 # rewrites `catalog:` to the range below, so nothing odd reaches a tarball. Workspace-internal
 # ranges (`@houserules/*` peers) stay inline, since changesets manages those.
 catalog:
-  '@arethetypeswrong/cli': ^0.18.5
+  '@arethetypeswrong/cli': ^0.18.6
   '@types/node': 26.6.11
   prettier: ^3.10.2
   publint: ^0.3.25
