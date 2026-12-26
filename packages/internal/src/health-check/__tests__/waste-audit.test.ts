@@ -208,6 +208,27 @@ function toText(records: Json[]): string {
   return records.map((record) => JSON.stringify(record)).join('\n') + '\n';
 }
 
+function stampDirectories(text: string, directories: string[]): string {
+  let next = 0;
+  const records = text
+    .trim()
+    .split('\n')
+    .map((line) => {
+      const record: unknown = JSON.parse(line);
+      if (typeof record !== 'object' || record === null)
+        throw new Error(`not a record: ${line}`);
+      if (!('type' in record) || record.type !== 'assistant') return record;
+      return { ...record, cwd: directories[next++] };
+    });
+  return records.map((record) => JSON.stringify(record)).join('\n') + '\n';
+}
+
+function countRerunsAcross(commands: string[], directories: string[]): number {
+  const steps = commands.map((command) => step(call('Bash', { command })));
+  const text = stampDirectories(transcript('hi', steps), directories);
+  return episodes(text, 'rerun-unchanged').count;
+}
+
 function lateStampedText(): string {
   return toText([
     userRecord(0, 'hi'),
@@ -483,6 +504,82 @@ describe('rerun-unchanged', () => {
     );
 
     assert.equal(found.count, 1);
+  });
+
+  const bounded = 'node .claude/scripts/run-bounded.mjs --tag x/1 --';
+  const directoryPrefixes = {
+    'a bare directory': 'cd /r &&',
+    'a single-quoted directory': "cd '/r' &&",
+    'a double-quoted directory': 'cd "/r" &&',
+  };
+  for (const [label, prefix] of Object.entries(directoryPrefixes))
+    it(`matches a bare check after a wrapped launch behind a cd to ${label}`, () => {
+      const count = countRerunsAcross(
+        [`${prefix} ${bounded} 'pnpm test'`, 'pnpm test'],
+        ['/r', '/r'],
+      );
+
+      assert.equal(count, 1);
+    });
+
+  it('matches a check behind a cd and the bare check run from that directory', () => {
+    const count = countRerunsAcross(
+      ['cd /r/ && pnpm test', 'pnpm test'],
+      ['/elsewhere', '/r'],
+    );
+
+    assert.equal(count, 1);
+  });
+
+  it('rejects the same check run from two directories', () => {
+    const count = countRerunsAcross(
+      ['pnpm test', 'pnpm test'],
+      ['/r/a', '/r/b'],
+    );
+
+    assert.equal(count, 0);
+  });
+
+  it('rejects the same wrapped check behind a cd to two directories', () => {
+    const count = countRerunsAcross(
+      [
+        `cd /r/a && ${bounded} 'pnpm test'`,
+        `cd /r/b && ${bounded} 'pnpm test'`,
+      ],
+      ['/r', '/r'],
+    );
+
+    assert.equal(count, 0);
+  });
+
+  it("resolves a relative cd against the record's cwd", () => {
+    const count = countRerunsAcross(
+      ['cd pkg && pnpm test', 'pnpm test'],
+      ['/r', '/r/pkg'],
+    );
+
+    assert.equal(count, 1);
+  });
+
+  it('resolves a cd inside the wrapped command', () => {
+    const count = countRerunsAcross(
+      [`${bounded} 'cd pkg && pnpm test'`, 'pnpm test'],
+      ['/r', '/r/pkg'],
+    );
+
+    assert.equal(count, 1);
+  });
+
+  it('rejects two identical keepalive launches behind a cd in the background', () => {
+    const launch = call('Bash', {
+      command: `cd /r && ${bounded} '${keepaliveCommand}'`,
+      run_in_background: true,
+    });
+
+    assertNone(
+      transcript('hi', [step(launch), step(launch)]),
+      'rerun-unchanged',
+    );
   });
 
   it('rejects two identical wrapped launches of a command that is not a check', () => {
@@ -806,6 +903,22 @@ describe('acceptance-rerun-after-report', () => {
       step(
         call('Bash', {
           command: `node .claude/scripts/run-bounded.mjs --tag x/1 -- '${acceptance}'`,
+          run_in_background: true,
+        }),
+      ),
+    ]);
+
+    const found = episodes(text, 'acceptance-rerun-after-report');
+
+    assert.equal(found.count, 1);
+  });
+
+  it('matches a run-bounded.mjs launch behind a cd of a command the report quotes bare', () => {
+    const text = transcript('hi', [
+      step({ ...dispatch, output: report }),
+      step(
+        call('Bash', {
+          command: `cd /r && node .claude/scripts/run-bounded.mjs --tag x/1 -- '${acceptance}'`,
           run_in_background: true,
         }),
       ),
@@ -1611,7 +1724,7 @@ describe('classify with rules off', () => {
 });
 
 describe('cli', () => {
-  it('prints waste-audit@5 with every kind, and exits 2 with no input', () => {
+  it('prints waste-audit@6 with every kind, and exits 2 with no input', () => {
     const dir = mkdtempSync(join(tmpdir(), 'waste-audit-'));
     const file = join(dir, 'session.jsonl');
     writeFileSync(
@@ -1634,7 +1747,7 @@ describe('cli', () => {
     });
     assert.equal(run.status, 0);
     const parsed = parseAudit(run.stdout);
-    assert.equal(parsed.schema, 'waste-audit@5');
+    assert.equal(parsed.schema, 'waste-audit@6');
     assert.equal(parsed.sessions, 1);
     assert.deepEqual(
       parsed.kinds.map((entry) => entry.kind),

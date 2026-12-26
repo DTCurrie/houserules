@@ -14,6 +14,9 @@ const INCREMENT = new RegExp(
 // The command after `--` is single-quoted, with the guard's '\'' escape, double-quoted, or bare words.
 const BOUNDED_WRAPPER =
   /^node\s+\S*run-bounded\.mjs(?:\s+--[a-z][a-z-]*\s+\S+)*\s+--\s+(?:'((?:[^']|'\\'')*)'|"([^"\\]*)"|([^\s'"\\;&|`()<>][^'"\\;&|`()<>]*))$/;
+// A `cd <dir> &&` prefix, with the directory single-quoted, double-quoted, or bare.
+const LEADING_CD =
+  /^cd\s+(?:'([^']*)'|"([^"\\]*)"|([^\s'"\\;&|`()<>]+))\s*&&\s*/;
 const ESCAPED_SINGLE_QUOTE = "'\\''";
 const AND = '&&';
 // Outside quotes, each of these ends a test and starts a command of its own.
@@ -32,7 +35,8 @@ const COMMAND_BREAKS: ReadonlySet<string> = new Set([
  * counter test, a `grep -q` or `grep -qE` test, or one of each joined by `&&`. Its body is one
  * `sleep <n>`, plus the counter's increment when the condition tests a counter, and a loop that
  * runs any other command is not a keepalive. Either form also counts as the command of a
- * `run-bounded.mjs` call, read by `unwrapBounded`, which is how a subagent starts it.
+ * `run-bounded.mjs` call, read by `unwrapBounded`, which is how a subagent starts it. That call
+ * may sit behind a `cd <dir> &&`.
  *
  * It never reads `run_in_background`, so each caller checks that itself.
  *
@@ -57,19 +61,37 @@ export function isKeepaliveCommand(command: unknown): boolean {
 
 /**
  * Returns the command a `node run-bounded.mjs [flags] -- <command>` call runs, trimmed, or the
- * trimmed input when it is not that call. The command may be single-quoted, double-quoted, or
+ * trimmed input when it is not that call. A `cd <dir> &&` before the call is dropped with the
+ * wrapper. Before any other command it stays. The wrapped command may be single-quoted, double-quoted, or
  * bare words with no quote or shell operator. A single-quoted one has each `'\''` turned back
  * into `'`, the escape the Bash guard's suggested rewrite uses.
  */
 export function unwrapBounded(command: string): string {
   const trimmed = command.trim();
-  const match = BOUNDED_WRAPPER.exec(trimmed);
+  const match = BOUNDED_WRAPPER.exec(splitLeadingCd(trimmed).rest);
   if (!match) return trimmed;
   const [, singleQuoted, doubleQuoted, bare] = match;
   if (singleQuoted !== undefined)
     return singleQuoted.replaceAll(ESCAPED_SINGLE_QUOTE, "'").trim();
   // The regex's three alternatives are exhaustive, so a match fills one of them.
   return (doubleQuoted ?? bare!).trim();
+}
+
+/**
+ * Splits a trimmed command at its leading `cd <dir> &&`. Without one, `directory` is
+ * `undefined` and `rest` is the whole command.
+ */
+export function splitLeadingCd(command: string): {
+  directory: string | undefined;
+  rest: string;
+} {
+  const match = LEADING_CD.exec(command);
+  if (!match) return { directory: undefined, rest: command };
+  const [prefix, singleQuoted, doubleQuoted, bare] = match;
+  return {
+    directory: singleQuoted ?? doubleQuoted ?? bare,
+    rest: command.slice(prefix.length),
+  };
 }
 
 /**

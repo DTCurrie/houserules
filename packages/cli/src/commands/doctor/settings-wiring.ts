@@ -18,6 +18,8 @@ export const HOOK_SCRIPTS: Record<string, string[]> = {
     'ledger-inject.mjs',
     'notice-interim.mjs',
     'manual-mode-notice.mjs',
+    'guard-mods.mjs',
+    'payload-sync.mjs',
   ],
   'lint-fix': ['lint-format-fix.mjs'],
   changesets: ['changeset-check.mjs'],

@@ -382,7 +382,7 @@ Three gather scripts write JSON whose shape lives in the script, not in a key li
 them reads this file at run time, and nothing checks their output against it. Each script's header
 comment states its shape, and a change to that shape bumps the version string in the script.
 
-- `waste-audit@5`, printed on stdout by `waste-audit.ts`. `unpricedModels` lists each model the
+- `waste-audit@6`, printed on stdout by `waste-audit.ts`. `unpricedModels` lists each model the
   report command's price table does not know. Requests from those models count as zero cost, so a
   non-empty list means the cost totals are understated. A request's span starts at the latest
   `api-request` record after its latest user record, or at that user record when none follows it.
@@ -411,7 +411,13 @@ comment states its shape, and a change to that shape bumps the version string in
   episode. It changes the text of `acceptance-rerun-after-report` the same way: a wrapped launch
   of a command the report quotes counts, and a wrapped rerun shares its failing run's key with
   the bare command. A version 4 output undercounts the reruns a subagent launched through the
-  wrapper.
+  wrapper. Version 6 changes the `rerun-unchanged` key to the directory the check runs in plus
+  the unwrapped check, and its `KIND_RULES` text with it. The directory is a leading
+  `cd <dir> &&`, resolved against the record's `cwd` when relative, or the `cwd` alone. A
+  `cd <dir> && node run-bounded.mjs` launch now counts as the command it wraps, under
+  `acceptance-rerun-after-report` too, which gains no directory. A version 5 output counts one
+  check run from two directories as a rerun. It also misses a rerun whose two runs name the
+  directory differently, such as `cd <root> && <check>` and a bare `<check>` run from `<root>`.
 - `doc-conformance@1`, written to `--json` by `doc-conformance.ts`.
 - `wait-timeline@2`, written to `--json` by `wait-timeline.ts`. Each `waits[]` element keeps
   `endedBy`, the event that ended the wait, beside `awaited`, the event the waiter was blocked on.

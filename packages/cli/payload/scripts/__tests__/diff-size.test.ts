@@ -272,6 +272,73 @@ describe('diff-size', () => {
     });
   });
 
+  describe('--total', () => {
+    function buildRepoPastBothLimits(): string {
+      const dir = repo({ 'src/a.txt': '' });
+      write(join(dir, 'src/a.txt'), numbered(601));
+      for (let n = 0; n < 50; n += 1) write(join(dir, `src/n${n}.txt`), '');
+      write(join(dir, 'other/o.txt'), numbered(2));
+      return dir;
+    }
+
+    it('exits 0 with the phase total line past both default limits', () => {
+      const result = diffSize(
+        ['--base', 'HEAD', '--total'],
+        buildRepoPastBothLimits(),
+      );
+
+      expect(result).toEqual({
+        status: 0,
+        stdout: 'diff-size: 603 lines, 52 files, phase total\n',
+        stderr: '',
+      });
+    });
+
+    it.each([
+      { name: 'before --paths', args: ['--total', '--paths', 'src'] },
+      { name: 'after --paths', args: ['--paths', 'src', '--total'] },
+    ])('counts only under the roots with --total $name', ({ args }) => {
+      const result = diffSize(
+        ['--base', 'HEAD', ...args],
+        buildRepoPastBothLimits(),
+      );
+
+      expect(result).toEqual({
+        status: 0,
+        stdout: 'diff-size: 601 lines, 51 files, phase total\n',
+        stderr: '',
+      });
+    });
+
+    it.each([
+      { name: '--lines after it', args: ['--total', '--lines', '5'] },
+      { name: '--lines before it', args: ['--lines', '5', '--total'] },
+      { name: '--files after it', args: ['--total', '--files', '5'] },
+      { name: '--files before it', args: ['--files', '5', '--total'] },
+      { name: 'a value after =', args: ['--total=yes'] },
+      { name: 'an empty value after =', args: ['--total='] },
+      { name: 'a separate value', args: ['--total', 'yes'] },
+    ])('exits 2 with usage for --total with $name', ({ args }) => {
+      const dir = repo({ 'a.txt': 'a\n' });
+
+      const result = diffSize(['--base', 'HEAD', ...args], dir);
+
+      expect(result.status).toBe(2);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toMatch(/usage: diff-size\.mjs/);
+    });
+
+    it('exits 2 without --base', () => {
+      const dir = repo({ 'a.txt': 'a\n' });
+
+      const result = diffSize(['--total'], dir);
+
+      expect(result.status).toBe(2);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toMatch(/--base is required/);
+    });
+  });
+
   describe('exit 2', () => {
     it('reports a base that does not resolve, with empty stdout', () => {
       const dir = repo({ 'a.txt': 'a\n' });

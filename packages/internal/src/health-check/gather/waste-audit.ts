@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Classifies the tool calls in Claude Code transcripts into eight waste kinds and prints one
- * `waste-audit@5` JSON object on stdout.
+ * `waste-audit@6` JSON object on stdout.
  *
  * Usage: node waste-audit.ts [--ablate] [--sessions <sessions.txt>] [<transcript.jsonl> ...]
  *
@@ -34,7 +34,7 @@
  * Node builtins, `packages/cli/dist/` bash-wall and model-prices, and the sibling `compaction.ts` and `keepalive.ts` only.
  */
 import { readFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   createBashCallCollector,
@@ -45,7 +45,11 @@ import {
 } from '../../../../cli/dist/commands/report/bash-wall.js';
 import { lookupModelPrice } from '../../../../cli/dist/commands/report/model-prices.js';
 import { isCompactionRecord } from './compaction.ts';
-import { isKeepaliveCommand, unwrapBounded } from './keepalive.ts';
+import {
+  isKeepaliveCommand,
+  splitLeadingCd,
+  unwrapBounded,
+} from './keepalive.ts';
 
 /** The correction rules `--ablate` turns off one at a time. */
 export const RULE_IDS = [
@@ -58,7 +62,7 @@ export const RULE_IDS = [
   'acceptance-claims',
 ];
 
-const SCHEMA_VERSION = 'waste-audit@5';
+const SCHEMA_VERSION = 'waste-audit@6';
 
 const CACHE_WRITE_5M_MULTIPLE = 1.25;
 const CACHE_WRITE_1H_MULTIPLE = 2;
@@ -81,7 +85,7 @@ const EXIT_NO_INPUT = 2;
 /** A command shorter than this is too generic to match verbatim inside a report. */
 const MIN_VERBATIM_COMMAND_LENGTH = 12;
 const MILLISECONDS_PER_SECOND = 1000;
-const READ_KEY_SEPARATOR = '\u0000';
+const KEY_SEPARATOR = '\u0000';
 
 const WRITE_TOOLS: ReadonlySet<string> = new Set([
   'Write',
@@ -139,11 +143,11 @@ const TASK_OUTPUT_PATH = /\/tasks\/[^/]+\.output$/;
 
 const KIND_RULES = {
   'rerun-unchanged':
-    "A Bash check command whose normalized text equals an earlier one in the same transcript, with a node run-bounded.mjs [flags] -- '<command>' launch read as the command it wraps, with no Write, Edit, or NotebookEdit call and no non-check Bash call that edits a file (sed -i, perl -i, a > or >> redirect, tee, mv, cp, or a python3 or node heredoc that writes) between them. A call whose result opens with the auto mode classifier's no-verdict text never ran and counts as neither run, and a keepalive launched with run_in_background never counts.",
+    "A Bash check command whose directory and normalized text both equal an earlier one's in the same transcript, with a node run-bounded.mjs [flags] -- '<command>' launch, also behind a cd <dir> &&, read as the command it wraps. The text drops a leading cd <dir> &&. The directory is that <dir>, resolved against the record's cwd when relative, or the cwd when there is no cd. The repeat has no Write, Edit, or NotebookEdit call and no non-check Bash call that edits a file (sed -i, perl -i, a > or >> redirect, tee, mv, cp, or a python3 or node heredoc that writes) between them. A call whose result opens with the auto mode classifier's no-verdict text never ran and counts as neither run, and a keepalive launched with run_in_background never counts.",
   'reread-unchanged':
     'A Read of a file_path already Read with the same offset and limit, with no Write, Edit, or NotebookEdit to that path between them. A compaction boundary clears the Read history, and a path matching /tasks/*.output never counts, since a background task rewrites it.',
   'ask-to-act-gap': `In a main transcript, the calls between a user text message that asks for a change and the first Write, Edit, git commit or push, or gh pr or issue create, edit, or comment after it, when there are at least ${ASK_TO_ACT_MIN_CALLS} of them and no other user text message or compaction arrives first. A compaction summary or continuation message is not an ask.`,
-  'acceptance-rerun-after-report': `A Bash command whose text before its first pipe is at least ${MIN_VERBATIM_COMMAND_LENGTH} characters and appears verbatim in the last worker report, run after the report arrived and before the next Agent dispatch. A worker report is an Agent, Task, or SendMessage result, a task notification, or a ${HANDBACK_MARKER} message. Also a rerun of a check command, compared on its text before its first pipe, with no Write, Edit, or NotebookEdit since a failing run of it whose output held no not ok, ✖, or FAIL line. Both read a node run-bounded.mjs [flags] -- '<command>' launch as the command it wraps as well.`,
+  'acceptance-rerun-after-report': `A Bash command whose text before its first pipe is at least ${MIN_VERBATIM_COMMAND_LENGTH} characters and appears verbatim in the last worker report, run after the report arrived and before the next Agent dispatch. A worker report is an Agent, Task, or SendMessage result, a task notification, or a ${HANDBACK_MARKER} message. Also a rerun of a check command, compared on its text before its first pipe, with no Write, Edit, or NotebookEdit since a failing run of it whose output held no not ok, ✖, or FAIL line. Both read a node run-bounded.mjs [flags] -- '<command>' launch, also behind a cd <dir> &&, as the command it wraps as well.`,
   'grep-after-wireit-skip': `A Bash grep, rg, tail, cat, or head over a log path within ${WIREIT_FOLLOW_WINDOW} calls after the result of a check command (pnpm check, test, build, or lint, npm run, wireit, verify-changed) that held a wireit skip line. A read of a path holding .output or /tasks/ never counts.`,
   'small-agent': `A subagent transcript that made fewer than ${SMALL_AGENT_MAX_CALLS} tool calls, not counting a final SubagentHandback or StructuredOutput call. Each episode carries the agentType from the .meta.json beside the transcript, or null.`,
   'plan-read-before-write': `In a transcript where plan-project hasPlanProjectFired, the non-writing calls between that fire and the first Write or Edit under ${PLANS_PATH}, when there are at least ${PLAN_READ_MIN_CALLS} of them.`,
@@ -182,7 +186,7 @@ const finders: Record<KindName, (context: FindContext) => Episode[]> = {
 const USAGE =
   'Usage: node waste-audit.ts [--ablate] [--sessions <sessions.txt>] [<transcript.jsonl> ...]';
 
-/** The `waste-audit@5` document. */
+/** The `waste-audit@6` document. */
 export interface WasteAuditDocument {
   schema: string;
   sessions: number;
@@ -229,6 +233,8 @@ interface Call {
   id: string;
   name: string;
   input: JsonObject;
+  /** The record's own working directory, absent from some records. */
+  workingDirectory: string | undefined;
   request: ModelRequest;
   cost: number;
   inputTokens: number;
@@ -414,7 +420,7 @@ export function classify(
 }
 
 /**
- * Folds per-file classifications into the `waste-audit@5` document. The `small-agent` kind
+ * Folds per-file classifications into the `waste-audit@6` document. The `small-agent` kind
  * entry, and no other, carries `agentTypes`, one `{ agentType, count, calls, wallSeconds,
  * costUsd }` per distinct agent type with `null` as its own element, sorted by cost descending.
  */
@@ -619,7 +625,7 @@ function parseRecord(
   // With compaction-ask off, a compaction record also parses as the message it was before.
   const isMessage = !isCompaction || !state.isAskResetOn;
   if (isMessage && record.type === 'assistant' && message)
-    recordAssistant(state, message, lineNumber, timestampMilliseconds);
+    recordAssistant(state, record, message, lineNumber, timestampMilliseconds);
   else if (isMessage && record.type === 'user' && message)
     recordUser(state, record, message, lineNumber, timestampMilliseconds);
   trackTimestamps(state, record, timestampMilliseconds);
@@ -650,6 +656,7 @@ function openRequest(
 
 function recordAssistant(
   state: ParseState,
+  record: JsonObject,
   message: JsonObject,
   lineNumber: number,
   timestampMilliseconds: number,
@@ -669,7 +676,9 @@ function recordAssistant(
   }
   if (Number.isFinite(timestampMilliseconds))
     request.lastAssistantTimestampMilliseconds = timestampMilliseconds;
-  recordToolUses(state, request, message.content, lineNumber);
+  const workingDirectory =
+    typeof record.cwd === 'string' ? record.cwd : undefined;
+  recordToolUses(state, request, message.content, lineNumber, workingDirectory);
 }
 
 function recordToolUses(
@@ -677,6 +686,7 @@ function recordToolUses(
   request: ModelRequest,
   content: unknown,
   lineNumber: number,
+  workingDirectory: string | undefined,
 ): void {
   for (const block of asArray(content)) {
     if (!isObject(block) || block.type !== 'tool_use') continue;
@@ -687,6 +697,7 @@ function recordToolUses(
       id: block.id,
       name: typeof block.name === 'string' ? block.name : '',
       input: isObject(block.input) ? block.input : {},
+      workingDirectory,
       request,
       cost: 0,
       inputTokens: 0,
@@ -800,10 +811,27 @@ function bashCommand(call: Call): string | undefined {
     ? normalize(call.input.command)
     : undefined;
 }
-/** A Bash call's command, read through a `run-bounded.mjs` wrapper, so a wrapped and a bare check compare equal. */
-function resolveBashCommand(call: Call): string | undefined {
-  const command = bashCommand(call);
-  return command === undefined ? undefined : unwrapBounded(command);
+
+/** `directory` as seen from `base`. `base` stands when there is no `directory`. */
+function resolveDirectory(base: string, directory: string | undefined): string {
+  if (directory === undefined) return base;
+  const path = isAbsolute(directory) ? directory : join(base, directory);
+  // Joining `.` drops a trailing slash.
+  return join(path, '.');
+}
+
+/**
+ * What `rerun-unchanged` compares two runs on: the directory the check runs in and the check
+ * itself. A `cd` may sit before the `run-bounded.mjs` launch, inside the wrapped command, or both.
+ */
+function buildDirectoryCheckKey(call: Call, command: string): string {
+  const outer = splitLeadingCd(command);
+  const inner = splitLeadingCd(unwrapBounded(outer.rest));
+  const directory = resolveDirectory(
+    resolveDirectory(call.workingDirectory ?? '', outer.directory),
+    inner.directory,
+  );
+  return `${directory}${KEY_SEPARATOR}${inner.rest}`;
 }
 
 function isClassifierBlock(event: ResultEvent): boolean {
@@ -829,13 +857,15 @@ function findRerunUnchanged({
   const isKeepaliveSkipOn = !off.has('rerun-keepalive');
   const episodes: Episode[] = [];
   const blocked = new Set<number>();
-  const firstRunOf = new Map<string | undefined, Call>();
+  const firstRunOf = new Map<string, Call>();
   for (const event of events) {
     if (event.type === 'result') {
       if (!isBlockSkipOn || !isClassifierBlock(event)) continue;
       blocked.add(event.call.index);
-      const command = resolveBashCommand(event.call);
-      if (firstRunOf.get(command) === event.call) firstRunOf.delete(command);
+      const command = bashCommand(event.call);
+      if (command === undefined) continue;
+      const key = buildDirectoryCheckKey(event.call, command);
+      if (firstRunOf.get(key) === event.call) firstRunOf.delete(key);
       continue;
     }
     if (event.type !== 'call') continue;
@@ -844,16 +874,17 @@ function findRerunUnchanged({
       firstRunOf.clear();
       continue;
     }
-    const command = resolveBashCommand(call);
+    const command = bashCommand(call);
     if (command === undefined) continue;
-    if (!CHECK_COMMAND.test(command)) {
-      if (BASH_EDIT.test(command)) firstRunOf.clear();
+    const check = unwrapBounded(command);
+    if (!CHECK_COMMAND.test(check)) {
+      if (BASH_EDIT.test(check)) firstRunOf.clear();
       continue;
     }
     if (isKeepaliveSkipOn && isKeepaliveLaunch(call)) continue;
-    if (firstRunOf.has(command))
-      episodes.push({ calls: [call], line: call.line });
-    else firstRunOf.set(command, call);
+    const key = buildDirectoryCheckKey(call, command);
+    if (firstRunOf.has(key)) episodes.push({ calls: [call], line: call.line });
+    else firstRunOf.set(key, call);
   }
   // Each episode above holds the one call that triggered it.
   return episodes.filter((episode) => !blocked.has(episode.calls[0]!.index));
@@ -876,13 +907,13 @@ function findRereadUnchanged({
     if (isWrite(call)) {
       const path = String(writePath(call));
       for (const key of reads.keys())
-        if (key.startsWith(`${path}${READ_KEY_SEPARATOR}`)) reads.delete(key);
+        if (key.startsWith(`${path}${KEY_SEPARATOR}`)) reads.delete(key);
       continue;
     }
     if (call.name !== 'Read') continue;
     if (isResetOn && TASK_OUTPUT_PATH.test(String(call.input.file_path ?? '')))
       continue;
-    const key = `${String(call.input.file_path)}${READ_KEY_SEPARATOR}${String(call.input.offset ?? '')}${READ_KEY_SEPARATOR}${String(call.input.limit ?? '')}`;
+    const key = `${String(call.input.file_path)}${KEY_SEPARATOR}${String(call.input.offset ?? '')}${KEY_SEPARATOR}${String(call.input.limit ?? '')}`;
     if (reads.has(key)) episodes.push({ calls: [call], line: call.line });
     reads.set(key, true);
   }

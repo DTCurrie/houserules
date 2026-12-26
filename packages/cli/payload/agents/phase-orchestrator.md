@@ -152,7 +152,7 @@ Status table
 <the three-column table from SKILL.md §4, every slice in the phase, verbatim>
 
 Diff size
-<the printed `diff-size:` line, the printed commit command, and the `Committed: <short hash>` line when HEAD moved since the last wave close>
+<the printed `diff-size:` line, the `phase total` line under it when a `Committed:` line exists, the printed commit command, and the `Committed: <short hash>` line when HEAD moved since the last wave close>
 
 Landed
 - <slice id>: <one line on what closed this wave, or "none">

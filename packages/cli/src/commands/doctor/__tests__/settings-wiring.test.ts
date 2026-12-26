@@ -54,6 +54,16 @@ function coreWiring(): Settings {
     'node .claude/scripts/ledger-inject.mjs',
     'node .claude/scripts/notice-interim.mjs',
     'node .claude/scripts/manual-mode-notice.mjs',
+    'node .claude/scripts/guard-mods.mjs',
+    'node .claude/scripts/payload-sync.mjs',
+  );
+}
+
+function coreWiringWithout(scriptName: string): Settings {
+  return wiring(
+    ...allHookCommands(coreWiring()).filter(
+      (command) => !command.includes(scriptName),
+    ),
   );
 }
 
@@ -148,6 +158,42 @@ describe('checkSettingsWiring', () => {
 
     expect(checkSettingsWiring('/repo', ctx).findings).toEqual([]);
   });
+
+  it.each(['guard-mods.mjs', 'payload-sync.mjs'])(
+    'warns by name when a core install does not wire %s',
+    (scriptName) => {
+      const ctx = installedCtx({
+        modules: ['core'],
+        claude: { settings: coreWiringWithout(scriptName) },
+      });
+
+      expect(checkSettingsWiring('/repo', ctx).findings).toEqual([
+        {
+          level: 'WARN',
+          msg: `module "core": hook script ${scriptName} not wired in .claude/settings.json`,
+        },
+      ]);
+    },
+  );
+
+  it.each(['guard-mods.mjs', 'payload-sync.mjs'])(
+    'warns when settings.local.json wires %s with a command that differs from the managed one',
+    (scriptName) => {
+      const root = useRepo('pnpm-single');
+      writeSettingsLocal(root, wiring(`node /custom/path/${scriptName}`));
+      const ctx = installedCtx({
+        modules: ['core'],
+        claude: { settingsLocalExists: true, settings: coreWiring() },
+      });
+
+      expect(checkSettingsWiring(root, ctx).findings).toEqual([
+        {
+          level: 'WARN',
+          msg: 'settings.local.json wires a houserules hook script with a command that differs from the managed one, so it runs beside it and drifts from updates',
+        },
+      ]);
+    },
+  );
 
   it('skips the lint-fix wiring check when no target declares a fix command', () => {
     const ctx = installedCtx({ modules: ['lint-fix'] });
@@ -288,12 +334,14 @@ describe('checkSettingsWiring, given an install whose settings.json runs the hoo
       PreToolUse: [
         { script: 'guard-bash.mjs', matcher: 'Bash' },
         { script: 'guard-secrets.mjs', matcher: 'Read' },
+        { script: 'guard-mods.mjs', matcher: 'Write|Edit|MultiEdit' },
       ],
       UserPromptSubmit: [
         { script: 'ledger-inject.mjs' },
         { script: 'notice-interim.mjs' },
         { script: 'manual-mode-notice.mjs' },
       ],
+      SessionStart: [{ script: 'payload-sync.mjs' }],
     },
   };
 
@@ -303,7 +351,11 @@ describe('checkSettingsWiring, given an install whose settings.json runs the hoo
     const ctx = installedCtx({
       modules: ['core'],
       claude: {
-        settings: dispatchedSettings('PreToolUse', 'UserPromptSubmit'),
+        settings: dispatchedSettings(
+          'PreToolUse',
+          'UserPromptSubmit',
+          'SessionStart',
+        ),
       },
     });
 
@@ -318,17 +370,23 @@ describe('checkSettingsWiring, given an install whose settings.json runs the hoo
         PreToolUse: [
           { script: 'guard-bash.mjs', matcher: 'Bash' },
           { script: 'guard-secrets.mjs', matcher: 'Read' },
+          { script: 'guard-mods.mjs', matcher: 'Write|Edit|MultiEdit' },
         ],
         UserPromptSubmit: [
           { script: 'notice-interim.mjs' },
           { script: 'manual-mode-notice.mjs' },
         ],
+        SessionStart: [{ script: 'payload-sync.mjs' }],
       },
     });
     const ctx = installedCtx({
       modules: ['core'],
       claude: {
-        settings: dispatchedSettings('PreToolUse', 'UserPromptSubmit'),
+        settings: dispatchedSettings(
+          'PreToolUse',
+          'UserPromptSubmit',
+          'SessionStart',
+        ),
       },
     });
 
@@ -378,7 +436,7 @@ describe('checkSettingsWiring, given an install whose settings.json runs the hoo
     writeWiring(root, CORE_WIRING);
     const ctx = installedCtx({
       modules: [],
-      claude: { settings: dispatchedSettings('PreToolUse') },
+      claude: { settings: dispatchedSettings('PreToolUse', 'SessionStart') },
     });
 
     expect(checkSettingsWiring(root, ctx).findings).toEqual([
@@ -397,7 +455,11 @@ describe('checkSettingsWiring, given an install whose settings.json runs the hoo
       modules: ['core'],
       claude: {
         settingsLocalExists: true,
-        settings: dispatchedSettings('PreToolUse', 'UserPromptSubmit'),
+        settings: dispatchedSettings(
+          'PreToolUse',
+          'UserPromptSubmit',
+          'SessionStart',
+        ),
       },
     });
 
