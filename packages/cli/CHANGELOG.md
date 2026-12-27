@@ -1,5 +1,21 @@
 # @houserules/cli
 
+## 0.26.0
+
+### Minor Changes
+
+- b71ba0c: `/plan-project` and `/orchestrate` scaffold a plan reviewed as a draft file once the owner approves it.
+- 44e1c5f: The `diff-size` script gains `--total`, an ungated phase total that orchestrate prints under the gated line.
+
+### Patch Changes
+
+- b71ba0c: `report` prices `claude-opus-5-6` and `claude-sonnet-5-6`.
+- b71ba0c: The Read guard gives advice that works on an image when it refuses one.
+- b71ba0c: Workers and the closeout write their report files directly instead of handing a draft back.
+- 44e1c5f: `doctor` reports missing or duplicated wiring for `guard-mods.mjs`, `payload-sync.mjs`, `changeset-check.mjs`, `changeset-gate.mjs`, and `projects-sync-hook.mjs`.
+- b71ba0c: Report exports class zsh glob and subagent background-deadline blocks instead of redacting them.
+- b71ba0c: `doctor` no longer warns that the trim hook is unwired on dispatcher installs.
+
 ## 0.25.0
 
 ### Minor Changes
