@@ -98,7 +98,8 @@ export function takesPaths(script: string | undefined): boolean {
 
 /**
  * Judges the scripts the Stop hook would run. `isOn` is true when the set holds a script and
- * every script takes paths.
+ * every script takes paths. A script named in `fix.pathTakingCommands` takes paths whatever
+ * its text is.
  */
 export function passPathsDefault(
   ctx: Ctx,
@@ -119,6 +120,7 @@ export function passPathsDefault(
     for (const name of names) {
       scriptCount++;
       if (
+        !fix.pathTakingCommands?.includes(name) &&
         !takesPaths(packageJson?.scripts?.[name]) &&
         !rejectedScripts.includes(name)
       ) {

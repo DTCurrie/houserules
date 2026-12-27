@@ -36,6 +36,9 @@ const INTERRUPT_PREFIX = '[Request interrupted by user';
 const realSubagentUsageFromParts =
   REAL_SUBAGENT_USAGE_FROM.split('.').map(Number);
 
+/** The entrypoint Claude Code stamps on every record of a headless `claude -p` run. */
+const HEADLESS_ENTRYPOINT = 'sdk-cli';
+
 const KIT_VERSION_PATTERN = /^\[houserules\] kit (\S+)\s*$/m;
 
 const RESIDENT_ATTACHMENT_TYPES: ReadonlySet<string> = new Set([
@@ -157,6 +160,8 @@ export interface Corpus {
   residentCaptures: Map<string, ResidentCapture>;
   /** Keyed by session id. The first `[houserules] kit <version>` line a SessionStart hook printed. */
   kitVersions: Map<string, string>;
+  /** Keyed by session id. The first `entrypoint` stamp seen, with no entry for a session that has none. */
+  entrypoints: Map<string, string>;
   /** Every `version` stamp seen on a record, so a report can say which CLI wrote it. */
   claudeVersions: Set<string>;
   /** Every Bash call in every transcript, a subagent's under its parent session. */
@@ -368,6 +373,7 @@ export function emptyCorpus(slugs: string[]): Corpus {
     seenCommandUuids: new Set(),
     residentCaptures: new Map(),
     kitVersions: new Map(),
+    entrypoints: new Map(),
     claudeVersions: new Set(),
     bashCalls: [],
     subagents: [],
@@ -485,6 +491,7 @@ export function ingestTranscript(
     }
     bashCollector.add(record);
     trackRecordStamps(record, corpus, usage);
+    trackEntrypoint(record, corpus, fallbackSession);
     const counted = aggregateUsage(record, usage, origin, seenResponses);
     if (counted && !isSubagent)
       sessionOf(corpus, record.sessionId ?? fallbackSession).mainRequests.push(
@@ -496,6 +503,18 @@ export function ingestTranscript(
   if (isSubagent) corpus.subagents.push(subagentCollector.finish());
   for (const call of bashCollector.finish())
     corpus.bashCalls.push({ ...call, session: fallbackSession });
+}
+
+/** Whether the session is a headless run. One with no recorded entrypoint counts as interactive. */
+export function isHeadlessSession(corpus: Corpus, sessionId: string): boolean {
+  return corpus.entrypoints.get(sessionId) === HEADLESS_ENTRYPOINT;
+}
+
+/** How many of the corpus's main transcripts are headless runs. */
+export function countHeadlessSessions(corpus: Corpus): number {
+  return corpus.files.filter((file) =>
+    isHeadlessSession(corpus, file.file.replace(/\.jsonl$/, '')),
+  ).length;
 }
 
 export function skillFires(corpus: Corpus, skillName?: string): SkillFire[] {
@@ -848,6 +867,17 @@ function trackRecordStamps(
   if (corpus.lastTs === undefined || ts > corpus.lastTs) corpus.lastTs = ts;
   if (usage.firstTs === undefined || ts < usage.firstTs) usage.firstTs = ts;
   if (usage.lastTs === undefined || ts > usage.lastTs) usage.lastTs = ts;
+}
+
+function trackEntrypoint(
+  record: TranscriptRecord,
+  corpus: Corpus,
+  fallbackSession: string,
+): void {
+  if (typeof record.entrypoint !== 'string') return;
+  const sessionId = record.sessionId ?? fallbackSession;
+  if (corpus.entrypoints.has(sessionId)) return;
+  corpus.entrypoints.set(sessionId, record.entrypoint);
 }
 
 function utf8Bytes(value: unknown): number {

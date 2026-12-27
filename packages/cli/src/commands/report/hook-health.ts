@@ -21,6 +21,7 @@ const STOP_EVENT = 'Stop';
 const ZSH_GLOB_REWRITE = 'zshGlob';
 const TOTAL_SECONDS_DECIMALS = 1;
 const MEDIAN_PERCENTILE = 50;
+const TAIL_PERCENTILE = 95;
 
 const STOP_HOOK_TIMEOUT_MS = 120_000;
 const MS_PER_SECOND = 1000;
@@ -124,8 +125,24 @@ interface StopPathRow extends RunLogTiming {
   path: 'clean' | 'dirty';
 }
 
+/** One Stop script's runs over both paths, read from the dispatcher run log. */
+interface StopScriptRow {
+  /** The Stop script's basename. */
+  script: string;
+  runs: number;
+  medianMilliseconds: number;
+  p95Milliseconds: number;
+  /**
+   * Runs the dispatcher killed at their timeout. Absent when no run of the script recorded an
+   * outcome, since a line without one cannot tell a timeout from a signal.
+   */
+  timeouts?: number;
+}
+
 /** What the dispatcher run log recorded inside the corpus window. */
 interface RunLogReport {
+  /** One row per Stop script, sorted by script. Absent in a document exported before it was computed. */
+  stopScripts?: StopScriptRow[];
   /** One row per Stop script and path that ran, sorted by script then clean before dirty. */
   stopPaths: StopPathRow[];
   /** Timing of every `guard-bash.mjs` run. Absent when the log holds none. */
@@ -252,6 +269,7 @@ function isRunRecord(value: unknown): value is HookRunRecord {
     typeof record.script === 'string' &&
     typeof record.hasOutput === 'boolean' &&
     typeof record.durationMilliseconds === 'number' &&
+    (record.outcome === undefined || typeof record.outcome === 'string') &&
     (record.exitCode === null || typeof record.exitCode === 'number')
   );
 }
@@ -332,12 +350,45 @@ function computeRunLog(corpus: Corpus, root: string): RunLogReport | undefined {
     if (firstTs === undefined || lastTs === undefined) return true;
     return at >= firstTs && at <= lastTs;
   }).length;
+  const stopRecords = records.filter((record) => record.event === STOP_EVENT);
   return {
-    stopPaths: groupStopPaths(
-      records.filter((record) => record.event === STOP_EVENT),
-    ),
+    stopScripts: groupStopScripts(stopRecords),
+    stopPaths: groupStopPaths(stopRecords),
     ...(guardDurations.length ? { guard: timing(guardDurations) } : {}),
     ...(zshGlobRewrites > 0 ? { zshGlobRewrites } : {}),
+  };
+}
+
+function groupStopScripts(records: HookRunRecord[]): StopScriptRow[] {
+  const byScript = new Map<string, HookRunRecord[]>();
+  for (const record of records) {
+    const runs = byScript.get(record.script) ?? [];
+    runs.push(record);
+    byScript.set(record.script, runs);
+  }
+  return [...byScript]
+    .map(([script, runs]) => buildStopScriptRow(script, runs))
+    .sort((left, right) => left.script.localeCompare(right.script));
+}
+
+function buildStopScriptRow(
+  script: string,
+  runs: HookRunRecord[],
+): StopScriptRow {
+  const durations = runs
+    .map((run) => run.durationMilliseconds)
+    .sort((left, right) => left - right);
+  const outcomes = runs.flatMap((run) => run.outcome ?? []);
+  return {
+    script,
+    runs: runs.length,
+    medianMilliseconds: percentile(durations, MEDIAN_PERCENTILE),
+    p95Milliseconds: percentile(durations, TAIL_PERCENTILE),
+    ...(outcomes.length
+      ? {
+          timeouts: outcomes.filter((outcome) => outcome === 'timeout').length,
+        }
+      : {}),
   };
 }
 
@@ -518,6 +569,22 @@ function splitDispatched(fire: HookFire): HookFire[] {
 
 function renderRunLog(runLog: RunLogReport): string[] {
   const lines: string[] = [];
+  if (runLog.stopScripts?.length)
+    lines.push(
+      '',
+      '  Stop hook scripts:',
+      ...renderTable(
+        ['script', 'runs', 'median ms', 'p95 ms', 'timeouts'],
+        runLog.stopScripts.map((row) => [
+          row.script,
+          row.runs,
+          Math.round(row.medianMilliseconds),
+          Math.round(row.p95Milliseconds),
+          row.timeouts ?? ABSENT,
+        ]),
+      ),
+      '  (from the dispatcher run log, whose older runs may record no outcome, so timeouts can read low.)',
+    );
   if (runLog.stopPaths.length)
     lines.push(
       '',

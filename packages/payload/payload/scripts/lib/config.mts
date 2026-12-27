@@ -68,6 +68,8 @@ export interface RunnerBlock {
   commandExtensions?: Record<string, string[]> | undefined;
   /** `fix` only: append the turn's changed paths to each fix command after `--`. Off by default. */
   passPaths?: boolean | undefined;
+  /** `fix` only: names of fix scripts declared to take paths after `--`. */
+  pathTakingCommands?: string[] | undefined;
   /** `verify` only: branch the changed-file diff is taken against. */
   baseBranch?: string | undefined;
   /** `verify` only: per-command wall-clock cap in milliseconds. Unset means no cap. */

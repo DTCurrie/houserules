@@ -7,6 +7,9 @@ import { installedModuleIds } from '../../installed-modules.js';
 import { passPathsDefault } from '../../path-taking-scripts.js';
 import { hasModule } from '@houserules/api';
 
+const DECLARE_REMEDY =
+  'If a named script already takes paths, list its name in `fix.pathTakingCommands`.';
+
 const PATH_TAKING_SCRIPTS =
   '`"lint:fix:paths": "eslint --fix"` and `"format:fix:paths": "prettier --write"`';
 
@@ -45,7 +48,7 @@ export function checkFixPassPaths(ctx: Ctx): CheckResult {
   } else if (keyIsOn && rejectedScripts.length > 0) {
     findings.push({
       level: 'WARN',
-      msg: `fix.passPaths is on, but these fix scripts do not take paths: ${quoted(rejectedScripts)}. A Stop appends the turn's changed paths to each, so a script that targets \`.\` fixes the whole tree. Name scripts that take paths, such as \`eslint --fix\` and \`prettier --write\`, in \`fixCommands\`.`,
+      msg: `fix.passPaths is on, but these fix scripts do not take paths: ${quoted(rejectedScripts)}. A Stop appends the turn's changed paths to each, so a script that targets \`.\` fixes the whole tree. Name scripts that take paths, such as \`eslint --fix\` and \`prettier --write\`, in \`fixCommands\`. ${DECLARE_REMEDY}`,
     });
   } else if (!keyIsOn) {
     const definedRejected = rejectedScripts.filter((script) =>
@@ -54,7 +57,7 @@ export function checkFixPassPaths(ctx: Ctx): CheckResult {
     if (definedRejected.length > 0)
       findings.push({
         level: 'WARN',
-        msg: `The Stop fix step runs nothing while fix.passPaths is off, and these fix scripts do not take paths: ${quoted(definedRejected)}. To turn it on, add scripts that take paths, such as ${PATH_TAKING_SCRIPTS}, name them in \`fixCommands\`, and set \`passPaths\` to \`true\` in the \`fix\` block of .claude/houserules.config.json.`,
+        msg: `The Stop fix step runs nothing while fix.passPaths is off, and these fix scripts do not take paths: ${quoted(definedRejected)}. To turn it on, add scripts that take paths, such as ${PATH_TAKING_SCRIPTS}, name them in \`fixCommands\`, and set \`passPaths\` to \`true\` in the \`fix\` block of .claude/houserules.config.json. ${DECLARE_REMEDY}`,
       });
   }
   // CheckResult requires readouts. This check reports only findings.

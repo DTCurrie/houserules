@@ -27,15 +27,24 @@ worktree is seeded from the main working tree as it stands:
    milestone member's slug becomes `-` in the worktree's name. A `create` that exits non-zero
    holds the phase. Relay its error line to the owner, and never run the phase in the main
    checkout in its place. A Bash sandbox that denies writes under `.git/` fails here, and `create` then prints a line starting `phase-worktree: a Bash sandbox denied the write`. It names `sandbox.filesystem.allowWrite` and the two paths to add, `.git/worktrees` and `.claude/worktrees` under the main checkout. The owner adds them to `.claude/settings.local.json` and restarts the session.
-2. **Install.** Unless `install:` is `none`, run `cd <root> && <install command>`.
+2. **Install.** Unless `install:` is `none`, run the install command with its directory flag,
+   as `pnpm -C <root> install --offline --frozen-lockfile` here. npm takes `--prefix <root>`
+   and yarn takes `--cwd <root>`.
 3. **Build.** When the phase's acceptance commands read built output, run the repo's build in
-   the worktree, as `cd <root> && pnpm build` would here. The worktree holds no gitignored
-   output, so its first build and test runs are cold.
+   the worktree with the same flag, as `pnpm -C <root> build` here. The worktree holds no
+   gitignored output, so its first build and test runs are cold.
 4. **Record the main checkout.**
    `git status --porcelain=v1 --untracked-files=all > .claude/worktrees/<name>.status`, run in
    the main checkout, where `<name>` is the last segment of `root:`.
 5. **Spawn** with the `nested.md` brief plus `Root: <root>`. `Domain:` and `Seam:` stay
    repo-relative, and each resolves under `Root:`.
+
+The dispatcher never changes directory into a worktree. In the main conversation a `cd` that
+ends inside the working directories carries to the next Bash call, so `cd <root> && …` moves the
+session into the worktree. Every later command that finds the repo from the working directory,
+such as `changeset-write.mjs`, then writes there, where the write lands in the phase patch or
+is deleted by `remove`. Reach a worktree with `pnpm -C <root>`, `git -C <root>`, or an absolute
+path.
 
 ## The orchestrator in a worktree
 

@@ -312,7 +312,8 @@ const houseConfig = {
     filterFlag: '--filter',
     runScriptPrefix: ['run'],
     commands: ['check', 'test'],
-    rootCommands: ['verify'],
+    // `test:scripts` holds the `node --test` suites no package's `test` script reaches.
+    rootCommands: ['verify', 'test:scripts'],
   },
   lintableExtensions: [
     'ts',

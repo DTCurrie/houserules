@@ -297,6 +297,7 @@ describe('renderComparison on an old document beside a new one', () => {
       key === 'cacheWrite1h' ||
       key === 'stopHooks' ||
       key === 'toolResultSizes' ||
+      key === 'headlessSessions' ||
       key === 'artifacts'
         ? undefined
         : value,
@@ -367,6 +368,11 @@ describe('renderComparison on an old document beside a new one', () => {
       'cache write (1-hour)',
       '-',
       '500,000',
+    ]);
+    expect(cells(lines, 'headless sessions')).toEqual([
+      'headless sessions',
+      '-',
+      '0',
     ]);
     expect(cells(lines, 'stop runs')).toEqual(['stop runs', '-', '4']);
     expect(cells(lines, 'stop p95 ms (per Stop)')).toEqual([

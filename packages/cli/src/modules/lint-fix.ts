@@ -113,7 +113,7 @@ function advisePassPathsOff(ctx: Ctx, targets: readonly Target[]): Action[] {
   return [
     {
       kind: 'advise',
-      text: `fix.passPaths stays off, so a Stop fixes nothing. ${names} ${verb} not take paths. Add scripts that take paths, such as eslint --fix and prettier --write, name them in fixCommands, and set passPaths to true in the fix block of .claude/houserules.config.json.`,
+      text: `fix.passPaths stays off, so a Stop fixes nothing. ${names} ${verb} not take paths. Add scripts that take paths, such as eslint --fix and prettier --write, name them in fixCommands, and set passPaths to true in the fix block of .claude/houserules.config.json. If a named script already takes paths, list its name in fix.pathTakingCommands.`,
       module: id,
     },
   ];

@@ -388,7 +388,7 @@ Three gather scripts write JSON whose shape lives in the script, not in a key li
 them reads this file at run time, and nothing checks their output against it. Each script's header
 comment states its shape, and a change to that shape bumps the version string in the script.
 
-- `waste-audit@7`, printed on stdout by `waste-audit.ts`. `unpricedModels` lists each model the
+- `waste-audit@8`, printed on stdout by `waste-audit.ts`. `unpricedModels` lists each model the
   report command's price table does not know. Requests from those models count as zero cost, so a
   non-empty list means the cost totals are understated. A request's span starts at the latest
   `api-request` record after its latest user record, or at that user record when none follows it.
@@ -431,13 +431,24 @@ comment states its shape, and a change to that shape bumps the version string in
   `entrypoints[]` key, after `unpricedModels` and before `bashWall`, holds one
   `{ entrypoint, sessions, calls, wallSeconds, costUsd }` row per entrypoint of the main
   transcripts, `null` for a transcript that records none, sorted by sessions descending. Subagent
-  transcripts are in no row.
+  transcripts are in no row. Version 8 adds `discountedSeconds` to each `bashWall` `families[]`
+  and `slowest[]` row, and `discountedMedianSeconds` and `discountedP90Seconds` to each family.
+  They sit beside the raw figures, which are unchanged. A discounted call counts no more than the
+  smaller of its timeout and its keepalive cap, since wall time past that limit is read as a
+  suspended host. The timeout is the call's `input.timeout`, or else its result's
+  `timedOutAfterMs`. The cap is the sleep the command text asks for. Version 8 also narrows the
+  file edits that end a `rerun-unchanged` run: `sed` needs `-i` among its own words, and a
+  redirect to `/tmp`, `/private/tmp`, `/dev`, or `$TMPDIR`, or a `=>`, is not an edit.
 - `doc-conformance@1`, written to `--json` by `doc-conformance.ts`.
-- `wait-timeline@3`, written to `--json` by `wait-timeline.ts`. Each `waits[]` element keeps
+- `wait-timeline@4`, written to `--json` by `wait-timeline.ts`. Each `waits[]` element keeps
   `endedBy`, the event that ended the wait, beside `awaited`, the event the waiter was blocked on.
   The two differ only when the waiter's own timer ended a wait while it was still owed something.
   `charge` is `runtime` when `endedBy` is an `interim` label and `wait` otherwise. A keepalive is a
   command `keepalive.ts` accepts, a bare `sleep` or the bounded wait loop. Run in the background,
   it ends a wait as `keepalive <task>`, and run in the foreground, as `sleep`. Version 3 labels a
   task notification whose `task-type` is `artifact-auto-react` as `user`. A person commented on an
-  artifact to cause it, so the wait it ends was on the user. Version 2 labeled it `notice`.
+  artifact to cause it, so the wait it ends was on the user. Version 2 labeled it `notice`. Version 4 adds
+  `discountedSeconds` beside `seconds`, and a `discounted` column to the table. It is `seconds`
+  minus the time a `sleep` wait's command ran past its timeout or keepalive cap, or the time a
+  `keepalive <task>` wait's command took past its cap from launch to notification. It is never
+  below 0.

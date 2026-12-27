@@ -183,6 +183,31 @@ describe('parseHouseConfig', () => {
     }
   });
 
+  describe('fix.pathTakingCommands', () => {
+    const fix = {
+      runner: 'pnpm',
+      filterFlag: '',
+      runScriptPrefix: ['run'],
+      commands: ['lint:md'],
+    };
+
+    it('accepts a list of script names', () => {
+      const config = {
+        ...minimalConfig,
+        fix: { ...fix, pathTakingCommands: ['lint:md'] },
+      };
+      expect(parseHouseConfig(JSON.stringify(config))).toEqual(config);
+    });
+
+    it('rejects an empty script name', () => {
+      const raw = JSON.stringify({
+        ...minimalConfig,
+        fix: { ...fix, pathTakingCommands: [''] },
+      });
+      expect(() => parseHouseConfig(raw)).toThrow('pathTakingCommands');
+    });
+  });
+
   describe('verify.timeoutMs', () => {
     const runner = {
       runner: 'pnpm',

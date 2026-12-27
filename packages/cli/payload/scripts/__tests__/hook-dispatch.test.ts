@@ -962,12 +962,42 @@ describe('hook-dispatch.mjs run log', () => {
         'event',
         'exitCode',
         'hasOutput',
+        'outcome',
         'script',
       ]);
       expect(line['event']).toBe('Stop');
       expect(new Date(line['at'] as string).toISOString()).toBe(line['at']);
       expect(line['durationMilliseconds']).toBeGreaterThanOrEqual(0);
     }
+  });
+
+  it('records the session, script, and outcome of a run that exits beside one that times out', () => {
+    const root = useStagedRepo();
+    writeHook(root, 'quick.mjs', exitingHook(0));
+    writeHook(root, 'hang.mjs', 'setTimeout(() => {}, 60000);');
+    writeWiring(root, {
+      Stop: [{ script: 'quick.mjs' }, { script: 'hang.mjs', timeout: 1 }],
+    });
+
+    dispatch(
+      root,
+      JSON.stringify({ hook_event_name: 'Stop', session_id: 'sess-42' }),
+      { projectDir: root },
+    );
+
+    const lines = logLines(root);
+    expect(
+      lines.map((line) => [
+        line['sessionId'],
+        line['script'],
+        line['outcome'],
+        line['exitCode'],
+      ]),
+    ).toEqual([
+      ['sess-42', 'quick.mjs', 'exited', 0],
+      ['sess-42', 'hang.mjs', 'timeout', null],
+    ]);
+    expect(lines[1]?.['durationMilliseconds']).toBeGreaterThanOrEqual(1000);
   });
 
   it('records exit 2 with output for a script that prints and refuses', () => {
@@ -1001,6 +1031,7 @@ describe('hook-dispatch.mjs run log', () => {
 
     expect(logLines(root)[0]).toMatchObject({
       script: 'gone.mjs',
+      outcome: 'missing',
       exitCode: null,
       hasOutput: false,
     });

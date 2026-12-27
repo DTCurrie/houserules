@@ -67,6 +67,7 @@ interface FullDocumentOptions {
   name?: string;
   reportCli?: string | null;
   range?: boolean;
+  rangeSuffix?: string;
   extraFence?: readonly string[];
   extraSections?: readonly string[];
 }
@@ -159,6 +160,7 @@ function fullDocument({
   name = 'widgets',
   reportCli = '- **Report produced by CLI:** 0.15.0 (temporary install)',
   range = true,
+  rangeSuffix = '',
   extraFence = [],
   extraSections = [],
 }: FullDocumentOptions): string {
@@ -185,7 +187,9 @@ function fullDocument({
     '',
     `=== houserules report — ~/Projects/${name} ===`,
     '',
-    ...(range ? ['sessions: 1, from 2026-11-19 to 2026-11-19'] : []),
+    ...(range
+      ? [`sessions: 1, from 2026-11-19 to 2026-11-19${rangeSuffix}`]
+      : []),
     '1 session(s):',
     ...SESSION_LINES,
     '',
@@ -554,6 +558,12 @@ describe('parse-usage-report, friction zsh errors', () => {
 describe('parse-usage-report, render label', () => {
   it('labels a project with a range line "current"', () => {
     assert.equal(parse(fullDocument({})).projects[0].render, 'current');
+  });
+
+  it('labels a project whose range line ends in a headless count "current"', () => {
+    const parsed = parse(fullDocument({ rangeSuffix: ', 1 headless' }));
+
+    assert.equal(parsed.projects[0].render, 'current');
   });
 
   it('labels a range-less project with the CLI version it states', () => {

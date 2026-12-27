@@ -32,7 +32,10 @@ import { renderResidentContext } from './report/resident-context.js';
 import { renderSkillAdoption } from './report/skill-adoption.js';
 import { renderSkillOutcomes } from './report/skill-outcomes.js';
 import { renderTokenUsage } from './report/token-usage.js';
-import { readCorpus } from './report/transcript-events.js';
+import {
+  countHeadlessSessions,
+  readCorpus,
+} from './report/transcript-events.js';
 
 const SINCE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -85,7 +88,7 @@ export async function report(dir: string, flags: Flags): Promise<number> {
   }
   if (corpus.firstTs !== undefined && corpus.lastTs !== undefined) {
     say(
-      `sessions: ${corpus.files.length}, from ${isoDay(corpus.firstTs)} to ${isoDay(corpus.lastTs)}`,
+      `sessions: ${corpus.files.length}, from ${isoDay(corpus.firstTs)} to ${isoDay(corpus.lastTs)}, ${countHeadlessSessions(corpus)} headless`,
     );
     for (const line of windowWarnings(
       corpus.firstTs,

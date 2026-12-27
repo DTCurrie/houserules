@@ -15,7 +15,7 @@ import {
   writeManifest,
 } from '#test/installed-tree';
 import { recordedCalls, stubRunner } from '#test/runner-stub';
-import { makeAnswers, makeCtx } from '#test/ctx-builder';
+import { makeAnswers, makeCtx, makeTarget } from '#test/ctx-builder';
 import { defaultEnabled, plan } from '../lint-fix.js';
 
 function planWith(onSubagentStop?: boolean) {
@@ -442,6 +442,42 @@ describe('passPaths default: the change', () => {
       'prettier --write',
     ])
       expect(advises[0]?.text).toContain(token);
+  });
+
+  it('offers fix.pathTakingCommands as the second remedy', () => {
+    const advises = newInstallAdvises({
+      'lint:fix': 'markdownlint-cli2 --fix',
+      format: 'prettier --write',
+    });
+    expect(advises).toHaveLength(1);
+    expect(advises[0]?.text).toContain('fix.pathTakingCommands');
+  });
+
+  it('plans the same actions when an existing install declares a script the built-in check accepts', () => {
+    function buildExistingInstallPlan(pathTakingCommands?: string[]) {
+      const ctx = makeCtx({
+        rootPkg: { name: 'my-repo', scripts: { 'lint:fix': 'eslint --fix' } },
+        targets: [makeTarget({ fixCommands: ['lint:fix'] })],
+      });
+      ctx.claude.houseConfig = {
+        version: 2,
+        packageManager: 'pnpm',
+        targets: [],
+        fix: {
+          runner: 'pnpm',
+          filterFlag: '',
+          runScriptPrefix: ['run'],
+          commands: ['lint:fix'],
+          passPaths: true,
+          pathTakingCommands,
+        },
+      };
+      return plan(ctx, makeAnswers({ targets: ctx.targets }));
+    }
+
+    expect(buildExistingInstallPlan(['lint:fix'])).toEqual(
+      buildExistingInstallPlan(),
+    );
   });
 
   it('advises once, naming only format, for mixed scripts', () => {

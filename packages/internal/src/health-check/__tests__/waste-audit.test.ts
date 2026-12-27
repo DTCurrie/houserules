@@ -36,6 +36,9 @@ const keepaliveLine = readFileSync(
   .split('\n')
   .find((line) => line.startsWith('i=0; while'));
 
+const keepaliveLoop =
+  'i=0; while [ "$i" -lt 54 ]; do sleep 5; i=$((i+1)); done';
+
 type Json = Record<string, unknown>;
 type KindEntry = WasteAuditDocument['kinds'][number];
 type Measure = (
@@ -412,6 +415,70 @@ describe('rerun-unchanged', () => {
       'rerun-unchanged',
     );
     assert.equal(found.count, 1);
+  });
+
+  const bashReads = {
+    'a sed -n read followed by a later token holding -…i…': [
+      "sed -n '1,5p' a.ts | grep -i x",
+      "sed -n '1,5p' packages/plugin-testing/README.md",
+      "sed -n '1,5p' a.ts\ngrep -i x a.ts",
+    ],
+    'a redirect to a path under /tmp': [
+      'ls > /tmp/out.txt',
+      'ls >> /private/tmp/claude/out.txt',
+      'ls > "/tmp/out.txt"',
+    ],
+    'a quoted => that is no redirect': [
+      "grep -n '=>' a.ts",
+      'grep -n "(x) => x" a.ts',
+    ],
+  };
+  for (const [label, commands] of Object.entries(bashReads))
+    it(`still matches a rerun after ${label}`, () => {
+      const counts = commands.map(
+        (command) =>
+          episodes(
+            transcript('hi', [
+              step(pnpmTest),
+              step(call('Bash', { command })),
+              step(pnpmTest),
+            ]),
+            'rerun-unchanged',
+          ).count,
+      );
+
+      assert.deepEqual(
+        counts,
+        commands.map(() => 1),
+      );
+    });
+
+  it('rejects a rerun after sed -i on a repo file or a redirect into a repo path', () => {
+    const commands = [
+      "sed -i 's/a/b/' packages/cli/src/plan.ts",
+      "sed -n -i '1,5p' src/a.ts",
+      "sed -e 's/a;b/c/' -i src/a.ts",
+      "sed 's/a/b/' --in-place src/a.ts",
+      'echo x > packages/internal/out.txt',
+      'echo x >> ./tmp/out.txt',
+    ];
+
+    const counts = commands.map(
+      (command) =>
+        episodes(
+          transcript('hi', [
+            step(pnpmTest),
+            step(call('Bash', { command })),
+            step(pnpmTest),
+          ]),
+          'rerun-unchanged',
+        ).count,
+    );
+
+    assert.deepEqual(
+      counts,
+      commands.map(() => 0),
+    );
   });
 
   it('rejects a repeated command that is not a check', () => {
@@ -1807,7 +1874,7 @@ describe('classify with rules off', () => {
 });
 
 describe('cli', () => {
-  it('prints waste-audit@7 with every kind, and exits 2 with no input', () => {
+  it('prints waste-audit@8 with every kind, and exits 2 with no input', () => {
     const dir = mkdtempSync(join(tmpdir(), 'waste-audit-'));
     const file = join(dir, 'session.jsonl');
     writeFileSync(
@@ -1830,7 +1897,7 @@ describe('cli', () => {
     });
     assert.equal(run.status, 0);
     const parsed = parseAudit(run.stdout);
-    assert.equal(parsed.schema, 'waste-audit@7');
+    assert.equal(parsed.schema, 'waste-audit@8');
     assert.equal(parsed.sessions, 1);
     assert.deepEqual(
       parsed.kinds.map((entry) => entry.kind),
@@ -1888,6 +1955,9 @@ describe('cli', () => {
       seconds: 120,
       medianSeconds: 120,
       p90Seconds: 120,
+      discountedSeconds: 120,
+      discountedMedianSeconds: 120,
+      discountedP90Seconds: 120,
     });
     assert.deepEqual(parsed.bashWall.slowest[0], {
       family: 'pnpm build',
@@ -1896,7 +1966,152 @@ describe('cli', () => {
       session: 'abc-session',
       startedAt: '2026-11-20T00:00:01.000Z',
       isSubagent: false,
+      discountedSeconds: 120,
     });
+  });
+
+  const suspensions = [
+    {
+      name: 'a sleep loop capped at 270 s that spans 2,094 s',
+      input: { command: keepaliveLoop, timeout: 3_000_000 },
+      toolUseResult: {},
+      seconds: 2094,
+      discountedSeconds: 270,
+    },
+    {
+      name: 'a command that outlasts its input.timeout',
+      input: { command: 'grep -rn x src', timeout: 120_000 },
+      toolUseResult: {},
+      seconds: 972,
+      discountedSeconds: 120,
+    },
+    {
+      name: 'a command that outlasts the timeout only its result records',
+      input: { command: 'make' },
+      toolUseResult: { timedOutAfterMs: 600_000 },
+      seconds: 4978.3,
+      discountedSeconds: 600,
+    },
+    {
+      name: 'a command with no recorded timeout and no sleep cap',
+      input: { command: 'make' },
+      toolUseResult: {},
+      seconds: 387,
+      discountedSeconds: 387,
+    },
+    {
+      name: 'a sleep loop that ends under its cap',
+      input: { command: keepaliveLoop },
+      toolUseResult: {},
+      seconds: 45,
+      discountedSeconds: 45,
+    },
+  ];
+  for (const suspension of suspensions)
+    it(`reports raw and discounted bashWall seconds for ${suspension.name}`, () => {
+      const file = join(
+        mkdtempSync(join(tmpdir(), 'waste-audit-')),
+        'session.jsonl',
+      );
+      const use = {
+        type: 'tool_use',
+        id: 'toolu_long',
+        name: 'Bash',
+        input: suspension.input,
+      };
+      const result = userRecord(1 + suspension.seconds, [
+        { type: 'tool_result', tool_use_id: 'toolu_long', content: 'ok' },
+      ]);
+      writeFileSync(
+        file,
+        toText([
+          userRecord(0, 'hi'),
+          assistantRecord(1, 'msg_long', [use], USAGE),
+          { ...result, toolUseResult: suspension.toolUseResult },
+        ]),
+      );
+
+      const run = spawnSync(process.execPath, [SCRIPT, file], {
+        encoding: 'utf8',
+      });
+
+      assert.equal(run.status, 0, run.stderr);
+      const wall = parseAudit(run.stdout).bashWall;
+      assert.deepEqual(
+        [wall.families[0], wall.slowest[0]].map((row) => [
+          row?.seconds,
+          row?.discountedSeconds,
+        ]),
+        [
+          [suspension.seconds, suspension.discountedSeconds],
+          [suspension.seconds, suspension.discountedSeconds],
+        ],
+      );
+    });
+
+  it('discounts one call of a family and keeps the raw slowest order', () => {
+    const file = join(
+      mkdtempSync(join(tmpdir(), 'waste-audit-')),
+      'session.jsonl',
+    );
+    const calls = [
+      { id: 'toolu_awake', timeout: 600_000, start: 1, end: 301 },
+      { id: 'toolu_asleep', timeout: 60_000, start: 400, end: 1400 },
+      { id: 'toolu_short', timeout: 60_000, start: 1500, end: 1510 },
+    ];
+    writeFileSync(
+      file,
+      toText(
+        calls.flatMap(({ id, timeout, start, end }) => [
+          assistantRecord(
+            start,
+            id,
+            [
+              {
+                type: 'tool_use',
+                id,
+                name: 'Bash',
+                input: { command: 'make', timeout },
+              },
+            ],
+            USAGE,
+          ),
+          userRecord(end, [
+            { type: 'tool_result', tool_use_id: id, content: 'ok' },
+          ]),
+        ]),
+      ),
+    );
+
+    const run = spawnSync(process.execPath, [SCRIPT, file], {
+      encoding: 'utf8',
+    });
+
+    const wall = parseAudit(run.stdout).bashWall;
+    assert.deepEqual(wall.families[0], {
+      family: 'make',
+      calls: 3,
+      subagentCalls: 0,
+      unscopedCalls: 0,
+      seconds: 1310,
+      medianSeconds: 300,
+      p90Seconds: 1000,
+      discountedSeconds: 370,
+      discountedMedianSeconds: 60,
+      discountedP90Seconds: 300,
+    });
+    assert.deepEqual(
+      wall.slowest.map((row) => [
+        row.session,
+        row.seconds,
+        row.discountedSeconds,
+      ]),
+      [
+        ['session', 1000, 60],
+        ['session', 300, 300],
+        ['session', 10, 10],
+      ],
+    );
   });
 
   it('tags a subagent call with its parent session in bashWall', () => {

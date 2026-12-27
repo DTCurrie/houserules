@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Prints one row per wait in a session's transcripts: session, waiter, awaited event, start, end,
- * seconds, other-work, and charge.
+ * seconds, discounted seconds, other-work, and charge.
  *
  * Usage: node wait-timeline.ts [--sessions <sessions.txt>] [--min-seconds <n>] [--json <out>] [<main.jsonl>...]
  *
@@ -10,7 +10,7 @@
  * the paths from a baseline `sessions.txt`, the first tab-separated field of each line that is not
  * a `#` comment, and keeps the main transcripts. `--min-seconds` drops waits shorter than n
  * seconds, 30 by default. `--json` also writes
- * `{ "schema": "wait-timeline@3", "waits": [{ "session", "waiter", "awaited", "start", "end", "seconds", "otherWork", "endedBy", "charge" }] }`.
+ * `{ "schema": "wait-timeline@4", "waits": [{ "session", "waiter", "awaited", "start", "end", "seconds", "discountedSeconds", "otherWork", "endedBy", "charge" }] }`.
  * Rows are sorted by session, then start.
  *
  * Definitions. A party is one transcript, `main` or a subagent named by its agent id. Its own
@@ -58,18 +58,25 @@
  * between. Interim notices, keepalive completions, and harness nudges are not actionable. Every
  * other wait is `no`.
  *
+ * `seconds` is the raw span. `discountedSeconds` is that span minus the time a suspended host is
+ * read to have added, never below 0, and equal to `seconds` with no such time. A wait ended as
+ * `sleep` drops the time its command ran past the limit `suspension.ts` gives. A wait ended as
+ * `keepalive <task>` drops the time from launch to notification past the command's keepalive cap.
+ * No other wait is discounted. `--min-seconds` filters on `seconds`.
+ *
  * Charge is `runtime` when `endedBy` is an `interim` label, since those seconds are the awaited
  * worker's own runtime, and `wait` otherwise.
  *
  * Exit codes: 0 printed, 2 bad usage. Reads transcripts only, writes `--json` only. Node builtins
- * only.
+ * and the sibling `compaction.ts`, `keepalive.ts`, and `suspension.ts` only.
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { isCompactionRecord } from './compaction.ts';
-import { isKeepaliveCommand } from './keepalive.ts';
+import { isKeepaliveCommand, computeKeepaliveCapSeconds } from './keepalive.ts';
+import { computeForegroundLimitSeconds } from './suspension.ts';
 
-const SCHEMA_VERSION = 'wait-timeline@3';
+const SCHEMA_VERSION = 'wait-timeline@4';
 const DEFAULT_MIN_SECONDS = 30;
 const OTHER_WORK_SLACK_SECONDS = 5;
 /**
@@ -105,6 +112,7 @@ const USAGE =
 
 interface ToolInput {
   command?: unknown;
+  timeout?: unknown;
   to?: string;
   run_in_background?: unknown;
 }
@@ -175,6 +183,7 @@ interface Wait {
   start: string;
   end: string;
   seconds: number;
+  discountedSeconds: number;
   otherWork: 'yes' | 'no';
   endedBy: string;
   charge: 'runtime' | 'wait';
@@ -195,7 +204,14 @@ type Emit = (
   endedBy: string,
   pending: WaitInput[],
   waking: WaitInput | null,
+  suspendedMilliseconds: number,
 ) => void;
+
+/** A background command's start, which its completion notification is measured from. */
+interface Launch {
+  at: number;
+  command: string;
+}
 
 interface OwedTracker {
   started: (
@@ -392,15 +408,20 @@ function roundToTenths(milliseconds: number): number {
  */
 function indexCommandsAndSends(timed: TimedRecord[]): {
   commands: Map<string, string>;
+  launches: Map<string, Launch>;
   sends: Send[];
 } {
   const commands = new Map<string, string>();
+  const startedAt = new Map<string, number>();
+  const launches = new Map<string, Launch>();
   const sends: Send[] = [];
   for (const record of timed) {
     for (const block of contentBlocks(record)) {
       if (record.type === 'assistant' && block.type === 'tool_use') {
-        if (block.name === 'Bash' && block.id !== undefined)
+        if (block.name === 'Bash' && block.id !== undefined) {
           commands.set(block.id, String(block.input?.command ?? ''));
+          startedAt.set(block.id, Date.parse(record.timestamp));
+        }
         if (block.name === 'SendMessage' && block.input?.to) {
           sends.push({ at: Date.parse(record.timestamp), to: block.input.to });
         }
@@ -415,10 +436,17 @@ function indexCommandsAndSends(timed: TimedRecord[]): {
         result?.tool_use_id === undefined
           ? undefined
           : commands.get(result.tool_use_id);
-      if (command !== undefined) commands.set(taskId, command);
+      if (command !== undefined) {
+        commands.set(taskId, command);
+        // `command` was found by the result's tool_use id, whose start was set beside it.
+        launches.set(taskId, {
+          at: startedAt.get(result!.tool_use_id!)!,
+          command,
+        });
+      }
     }
   }
-  return { commands, sends };
+  return { commands, launches, sends };
 }
 
 function collectInputs(
@@ -541,7 +569,7 @@ function makeEmitter({
   owed: OwedTracker;
   isActionable: (input: WaitInput) => boolean;
 }): Emit {
-  return (start, end, endedBy, pending, waking) => {
+  return (start, end, endedBy, pending, waking, suspendedMilliseconds) => {
     if (end < start) return;
     const hasOtherWork = pending.some(
       (input) =>
@@ -559,6 +587,9 @@ function makeEmitter({
       start: new Date(start).toISOString(),
       end: new Date(end).toISOString(),
       seconds: roundToTenths(end - start),
+      discountedSeconds: roundToTenths(
+        Math.max(0, end - start - suspendedMilliseconds),
+      ),
       otherWork: hasOtherWork ? 'yes' : 'no',
       endedBy,
       charge: endedBy.startsWith(INTERIM_PREFIX) ? 'runtime' : 'wait',
@@ -602,9 +633,30 @@ function settleToolResults(
     if (call.block.name === TURN_ENDING_TOOL) endsTurn = true;
     owed.started(call.block, record.toolUseResult);
     const endedBy = blockingLabel(call.block, record);
-    if (endedBy) emit(call.at, at, endedBy, pending, null);
+    if (!endedBy) continue;
+    const suspendedMilliseconds =
+      endedBy === TIMER.sleep
+        ? computeMillisecondsPast(
+            at - call.at,
+            computeForegroundLimitSeconds({
+              command: call.block.input?.command,
+              timeout: call.block.input?.timeout,
+              toolUseResult: record.toolUseResult,
+            }),
+          )
+        : 0;
+    emit(call.at, at, endedBy, pending, null, suspendedMilliseconds);
   }
   return endsTurn;
+}
+
+/** The part of a span that lies past `limitSeconds`, 0 when there is no limit. */
+function computeMillisecondsPast(
+  spanMilliseconds: number,
+  limitSeconds: number | undefined,
+): number {
+  if (limitSeconds === undefined) return 0;
+  return Math.max(0, spanMilliseconds - limitSeconds * MILLISECONDS_PER_SECOND);
 }
 
 /** Emits the wait that ended when the assistant answered the inputs queued since the last activity. */
@@ -612,10 +664,28 @@ function emitWakingWait(
   lastActivity: number | null,
   pending: WaitInput[],
   emit: Emit,
+  launches: ReadonlyMap<string, Launch>,
 ): void {
   if (pending.length === 0 || lastActivity === null) return;
   const waking = pending[pending.length - 1]!;
-  emit(lastActivity, waking.at, label(waking), pending, waking);
+  const launch =
+    waking.kind === TIMER.keepalive && waking.subject !== null
+      ? launches.get(waking.subject)
+      : undefined;
+  const suspendedMilliseconds = launch
+    ? computeMillisecondsPast(
+        waking.at - launch.at,
+        computeKeepaliveCapSeconds(launch.command),
+      )
+    : 0;
+  emit(
+    lastActivity,
+    waking.at,
+    label(waking),
+    pending,
+    waking,
+    suspendedMilliseconds,
+  );
 }
 
 function isActivitySystemRecord(record: TimedRecord): boolean {
@@ -634,6 +704,7 @@ function walkRecords(
   inputs: WaitInput[],
   owed: OwedTracker,
   emit: Emit,
+  launches: ReadonlyMap<string, Launch>,
 ): void {
   const outstanding = new Map<string | undefined, OutstandingCall>();
   const inputByRecord = new Map(inputs.map((input) => [input.record, input]));
@@ -643,7 +714,9 @@ function walkRecords(
     const at = Date.parse(record.timestamp);
     if (Number.isNaN(at) || isCompactionRecord(record)) continue;
     if (record.type === 'assistant') {
-      if (outstanding.size === 0) emitWakingWait(lastActivity, pending, emit);
+      if (outstanding.size === 0) {
+        emitWakingWait(lastActivity, pending, emit, launches);
+      }
       recordToolUses(record, at, outstanding, owed);
       lastActivity = at;
       pending = [];
@@ -679,7 +752,7 @@ function waitsOf(
   waiter: string,
 ): Wait[] {
   const timed = records.filter(isTimed);
-  const { commands, sends } = indexCommandsAndSends(timed);
+  const { commands, launches, sends } = indexCommandsAndSends(timed);
   const inputs = collectInputs(timed, waiter === MAIN_PARTY, commands);
   const isMessageOwed = makeMessageOwedCheck(sends, inputs);
   const owed = createOwedTracker(isMessageOwed);
@@ -691,7 +764,7 @@ function waitsOf(
     owed,
     isActionable: makeActionableCheck(isMessageOwed),
   });
-  walkRecords(timed, inputs, owed, emit);
+  walkRecords(timed, inputs, owed, emit, launches);
   return waits;
 }
 
@@ -802,6 +875,7 @@ function formatTable(waits: Wait[]): string {
     'start',
     'end',
     'seconds',
+    'discounted',
     'other-work',
     'charge',
   ];
@@ -812,6 +886,7 @@ function formatTable(waits: Wait[]): string {
     wait.start,
     wait.end,
     wait.seconds.toFixed(1),
+    wait.discountedSeconds.toFixed(1),
     wait.otherWork,
     wait.charge,
   ]);

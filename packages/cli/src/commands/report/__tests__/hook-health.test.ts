@@ -119,13 +119,15 @@ function run(
     durationMilliseconds: number;
     exitCode?: number | null;
     hasOutput?: boolean;
+    outcome?: string;
   },
 ): string {
   return JSON.stringify({
     at,
     event,
     script,
-    exitCode: fields.exitCode ?? 0,
+    outcome: fields.outcome,
+    exitCode: fields.exitCode === undefined ? 0 : fields.exitCode,
     hasOutput: fields.hasOutput ?? false,
     durationMilliseconds: fields.durationMilliseconds,
   });
@@ -794,6 +796,14 @@ describe('computeHookHealth from the dispatcher run log', () => {
     const report = computeHookHealth(windowedCorpus(), root);
 
     expect(report.runLog).toEqual({
+      stopScripts: [
+        {
+          script: 'changeset-check.mjs',
+          runs: 5,
+          medianMilliseconds: 300,
+          p95Milliseconds: 3000,
+        },
+      ],
       stopPaths: [
         {
           script: 'changeset-check.mjs',
@@ -863,6 +873,88 @@ describe('computeHookHealth from the dispatcher run log', () => {
     expect(renderHookHealth(report).join('\n')).not.toContain(
       'Stop hook paths:',
     );
+  });
+});
+
+describe('Stop hook scripts from the dispatcher run log', () => {
+  const root = rootWithLogs(
+    [
+      ...[900, 100, 500, 300].map((ms, index) =>
+        run(`2026-11-02T10:0${index}:00.000Z`, 'format.mjs', 'Stop', {
+          outcome: 'exited',
+          durationMilliseconds: ms,
+        }),
+      ),
+      run('2026-11-02T10:05:00.000Z', 'verify.mjs', 'Stop', {
+        outcome: 'exited',
+        durationMilliseconds: 2000,
+      }),
+      run('2026-11-02T10:06:00.000Z', 'verify.mjs', 'Stop', {
+        outcome: 'timeout',
+        exitCode: null,
+        durationMilliseconds: 120_004.4,
+      }),
+      run('2026-11-02T10:07:00.000Z', 'verify.mjs', 'Stop', {
+        outcome: 'signal',
+        exitCode: null,
+        durationMilliseconds: 7000,
+      }),
+      run('2026-11-02T10:08:00.000Z', 'older.mjs', 'Stop', {
+        exitCode: null,
+        durationMilliseconds: 40,
+      }),
+      run('2026-11-02T10:09:00.000Z', 'guard-read.mjs', 'PreToolUse', {
+        outcome: 'timeout',
+        exitCode: null,
+        durationMilliseconds: 60,
+      }),
+    ],
+    [],
+  );
+  const report = computeHookHealth(windowedCorpus(), root);
+
+  it('counts a timeout only where the outcome says so, and none for a script with no outcomes', () => {
+    expect(report.runLog?.stopScripts).toEqual([
+      {
+        script: 'format.mjs',
+        runs: 4,
+        medianMilliseconds: 300,
+        p95Milliseconds: 900,
+        timeouts: 0,
+      },
+      {
+        script: 'older.mjs',
+        runs: 1,
+        medianMilliseconds: 40,
+        p95Milliseconds: 40,
+      },
+      {
+        script: 'verify.mjs',
+        runs: 3,
+        medianMilliseconds: 7000,
+        p95Milliseconds: 120_004.4,
+        timeouts: 1,
+      },
+    ]);
+  });
+
+  it('renders whole milliseconds, and a dash where timeouts are unknown', () => {
+    const text = renderHookHealth(report).join('\n');
+
+    expect(text).toMatch(/format\.mjs\s+4\s+300\s+900\s+0/);
+    expect(text).toMatch(/verify\.mjs\s+3\s+7000\s+120004\s+1/);
+    expect(text).toMatch(/older\.mjs\s+1\s+40\s+40\s+-/);
+  });
+
+  it('renders a run log exported before the per-script rows existed', () => {
+    const { stopScripts: _dropped, ...olderRunLog } = report.runLog!;
+
+    const text = renderHookHealth({ ...report, runLog: olderRunLog }).join(
+      '\n',
+    );
+
+    expect(text).not.toContain('Stop hook scripts:');
+    expect(text).toContain('Stop hook paths:');
   });
 });
 

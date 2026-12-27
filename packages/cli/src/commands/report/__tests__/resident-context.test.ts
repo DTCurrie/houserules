@@ -218,7 +218,9 @@ describe('renderResidentContext', () => {
     expect(text).toContain('recorded 2 of 3 session(s)');
     expect(text).toContain('not recorded (no session-start attachments)');
     expect(text).toContain('2 (10)');
-    expect(text).toContain('medians (all sessions): total 28 bytes, ~tokens 8');
+    expect(text).toContain(
+      'medians (interactive, 2 session(s)): total 28 bytes, ~tokens 8',
+    );
     expect(text).toContain('Nested CLAUDE.md files load on demand');
   });
 
@@ -253,16 +255,42 @@ describe('entrypoint medians', () => {
         medianEstimatedTokens: 75,
       },
     ]);
-    expect(report.medianResidentBytes).toBe(200);
+    expect(report.medianResidentBytes).toBe(100);
+    expect(report.interactiveSessions).toBe(1);
     const text = renderResidentContext(report).join('\n');
     expect(text).toContain('entrypoint');
     expect(text).toContain('medians (cli, 1 session(s)): total 100 bytes');
     expect(text).toContain('medians (sdk-cli, 1 session(s)): total 300 bytes');
   });
 
+  it('prints no interactive median when every recorded session is headless', () => {
+    const corpus = emptyCorpus(['slug']);
+    ingestTranscript(
+      corpus,
+      'sess-sdk00000.jsonl',
+      JSON.stringify({
+        type: 'user',
+        sessionId: 'sess-sdk00000',
+        entrypoint: 'sdk-cli',
+        attachment: { type: 'prompt_snapshot', systemPrompt: ['x'] },
+      }),
+    );
+
+    const text = renderResidentContext(computeResidentContext(corpus)).join(
+      '\n',
+    );
+
+    expect(text).not.toContain('medians (interactive');
+    expect(text).toContain('medians (sdk-cli, 1 session(s)): total 1 bytes');
+  });
+
   it('renders rows from an older export and groups them as unknown', () => {
     const current = computeResidentContext(entrypointCorpus());
-    const { medianByEntrypoint: _medians, ...currentWithoutMedians } = current;
+    const {
+      medianByEntrypoint: _medians,
+      interactiveSessions: _count,
+      ...currentWithoutMedians
+    } = current;
     const older = {
       ...currentWithoutMedians,
       rows: current.rows.map(({ entrypoint: _drop, ...rest }) => rest),
@@ -270,6 +298,7 @@ describe('entrypoint medians', () => {
 
     const text = renderResidentContext(older).join('\n');
 
+    expect(text).toContain('medians (all sessions): total 100 bytes');
     expect(text).toContain('medians (unknown, 2 session(s)): total 200 bytes');
   });
 });

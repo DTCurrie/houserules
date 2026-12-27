@@ -167,6 +167,7 @@ interface WaitJson {
   start: string;
   end: string;
   seconds: number;
+  discountedSeconds: number;
   otherWork: string;
   endedBy: string;
   charge: string;
@@ -392,14 +393,19 @@ function run(args: string[], root: string) {
 function assertWait(
   actual: WaitJson | undefined,
   context: string,
-  expected: WaitJson,
+  expected: Omit<WaitJson, 'discountedSeconds'>,
 ) {
   assert.ok(actual, context);
   const { seconds, ...rest } = expected;
+  const unchecked = { seconds: undefined, discountedSeconds: undefined };
   assert.deepEqual(
-    { ...actual, seconds: undefined },
-    { ...rest, seconds: undefined },
+    { ...actual, ...unchecked },
+    { ...rest, ...unchecked },
     context,
+  );
+  assert.ok(
+    Math.abs(actual.discountedSeconds - seconds) <= SECONDS_TOLERANCE,
+    `${context}: discountedSeconds ${actual.discountedSeconds} not within ${SECONDS_TOLERANCE} of ${seconds}`,
   );
   assert.ok(
     Math.abs(actual.seconds - seconds) <= SECONDS_TOLERANCE,
@@ -443,7 +449,7 @@ describe('wait-timeline', () => {
     const { root, sessions } = writeFixture();
     const { stdout, json } = run(['--sessions', sessions], root);
 
-    assert.equal(json.schema, 'wait-timeline@3');
+    assert.equal(json.schema, 'wait-timeline@4');
     assert.equal(json.waits.length, 5);
     assertWait(
       json.waits[0],
@@ -525,12 +531,12 @@ describe('wait-timeline', () => {
     assert.equal(lines.length, 6);
     assert.match(
       lines[0] ?? '',
-      /^session\s+waiter\s+awaited\s+start\s+end\s+seconds\s+other-work\s+charge$/,
+      /^session\s+waiter\s+awaited\s+start\s+end\s+seconds\s+discounted\s+other-work\s+charge$/,
     );
     assert.match(
       lines[2] ?? '',
       new RegExp(
-        `^${SESSION}\\s+main\\s+user\\s+2026-11-19T20:18:57.916Z\\s+2026-11-19T20:23:40.208Z\\s+282\\.3\\s+yes\\s+wait$`,
+        `^${SESSION}\\s+main\\s+user\\s+2026-11-19T20:18:57.916Z\\s+2026-11-19T20:23:40.208Z\\s+282\\.3\\s+282\\.3\\s+yes\\s+wait$`,
       ),
     );
   });
@@ -664,7 +670,10 @@ describe('wait-timeline', () => {
         ['user', 'wait'],
       ],
     );
-    assert.match(stdout.split('\n')[0] ?? '', /seconds\s+other-work\s+charge$/);
+    assert.match(
+      stdout.split('\n')[0] ?? '',
+      /seconds\s+discounted\s+other-work\s+charge$/,
+    );
   });
 
   it('reads a wait ended by an artifact comment notification as a wait on the user', () => {
@@ -790,6 +799,95 @@ describe('wait-timeline', () => {
     const { json } = run([mainPath], root);
 
     assert.equal(json.waits[0]?.endedBy, 'background bloop');
+  });
+
+  const foregroundSleeps = [
+    {
+      name: 'a sleep loop capped at 270 s that spans 2,094 s',
+      input: {
+        command: 'i=0; while [ "$i" -lt 54 ]; do sleep 5; i=$((i+1)); done',
+        timeout: 3_000_000,
+      },
+      end: '2026-11-20T10:34:54.000Z',
+      expected: [2094, 270],
+    },
+    {
+      name: 'a sleep that outlasts its own timeout, which is under its cap',
+      input: { command: 'sleep 600', timeout: 120_000 },
+      end: '2026-11-20T10:15:00.000Z',
+      expected: [900, 120],
+    },
+    {
+      name: 'a sleep loop that ends under its cap',
+      input: {
+        command: 'i=0; while [ "$i" -lt 54 ]; do sleep 5; i=$((i+1)); done',
+      },
+      end: '2026-11-20T10:01:40.000Z',
+      expected: [100, 100],
+    },
+    {
+      name: 'a loop whose counter starts above zero',
+      input: {
+        command: 'i=44; while [ "$i" -lt 54 ]; do sleep 6; i=$((i+1)); done',
+      },
+      end: '2026-11-20T10:05:00.000Z',
+      expected: [300, 60],
+    },
+    {
+      name: 'a loop that only a grep ends, which has no cap',
+      input: { command: 'while grep -q RUNNING p.md; do sleep 5; done' },
+      end: '2026-11-20T11:00:00.000Z',
+      expected: [3600, 3600],
+    },
+  ];
+  for (const sleep of foregroundSleeps)
+    it(`reports raw and discounted seconds for ${sleep.name}`, () => {
+      const { root, mainPath } = writeMainFixture([
+        assistantToolUse(
+          '2026-11-20T10:00:00.000Z',
+          'toolu_sleep',
+          'Bash',
+          sleep.input,
+        ),
+        toolResult(sleep.end, 'toolu_sleep'),
+      ]);
+      const { json } = run([mainPath], root);
+
+      assert.deepEqual(
+        json.waits.map((wait) => [wait.seconds, wait.discountedSeconds]),
+        [sleep.expected],
+      );
+    });
+
+  it('discounts a background keepalive wait by the time from launch past its cap', () => {
+    const { root, mainPath } = writeMainFixture([
+      assistantToolUse('2026-11-20T10:00:00.000Z', 'toolu_sleep', 'Bash', {
+        command: 'sleep 270',
+        run_in_background: true,
+      }),
+      toolResult('2026-11-20T10:00:00.500Z', 'toolu_sleep', {
+        backgroundTaskId: 'bsleep',
+      }),
+      assistantText('2026-11-20T10:00:04.000Z'),
+      userInput(
+        '2026-11-20T11:22:58.300Z',
+        { kind: 'task-notification' },
+        notification({
+          'task-id': 'bsleep',
+          'tool-use-id': 'toolu_sleep',
+          status: 'completed',
+          summary: 'Background command "<description>" completed (exit code 0)',
+        }),
+      ),
+      assistantText('2026-11-20T11:23:00.000Z'),
+    ]);
+    const { stdout, json } = run([mainPath], root);
+
+    assert.deepEqual(
+      json.waits.map((wait) => [wait.seconds, wait.discountedSeconds]),
+      [[4974.3, 266]],
+    );
+    assert.match(stdout, /\s4974\.3\s+266\.0\s+no\s+wait$/m);
   });
 
   it('prints no row when every wait is under the threshold', () => {
