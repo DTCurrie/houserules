@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  classifyProject,
   computeSimilarity,
   countZsh,
   formatCounts,
@@ -11,7 +13,55 @@ import {
 const SCRIPT = fileURLToPath(new URL('../study/zsh-count.ts', import.meta.url));
 const ROOT = fileURLToPath(new URL('./fixtures/zsh-count', import.meta.url));
 
+const PROJECT_ROOT = join(ROOT, '-Users-x-houserules');
+const QUOTING_ROOT = join(ROOT, '-Users-x-Projects-radium-sunrise');
+
+describe('classifyProject', () => {
+  for (const [directory, expected] of [
+    ['-Users-x-Projects-radium-sunrise', 'radium-sunrise'],
+    ['-Users-x-houserules', 'houserules'],
+    ['-Users-x-Projects-houserules--claude-worktrees-slice-1', 'houserules'],
+    ['-Users-x-Projects-houserules-site', 'houserules-site'],
+    ['-private-var-T-houserules-ev-abc', 'eval-tmp'],
+  ] as const) {
+    it(`classes ${directory} as ${expected}`, () => {
+      assert.equal(classifyProject(directory), expected);
+    });
+  }
+});
+
 describe('countZsh', () => {
+  it('reads one project directory as the root, subagents and sessions included', () => {
+    const counts = countZsh(PROJECT_ROOT, '2026-12-08');
+
+    assert.deepEqual(counts.total, {
+      calls: 7,
+      phrase: 5,
+      strict: 4,
+      refusal: 1,
+      flag: 2,
+    });
+    assert.deepEqual([...counts.byDay.keys()].sort(), [
+      '2026-12-09 houserules main',
+      '2026-12-10 houserules sub',
+      '2026-12-11 houserules main',
+    ]);
+    assert.equal(counts.outcome.sessionsTouched, 2);
+  });
+
+  it('counts quoted copies of the message as phrase and not strict', () => {
+    const counts = countZsh(QUOTING_ROOT, '2026-11-01');
+
+    assert.deepEqual(counts.total, {
+      calls: 2,
+      phrase: 2,
+      strict: 1,
+      refusal: 0,
+      flag: 0,
+    });
+    assert.equal(counts.outcome.failTokens, 1);
+  });
+
   it('counts phrase, strict, refusal, and flag hits from 2026-12-08 on', () => {
     const counts = countZsh(ROOT, '2026-12-08');
     assert.deepEqual(counts.total, {
@@ -143,6 +193,20 @@ describe('zsh-count script', () => {
       /^total calls 9 phrase 6 strict 5 refusal 1 flag 2$/m,
     );
     assert.doesNotMatch(result.stdout, /\*\.zzz|include=|docs\/|tmp\//);
+  });
+
+  it('accepts one project directory as --root', () => {
+    const result = spawnSync(
+      'node',
+      [SCRIPT, '--root', PROJECT_ROOT, '--since', '2026-12-08'],
+      { encoding: 'utf8' },
+    );
+
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(
+      result.stdout,
+      /^total calls 7 phrase 5 strict 4 refusal 1 flag 2$/m,
+    );
   });
 
   it('exits 2 with a usage line on stderr when a flag is missing', () => {

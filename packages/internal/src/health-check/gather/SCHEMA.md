@@ -43,8 +43,9 @@ no thousands separators.
 
 ## usage
 
-Version `usage@1`. One file per machine, one `projects[]` entry per `###` section of the source
-document, in document order.
+Version `usage@2`. One file per machine, one `projects[]` entry per `###` section of the source
+document, in document order. Version 2 adds `projects[].zshGlobRewrites`. A version 1 file dropped
+that count.
 
 Three renders exist. `current` is the 0.12.x report. `0.4.1` has no `sessions: N, from` line, no
 per-session `main`/`subagents` line or per-model line, a `dead skills` label in place of
@@ -57,7 +58,7 @@ The built-in check, which exits non-zero on a mismatch: per project, `sessions.l
 sessions and a null `totals` when its `summary[]` row reads 0 and 0.
 
 ```keys usage
-schema                                       string        "usage@1"
+schema                                       string        "usage@2"
 source                                       string        the input document's file name, no directory
 date                                         string        YYYY-MM-DD from the document's H1
 machine                                      object|null   the `## Machine context` bullets, null when the section is absent
@@ -151,6 +152,7 @@ projects[].hookHealth[].p50ms                number
 projects[].hookHealth[].p95ms                number
 projects[].hookHealth[].maxms                number
 projects[].bashCalls                         number|null   from "this corpus holds N Bash tool calls"
+projects[].zshGlobRewrites                   number|null   from "Bash guard zsh glob rewrites: N", null when the line is absent
 projects[].crashSignatures[]                 object        one per crash signature line
 projects[].crashSignatures[].count           number
 projects[].crashSignatures[].signature       string        verbatim
@@ -258,10 +260,11 @@ projects[].resident.nested[].rules[].bytes   number
 
 ## agent-ledger
 
-Version `agent-ledger@2`. Version 1 had no `cacheWrite1h` field and weighted every cache write at
+Version `agent-ledger@3`. Version 1 had no `cacheWrite1h` field and weighted every cache write at
 1.25, so a version 1 ledger is on the older basis and its `weightedInput` differs from the report's
 whenever a 1-hour write occurred. Version 2 adds `rows[].tokens.cacheWrite1h` and
-`rows[].series.cacheWrite1h[]`. One file per machine. One `rows[]` entry per chain, where a chain is a
+`rows[].series.cacheWrite1h[]`. Version 3 adds `rows[].entrypoint`, which tells a headless
+`sdk-cli` run from an interactive session. One file per machine. One `rows[]` entry per chain, where a chain is a
 main conversation (one `<session>.jsonl`) or one subagent transcript
 (`<session>/subagents/agent-<id>.jsonl`).
 
@@ -279,7 +282,7 @@ chain, and null when no chain in the session holds that `tool_use`.
 `counted` false.
 
 **String policy.** Every string value in the file is one of: a tool name, a skill name, an agent
-type, a model id, a fixed keyword listed below, the schema version `agent-ledger@2`, a session id prefix, a repo label, a chain id, an
+type, a model id, a fixed keyword listed below, the schema version `agent-ledger@3`, a session id prefix, a repo label, a chain id, an
 ISO-8601 timestamp, or a path under `.claude/rules/`. Map keys follow the same policy. The script
 asserts this before writing and exits non-zero on the first string outside it. No prompt text, no
 file content, no URL, no title, no description, and no path outside `.claude/rules/`.
@@ -289,6 +292,8 @@ file content, no URL, no title, no description, and no path outside `.claude/rul
 - `machine`: a label given on the command line, `local` or `work`.
 - `kind`: `main`, `subagent`.
 - `effort`: `low`, `medium`, `high`, `xhigh`, `max`.
+- `entrypoint`: the first `entrypoint` a main transcript's records carry, when it matches
+  `^[a-z][a-z0-9-]{0,31}$`. `cli` is an interactive session and `sdk-cli` a headless run.
 - Marker `kind`: `report`, `continue`, `ruling`, `artifact`.
 - Report marker `status`: `WAVE_CLOSED`, `DONE`, `NEEDS_RULING`, `BLOCKED`, `PARTIAL`. Read as
   the token after the colon on a line of the form `PHASE <slug>/<N>: <status>`. Only the status
@@ -315,7 +320,7 @@ predates this line, and this line wins.
 turn `i` of the chain in transcript order.
 
 ```keys agent-ledger
-schema                         string        "agent-ledger@2"
+schema                         string        "agent-ledger@3"
 machine                        string        fixed keyword, local | work
 generatedAt                    string        ISO timestamp of the run
 repos[]                        object        one per repo walked
@@ -336,6 +341,7 @@ rows[].parent                  string|null   chain id, see Parent
 rows[].model                   string|null   meta `model`, null for main or when absent
 rows[].pickedEffortModel       string|null   meta `pickedEffortModel`, null when absent
 rows[].effort                  string|null   subagent: the spawning Agent call's `effort` input; main: the transcript's recorded `perTurnEffort`, most turns win; null is unknown; fixed keyword
+rows[].entrypoint              string|null   main: the transcript's first recorded entrypoint; null for a subagent or when none is recorded
 rows[].turns                   number
 rows[].placeholderTurns        number        turns whose usage was excluded
 rows[].turnsByModel{}          number        keys are model ids
@@ -382,7 +388,7 @@ Three gather scripts write JSON whose shape lives in the script, not in a key li
 them reads this file at run time, and nothing checks their output against it. Each script's header
 comment states its shape, and a change to that shape bumps the version string in the script.
 
-- `waste-audit@6`, printed on stdout by `waste-audit.ts`. `unpricedModels` lists each model the
+- `waste-audit@7`, printed on stdout by `waste-audit.ts`. `unpricedModels` lists each model the
   report command's price table does not know. Requests from those models count as zero cost, so a
   non-empty list means the cost totals are understated. A request's span starts at the latest
   `api-request` record after its latest user record, or at that user record when none follows it.
@@ -418,10 +424,20 @@ comment states its shape, and a change to that shape bumps the version string in
   `acceptance-rerun-after-report` too, which gains no directory. A version 5 output counts one
   check run from two directories as a rerun. It also misses a rerun whose two runs name the
   directory differently, such as `cd <root> && <check>` and a bare `<check>` run from `<root>`.
+  Version 7 changes two rules and adds one key. `ask-to-act-gap` skips a main transcript whose
+  entrypoint is `sdk-cli`, since a script wrote its prompt, and a Bash call that edits a file ends
+  the gap. The `small-agent` wall sums the agent's request spans and leaves out the idle time
+  before a resume, so a version 6 `small-agent` wall is not comparable. The new top-level
+  `entrypoints[]` key, after `unpricedModels` and before `bashWall`, holds one
+  `{ entrypoint, sessions, calls, wallSeconds, costUsd }` row per entrypoint of the main
+  transcripts, `null` for a transcript that records none, sorted by sessions descending. Subagent
+  transcripts are in no row.
 - `doc-conformance@1`, written to `--json` by `doc-conformance.ts`.
-- `wait-timeline@2`, written to `--json` by `wait-timeline.ts`. Each `waits[]` element keeps
+- `wait-timeline@3`, written to `--json` by `wait-timeline.ts`. Each `waits[]` element keeps
   `endedBy`, the event that ended the wait, beside `awaited`, the event the waiter was blocked on.
   The two differ only when the waiter's own timer ended a wait while it was still owed something.
   `charge` is `runtime` when `endedBy` is an `interim` label and `wait` otherwise. A keepalive is a
   command `keepalive.ts` accepts, a bare `sleep` or the bounded wait loop. Run in the background,
-  it ends a wait as `keepalive <task>`, and run in the foreground, as `sleep`.
+  it ends a wait as `keepalive <task>`, and run in the foreground, as `sleep`. Version 3 labels a
+  task notification whose `task-type` is `artifact-auto-react` as `user`. A person commented on an
+  artifact to cause it, so the wait it ends was on the user. Version 2 labeled it `notice`.

@@ -1,9 +1,9 @@
 # Gather scripts
 
-Ten scripts and `SCHEMA.md`, with every pass-specific path and label turned into an argument.
+Eleven scripts and `SCHEMA.md`, with every pass-specific path and label turned into an argument.
 Node builtins only, except `waste-audit.ts`, which imports the report command's price table from
-`packages/cli/dist/` and so needs `pnpm build` first. `compaction.ts` and `keepalive.ts` hold the
-record tests `waste-audit.ts` and `wait-timeline.ts` share, and neither runs on its own. Each
+`packages/cli/dist/` and so needs `pnpm build` first. `compaction.ts`, `keepalive.ts`, and `entrypoint.ts`
+hold the record tests the other scripts share, and none of them runs on its own. Each
 script's header comment is its
 invocation contract. A missing required argument prints a usage line and exits 2. Keep `SCHEMA.md`
 beside the scripts, because `parse-usage-report.ts` and `agent-ledger.ts` read their key lists
@@ -25,15 +25,21 @@ that holds the installs:
 8. `node $K/wait-timeline.ts --sessions $W/baseline/sessions.txt --json $W/baseline/wait-timeline.json`
 9. `node $K/doc-conformance.ts --repo <root> --issues $W/baseline/issues.json --before <capture-start> --json $W/baseline/doc-conformance.json`
 
-10. `node $K/../study/usage-study.ts <wall|cost|friction|drift|cuts> --workspace $W --local-now <doc> --local-prev <doc> --work-now <doc> --work-prev <doc> --current-cli <x.y.z>`
+10. `node $K/../study/usage-study.ts <wall|cost|friction|drift|cuts> --workspace $W --local-now <doc> --local-prev <doc> [--work-now <doc> --work-prev <doc>] [--wait-timeline <file>] [--waste-audit <file>] --current-cli <x.y.z>`
     Each `<doc>` is a file name under `$W/imports/`. Run it once per subcommand, after steps 2 to 4
-    and the work report import.
+    and the work report import. A pass with no work document leaves both work flags off. The last
+    two flags name a file under `$W/baseline/`, `wait-timeline.json` and `waste-audit.json` by
+    default.
 11. `node $K/../study/zsh-count.ts --root $P --since <YYYY-MM-DD>`
-    `$P` here is the projects directory of transcripts, such as `~/.claude/projects`. It prints
-    counts only.
+    `$P` here is the projects directory of transcripts, such as `~/.claude/projects`, or one
+    project directory inside it. It prints counts only.
 
 Steps 7 to 9 need none of the earlier steps. `sessions.txt` lists one transcript per line as
-`path<TAB>bytes<TAB>last-write`, with an optional fourth note field and `#` lines as comments.
+`path<TAB>bytes<TAB>last-write<TAB>note<TAB>entrypoint`, with `#` lines as comments. The note and
+the entrypoint may be empty, and a subagent transcript has no entrypoint. `list-sessions.ts` writes
+one: `node $K/list-sessions.ts [--since <YYYY-MM-DD>] [--subagents] <transcripts-dir> > $W/baseline/sessions.txt`.
+An entrypoint of `sdk-cli` marks a headless run, so a pass can read those apart from interactive
+sessions.
 `issues.json` is `gh issue list --json body,labels,number,title` output. `--before` takes the
 capture's start time, so changesets committed during the pass stay out of the history count.
 
@@ -58,11 +64,12 @@ path outside `.claude/rules/`, so its output can leave the machine.
 turns, so it cannot validate a session against a ledger the current `agent-ledger.ts` writes,
 which counts one turn per API request. A pass that copies that script repairs the comparison first.
 
-## Schema bump to `agent-ledger@2`
+## Schema bumps of `agent-ledger`
 
 The ledger weights input the way the report does: 1-hour cache writes at 2, 5-minute writes at
 1.25, reads at 0.1. Version 2 adds `rows[].tokens.cacheWrite1h` and `rows[].series.cacheWrite1h[]`,
 read from `usage.cache_creation.ephemeral_1h_input_tokens`. The ledgers written by the 2026-11-18
 pass are `agent-ledger@1`, on the older basis that weights every cache write at 1.25. Their
-`weightedInput` does not equal a current report's total. `check-agent-ledger.ts` reads an `@1`
-file on that flat basis and an `@2` file on the report's basis.
+`weightedInput` does not equal a current report's total. Version 3 adds `rows[].entrypoint` and
+changes no figure. `check-agent-ledger.ts` reads an `@1` file on that flat basis, and an `@2` or
+`@3` file on the report's basis.

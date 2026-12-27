@@ -47,10 +47,14 @@ a monorepo, or when `.changeset/` already exists.
 
 - **`ledger`** is optional and off by default. It installs `package-changelog.mjs`, which
   writes a per-commit JSONL changelog to `.claude/changelogs/`, plus a template for
-  instantiating an archivist agent per target. It exists for repos that want commit-granular
-  history alongside changesets, not instead of them. `.claude/changelogs/` never collides with
-  the `CHANGELOG.md` that `changeset version` owns, because changesets is still the canonical
-  changelog. See
+  instantiating an archivist agent per target. The archivist runs before the commit, so the
+  entry ships in the commit it describes. The entry stores a generated id, and `show` and `list`
+  derive the hash from git, so an amend, a rebase, or a squash merge cannot make it stale. An
+  entry not yet committed lists as `pending`. When git ignores or does not track the ledger
+  file, `record` takes the hash of an existing commit instead. The module exists for repos that
+  want commit-granular history alongside changesets, not instead of them. `.claude/changelogs/`
+  never collides with the `CHANGELOG.md` that `changeset version` owns, because changesets is
+  still the canonical changelog. See
   [`@houserules/cli`'s README](https://github.com/DTCurrie/houserules/tree/main/packages/cli#readme)
   for why.
 

@@ -55,6 +55,7 @@ interface UsageProject {
   guardReasons: unknown;
   artifactEpisodes: unknown;
   friction?: unknown;
+  zshGlobRewrites?: unknown;
 }
 
 interface ParsedUsage {
@@ -473,6 +474,28 @@ describe('parse-usage-report, sections the parser once dropped', () => {
     assert.equal(parsed.projects[0].installHealth, null);
     assert.deepEqual(parsed.projects[0].guardReasons, []);
     assert.equal(parsed.projects[0].artifactEpisodes, null);
+  });
+});
+
+describe('parse-usage-report, Bash guard zsh glob rewrites', () => {
+  function rewritesOf(extraFence: readonly string[]): unknown {
+    return parse(fullDocument({ extraFence })).projects[0].zshGlobRewrites;
+  }
+
+  it('reads the count from the hook health section', () => {
+    assert.equal(
+      rewritesOf([
+        '',
+        '-- hook health --',
+        '',
+        '  Bash guard zsh glob rewrites: 1,204',
+      ]),
+      1204,
+    );
+  });
+
+  it('reads null for a project without the line', () => {
+    assert.equal(rewritesOf(['', '-- hook health --', '']), null);
   });
 });
 

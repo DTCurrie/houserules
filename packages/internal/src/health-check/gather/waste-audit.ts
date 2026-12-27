@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Classifies the tool calls in Claude Code transcripts into eight waste kinds and prints one
- * `waste-audit@6` JSON object on stdout.
+ * `waste-audit@7` JSON object on stdout.
  *
  * Usage: node waste-audit.ts [--ablate] [--sessions <sessions.txt>] [<transcript.jsonl> ...]
  *
@@ -13,6 +13,9 @@
  * record after its latest user record, or at that user record when no `api-request` with a
  * parseable timestamp follows it, and ends at its last tool_result. Totals cover only requests
  * that carry a tool call.
+ * The `small-agent` wall is the exception: it merges the spans of all the agent's requests, those
+ * with no tool call too, and sums them. A `queued_command` attachment also starts such a span, so
+ * the idle time before a resume is left out.
  * A call belongs to at most one kind. Kinds claim calls in CLAIM_ORDER, most specific first, and
  * an episode keeps only the calls no earlier kind claimed. A subagent transcript's `small-agent`
  * episode stays outside that order, since its calls live in the subagent's own file.
@@ -20,6 +23,9 @@
  * `{ agentType, count, calls, wallSeconds, costUsd }` per distinct agent type, `null` apart,
  * ranked by cost. The type is the `agentType` of the `.meta.json` beside each transcript whose
  * path has a `subagents` segment.
+ * The top-level `entrypoints` key holds one `{ entrypoint, sessions, calls, wallSeconds,
+ * costUsd }` row per entrypoint of the main transcripts, `null` for a transcript that records
+ * none, sorted by sessions descending.
  * The top-level `bashWall` key is built from every Bash call outside the waste kinds, by the
  * same extractor as the report's "Bash wall time" section: per-family seconds and the slowest
  * calls, a subagent's calls under its parent session. `--ablate` leaves it unchanged.
@@ -31,7 +37,7 @@
  *
  * Exit codes: 0 printed, 2 no input. Reads the named files and each subagent transcript's
  * `.meta.json` sibling only, and writes stdout only.
- * Node builtins, `packages/cli/dist/` bash-wall and model-prices, and the sibling `compaction.ts` and `keepalive.ts` only.
+ * Node builtins, `packages/cli/dist/` bash-wall and model-prices, and the sibling `compaction.ts`, `entrypoint.ts`, and `keepalive.ts` only.
  */
 import { readFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
@@ -45,6 +51,7 @@ import {
 } from '../../../../cli/dist/commands/report/bash-wall.js';
 import { lookupModelPrice } from '../../../../cli/dist/commands/report/model-prices.js';
 import { isCompactionRecord } from './compaction.ts';
+import { HEADLESS_ENTRYPOINT, readEntrypoint } from './entrypoint.ts';
 import {
   isKeepaliveCommand,
   splitLeadingCd,
@@ -62,7 +69,7 @@ export const RULE_IDS = [
   'acceptance-claims',
 ];
 
-const SCHEMA_VERSION = 'waste-audit@6';
+const SCHEMA_VERSION = 'waste-audit@7';
 
 const CACHE_WRITE_5M_MULTIPLE = 1.25;
 const CACHE_WRITE_1H_MULTIPLE = 2;
@@ -128,6 +135,23 @@ const WIREIT_RUN_COMMAND =
 /** A Bash command that writes a file: in-place sed or perl, a redirect, tee, mv, cp, or a python or node heredoc that writes. */
 const BASH_EDIT =
   /\bsed\s+(?:\S+\s+)*?-\S*i|\bperl\s+-\S*i|(?<![0-9&>])>>?\s*(?!&|\/dev\/null)[^\s>&]|\btee\b|(?:^|[\s;&|(])(?:mv|cp)\s+\S|\b(?:python3?|node)\b[^\n]*<<-?\s*['"]?\w+['"]?[\s\S]*(?:\.write|write_text|writeFile|appendFile|open\([^)]*['"][wa]\+?['"])/;
+/** A python or node heredoc that writes, matched on the raw command. */
+const HEREDOC_WRITE =
+  /\b(?:python3?|node)\b[^\n]*<<-?\s*['"]?\w+['"]?[\s\S]*(?:\.write|write_text|writeFile|appendFile|open\([^)]*['"][wa]\+?['"])/;
+/** A heredoc and its body. The first capture is the tag, the second the rest of the opening line. */
+const HEREDOC_BODY =
+  /(?<!<)<<(?!<)-?\s*['"]?(\w+)['"]?([^\n]*)\n[\s\S]*?(?:\n\s*\1(?=\n|$)|$)/g;
+/** An escaped character, or a quoted string. */
+const QUOTED = /\\.|'([^']*)'|"((?:\\.|[^"\\])*)"/g;
+/** Quoted text that reads the same unquoted, such as a path. */
+const BARE_WORD = /^[^\s<>|;&()]+$/;
+/** `sed` or `perl` with `-i` among its own leading flags. */
+const IN_PLACE_EDIT =
+  /(?:^|[\s;&|(])(?:sed|perl)(?:\s+-[^\s;&|]+)*?\s+(?:-[Enrszplaw0-9]*i|--in-place)/;
+const REDIRECT_TARGET = /(?<![0-9&>=-])>>?\|?\s*(?!&)([^\s;&|<>()]+)/g;
+const TEE_TARGET = /(?:^|[\s;&|(])tee(?:\s+-\S+)*\s+([^\s;&|<>()]+)/g;
+const MOVE_OR_COPY = /(?:^|[\s;&|(])(?:mv|cp)\s+\S/;
+const SCRATCH_TARGET = /^(?:\/(?:private\/)?tmp\/|\/dev\/|\$\{?TMPDIR\b)/;
 const CHECK_COMMAND =
   /(?:^|[\s&;|(])(?:pnpm|npx|vitest|tsc|eslint|prettier)(?:\s|$)|\bnpm run\b|\bnode --test\b|plan-lint|prose-lint/;
 const MUTATING_BASH =
@@ -146,10 +170,10 @@ const KIND_RULES = {
     "A Bash check command whose directory and normalized text both equal an earlier one's in the same transcript, with a node run-bounded.mjs [flags] -- '<command>' launch, also behind a cd <dir> &&, read as the command it wraps. The text drops a leading cd <dir> &&. The directory is that <dir>, resolved against the record's cwd when relative, or the cwd when there is no cd. The repeat has no Write, Edit, or NotebookEdit call and no non-check Bash call that edits a file (sed -i, perl -i, a > or >> redirect, tee, mv, cp, or a python3 or node heredoc that writes) between them. A call whose result opens with the auto mode classifier's no-verdict text never ran and counts as neither run, and a keepalive launched with run_in_background never counts.",
   'reread-unchanged':
     'A Read of a file_path already Read with the same offset and limit, with no Write, Edit, or NotebookEdit to that path between them. A compaction boundary clears the Read history, and a path matching /tasks/*.output never counts, since a background task rewrites it.',
-  'ask-to-act-gap': `In a main transcript, the calls between a user text message that asks for a change and the first Write, Edit, git commit or push, or gh pr or issue create, edit, or comment after it, when there are at least ${ASK_TO_ACT_MIN_CALLS} of them and no other user text message or compaction arrives first. A compaction summary or continuation message is not an ask.`,
+  'ask-to-act-gap': `In a main transcript, the calls between a user text message that asks for a change and the first Write, Edit, Bash call that edits a file (sed or perl with -i among its leading flags, a > or >> redirect or a tee to a target outside /tmp, /private/tmp, /dev, and $TMPDIR, mv, cp, or a python3 or node heredoc that writes, with heredoc bodies and quoted text not read as commands), git commit or push, or gh pr or issue create, edit, or comment after it, when there are at least ${ASK_TO_ACT_MIN_CALLS} of them and no other user text message or compaction arrives first. A compaction summary or continuation message is not an ask. A transcript whose entrypoint is ${HEADLESS_ENTRYPOINT} has no episode, since a script wrote its prompt.`,
   'acceptance-rerun-after-report': `A Bash command whose text before its first pipe is at least ${MIN_VERBATIM_COMMAND_LENGTH} characters and appears verbatim in the last worker report, run after the report arrived and before the next Agent dispatch. A worker report is an Agent, Task, or SendMessage result, a task notification, or a ${HANDBACK_MARKER} message. Also a rerun of a check command, compared on its text before its first pipe, with no Write, Edit, or NotebookEdit since a failing run of it whose output held no not ok, ✖, or FAIL line. Both read a node run-bounded.mjs [flags] -- '<command>' launch, also behind a cd <dir> &&, as the command it wraps as well.`,
   'grep-after-wireit-skip': `A Bash grep, rg, tail, cat, or head over a log path within ${WIREIT_FOLLOW_WINDOW} calls after the result of a check command (pnpm check, test, build, or lint, npm run, wireit, verify-changed) that held a wireit skip line. A read of a path holding .output or /tasks/ never counts.`,
-  'small-agent': `A subagent transcript that made fewer than ${SMALL_AGENT_MAX_CALLS} tool calls, not counting a final SubagentHandback or StructuredOutput call. Each episode carries the agentType from the .meta.json beside the transcript, or null.`,
+  'small-agent': `A subagent transcript that made fewer than ${SMALL_AGENT_MAX_CALLS} tool calls, not counting a final SubagentHandback or StructuredOutput call. Each episode carries the agentType from the .meta.json beside the transcript, or null. Its wall seconds are the merged spans of all the agent's requests, those with no tool call too, so the idle time before a resume is left out.`,
   'plan-read-before-write': `In a transcript where plan-project hasPlanProjectFired, the non-writing calls between that fire and the first Write or Edit under ${PLANS_PATH}, when there are at least ${PLAN_READ_MIN_CALLS} of them.`,
   'empty-grep-retry': `A recursive Bash grep, or any rg, whose output was empty, followed within ${EMPTY_GREP_RETRY_WINDOW} Bash calls by a grep or rg for the same pattern that returned output. Claude Code's grep honors ignore files and returns nothing when the search starts at or above a gitignored directory. The call counted is the empty one.`,
 };
@@ -186,12 +210,13 @@ const finders: Record<KindName, (context: FindContext) => Episode[]> = {
 const USAGE =
   'Usage: node waste-audit.ts [--ablate] [--sessions <sessions.txt>] [<transcript.jsonl> ...]';
 
-/** The `waste-audit@6` document. */
+/** The `waste-audit@7` document. */
 export interface WasteAuditDocument {
   schema: string;
   sessions: number;
   totals: Totals;
   unpricedModels: string[];
+  entrypoints: EntrypointRow[];
   bashWall: BashWallReport;
   kinds: KindSummary[];
   ablation?: AblationEntry[];
@@ -218,6 +243,8 @@ interface PricedRequest {
 /** One API request, shared by every tool_use block it carried. */
 interface ModelRequest {
   startTimestampMilliseconds: number;
+  /** The start for the `small-agent` wall, which a queued command can move later. */
+  wallStartTimestampMilliseconds: number;
   endTimestampMilliseconds: number | undefined;
   lastAssistantTimestampMilliseconds: number;
   usage: Usage | undefined;
@@ -279,19 +306,18 @@ interface ParseState {
   events: TranscriptEvent[];
   requests: Map<string, ModelRequest>;
   callById: Map<string, Call>;
+  entrypoint: string | null;
   previousTimestampMilliseconds: number | undefined;
+  lastQueuedTimestampMilliseconds: number | undefined;
   lastUserTimestampMilliseconds: number | undefined;
   lastApiRequestTimestampMilliseconds: number | undefined;
-  firstTimestampMilliseconds: number | undefined;
-  lastTimestampMilliseconds: number | undefined;
 }
 
 interface ParsedTranscript {
   calls: Call[];
   events: TranscriptEvent[];
   requests: Map<string, ModelRequest>;
-  firstTimestampMilliseconds: number | undefined;
-  lastTimestampMilliseconds: number | undefined;
+  entrypoint: string | null;
 }
 
 /** A run of calls one kind found, before earlier kinds' claims are removed. */
@@ -330,10 +356,17 @@ interface Totals {
 /** One transcript's classification, as `classify` returns it. */
 interface FileResult {
   fileName: string;
+  entrypoint: string | null;
   totals: Totals;
   kinds: Record<KindName, EpisodeFigures[]>;
   unpriced: string[];
   bashCalls: SessionBashCall[];
+}
+
+/** One element of the document's `entrypoints` list. */
+interface EntrypointRow extends Totals {
+  entrypoint: string | null;
+  sessions: number;
 }
 
 interface AgentTypeShare {
@@ -412,6 +445,7 @@ export function classify(
   );
   return {
     fileName,
+    entrypoint: parsed.entrypoint,
     totals: sumTotals(parsed.calls),
     kinds,
     unpriced: [...unpriced],
@@ -420,7 +454,7 @@ export function classify(
 }
 
 /**
- * Folds per-file classifications into the `waste-audit@6` document. The `small-agent` kind
+ * Folds per-file classifications into the `waste-audit@7` document. The `small-agent` kind
  * entry, and no other, carries `agentTypes`, one `{ agentType, count, calls, wallSeconds,
  * costUsd }` per distinct agent type with `null` as its own element, sorted by cost descending.
  */
@@ -447,11 +481,41 @@ export function summarize(
       costUsd: round(totals.costUsd, COST_DECIMALS),
     },
     unpricedModels: [...unpriced].sort(),
+    entrypoints: collectEntrypointRows(fileResults),
     bashWall: summarizeBashWall(
       fileResults.flatMap((result) => result.bashCalls),
     ),
     kinds: KIND_NAMES.map((kind) => kindEntry(kind, accumulators[kind])),
   };
+}
+
+/** Sums the main transcripts per entrypoint, ranked by sessions. */
+function collectEntrypointRows(
+  fileResults: readonly FileResult[],
+): EntrypointRow[] {
+  const rows = new Map<string | null, EntrypointRow>();
+  for (const { fileName, entrypoint, totals } of fileResults) {
+    if (SUBAGENT_PATH.test(fileName)) continue;
+    const row: EntrypointRow = rows.get(entrypoint) ?? {
+      entrypoint,
+      sessions: 0,
+      calls: 0,
+      wallSeconds: 0,
+      costUsd: 0,
+    };
+    row.sessions += 1;
+    row.calls += totals.calls;
+    row.wallSeconds += totals.wallSeconds;
+    row.costUsd += totals.costUsd;
+    rows.set(entrypoint, row);
+  }
+  return [...rows.values()]
+    .map((row) => ({
+      ...row,
+      wallSeconds: round(row.wallSeconds, WALL_DECIMALS),
+      costUsd: round(row.costUsd, COST_DECIMALS),
+    }))
+    .toSorted((left, right) => right.sessions - left.sessions);
 }
 
 /**
@@ -581,8 +645,7 @@ function parseTranscript(
     calls: state.calls,
     events: state.events,
     requests: state.requests,
-    firstTimestampMilliseconds: state.firstTimestampMilliseconds,
-    lastTimestampMilliseconds: state.lastTimestampMilliseconds,
+    entrypoint: state.entrypoint,
   };
 }
 
@@ -601,11 +664,11 @@ function createParseState(
     events: [],
     requests: new Map(),
     callById: new Map(),
+    entrypoint: null,
     previousTimestampMilliseconds: undefined,
+    lastQueuedTimestampMilliseconds: undefined,
     lastUserTimestampMilliseconds: undefined,
     lastApiRequestTimestampMilliseconds: undefined,
-    firstTimestampMilliseconds: undefined,
-    lastTimestampMilliseconds: undefined,
   };
 }
 
@@ -616,6 +679,7 @@ function parseRecord(
 ): void {
   state.bashCollector.add(record);
   if (!isObject(record)) return;
+  state.entrypoint ??= readEntrypoint(record);
   const timestampMilliseconds = Date.parse(
     typeof record.timestamp === 'string' ? record.timestamp : '',
   );
@@ -636,14 +700,17 @@ function openRequest(
   lineNumber: number,
   timestampMilliseconds: number,
 ): ModelRequest {
+  const startTimestampMilliseconds =
+    (state.isClockOn ? state.lastApiRequestTimestampMilliseconds : undefined) ??
+    state.lastUserTimestampMilliseconds ??
+    state.previousTimestampMilliseconds ??
+    timestampMilliseconds;
   return {
-    startTimestampMilliseconds:
-      (state.isClockOn
-        ? state.lastApiRequestTimestampMilliseconds
-        : undefined) ??
-      state.lastUserTimestampMilliseconds ??
-      state.previousTimestampMilliseconds ??
-      timestampMilliseconds,
+    startTimestampMilliseconds,
+    wallStartTimestampMilliseconds: Math.max(
+      startTimestampMilliseconds,
+      state.lastQueuedTimestampMilliseconds ?? startTimestampMilliseconds,
+    ),
     endTimestampMilliseconds: undefined,
     lastAssistantTimestampMilliseconds: timestampMilliseconds,
     usage: undefined,
@@ -766,6 +833,12 @@ function trackTimestamps(
   timestampMilliseconds: number,
 ): void {
   if (!Number.isFinite(timestampMilliseconds)) return;
+  if (
+    record.type === 'attachment' &&
+    isObject(record.attachment) &&
+    record.attachment.type === 'queued_command'
+  )
+    state.lastQueuedTimestampMilliseconds = timestampMilliseconds;
   if (record.type === 'user') {
     state.lastUserTimestampMilliseconds = timestampMilliseconds;
     state.lastApiRequestTimestampMilliseconds = undefined;
@@ -773,17 +846,21 @@ function trackTimestamps(
     state.lastApiRequestTimestampMilliseconds = timestampMilliseconds;
   }
   state.previousTimestampMilliseconds = timestampMilliseconds;
-  state.firstTimestampMilliseconds ??= timestampMilliseconds;
-  state.lastTimestampMilliseconds = timestampMilliseconds;
+}
+
+/** A request ends at its last tool_result, or at its last record when it has none. */
+function resolveRequestEnd(request: ModelRequest): number {
+  return (
+    request.endTimestampMilliseconds ??
+    request.lastAssistantTimestampMilliseconds
+  );
 }
 
 /** Fills every call's cost, tokens, and wall seconds from its request. */
 function attribute(parsed: ParsedTranscript, unpriced: Set<string>): void {
   for (const request of parsed.requests.values()) {
     const priced = requestCost(request.usage, request.model, unpriced);
-    const end =
-      request.endTimestampMilliseconds ??
-      request.lastAssistantTimestampMilliseconds;
+    const end = resolveRequestEnd(request);
     const span = Number.isFinite(end - request.startTimestampMilliseconds)
       ? Math.max(0, end - request.startTimestampMilliseconds) /
         MILLISECONDS_PER_SECOND
@@ -920,20 +997,41 @@ function findRereadUnchanged({
   return episodes;
 }
 
+/**
+ * Whether a Bash command writes a file the user keeps. `rerun-unchanged` uses the looser
+ * `BASH_EDIT`, which also counts scratch redirects and text inside quotes.
+ */
+function editsFile(command: string): boolean {
+  if (HEREDOC_WRITE.test(command)) return true;
+  const code = command
+    .replace(HEREDOC_BODY, '$2')
+    .replace(QUOTED, (match, single?: string, double?: string) => {
+      const text = single ?? double;
+      if (text === undefined) return match;
+      return BARE_WORD.test(text) ? text : 'QUOTED';
+    });
+  if (IN_PLACE_EDIT.test(code) || MOVE_OR_COPY.test(code)) return true;
+  return [...code.matchAll(REDIRECT_TARGET), ...code.matchAll(TEE_TARGET)].some(
+    (match) => !SCRATCH_TARGET.test(match[1]!),
+  );
+}
+
 function isMutating(call: Call): boolean {
   return (
     isWrite(call) ||
     (call.name === 'Bash' &&
-      MUTATING_BASH.test(String(call.input.command ?? '')))
+      (MUTATING_BASH.test(String(call.input.command ?? '')) ||
+        editsFile(String(call.input.command ?? ''))))
   );
 }
 
 function findAskToActGap({
-  parsed: { events },
+  parsed: { events, entrypoint },
   fileName,
   off,
 }: Pick<FindContext, 'parsed' | 'fileName' | 'off'>): Episode[] {
-  if (SUBAGENT_PATH.test(fileName)) return [];
+  if (SUBAGENT_PATH.test(fileName) || entrypoint === HEADLESS_ENTRYPOINT)
+    return [];
   const isAskResetOn = !off.has('compaction-ask');
   const episodes: Episode[] = [];
   let pending: Call[] | undefined;
@@ -1175,6 +1273,27 @@ function findEmptyGrepRetry({
   return episodes;
 }
 
+/** The seconds covered by the requests' spans, counting overlapping time once. */
+function sumRequestSpans(requests: Iterable<ModelRequest>): number {
+  const spans = [...requests]
+    .map(
+      (request) =>
+        [
+          request.wallStartTimestampMilliseconds,
+          resolveRequestEnd(request),
+        ] as const,
+    )
+    .filter(([start, end]) => Number.isFinite(end - start))
+    .toSorted((left, right) => left[0] - right[0]);
+  let total = 0;
+  let coveredUntil = -Infinity;
+  for (const [start, end] of spans) {
+    total += Math.max(0, end - Math.max(start, coveredUntil));
+    coveredUntil = Math.max(coveredUntil, end);
+  }
+  return total / MILLISECONDS_PER_SECOND;
+}
+
 function findSmallAgent({
   parsed,
   fileName,
@@ -1200,12 +1319,7 @@ function findSmallAgent({
     inputTokens += request.priced.inputTokens;
     outputTokens += request.priced.outputTokens;
   }
-  const wallSeconds =
-    parsed.firstTimestampMilliseconds !== undefined &&
-    parsed.lastTimestampMilliseconds !== undefined
-      ? (parsed.lastTimestampMilliseconds - parsed.firstTimestampMilliseconds) /
-        MILLISECONDS_PER_SECOND
-      : 0;
+  const wallSeconds = sumRequestSpans(parsed.requests.values());
   return [
     {
       calls: workCalls,

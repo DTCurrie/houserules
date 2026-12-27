@@ -263,6 +263,17 @@ function notification(fields: Record<string, string>): string {
   ].join('\n');
 }
 
+function buildArtifactReaction(timestamp: string): FixtureRecord {
+  return userInput(
+    timestamp,
+    { kind: 'task-notification' },
+    notification({
+      'task-type': 'artifact-auto-react',
+      summary: '<summary>',
+    }),
+  );
+}
+
 function writeFixture() {
   const root = mkdtempSync(join(tmpdir(), 'wait-timeline-'));
   const project = join(root, '-Users-someone-Projects-repo');
@@ -432,7 +443,7 @@ describe('wait-timeline', () => {
     const { root, sessions } = writeFixture();
     const { stdout, json } = run(['--sessions', sessions], root);
 
-    assert.equal(json.schema, 'wait-timeline@2');
+    assert.equal(json.schema, 'wait-timeline@3');
     assert.equal(json.waits.length, 5);
     assertWait(
       json.waits[0],
@@ -654,6 +665,65 @@ describe('wait-timeline', () => {
       ],
     );
     assert.match(stdout.split('\n')[0] ?? '', /seconds\s+other-work\s+charge$/);
+  });
+
+  it('reads a wait ended by an artifact comment notification as a wait on the user', () => {
+    const { root, mainPath } = writeMainFixture([
+      assistantText('2026-11-20T10:00:00.000Z'),
+      buildArtifactReaction('2026-11-20T10:05:00.000Z'),
+      assistantText('2026-11-20T10:05:02.000Z'),
+    ]);
+    const { json } = run([mainPath], root);
+
+    assert.deepEqual(
+      json.waits.map((wait: WaitJson) => [wait.awaited, wait.endedBy]),
+      [['user', 'user']],
+    );
+  });
+
+  it('keeps a stopped background command notification a notice', () => {
+    const { root, mainPath } = writeMainFixture([
+      assistantText('2026-11-20T10:00:00.000Z'),
+      userInput(
+        '2026-11-20T10:05:00.000Z',
+        { kind: 'task-notification' },
+        notification({
+          'task-id': 'bstopped',
+          status: 'stopped',
+          summary: 'Background shell command "<description>" was stopped',
+        }),
+      ),
+      assistantText('2026-11-20T10:05:02.000Z'),
+    ]);
+    const { json } = run([mainPath], root);
+
+    assert.equal(json.waits[0]?.endedBy, 'notice bstopped');
+  });
+
+  it('does not treat two artifact comment notifications with one text as a re-send', () => {
+    const { root, mainPath } = writeMainFixture([
+      assistantText('2026-11-20T10:00:00.000Z'),
+      buildArtifactReaction('2026-11-20T10:01:00.000Z'),
+      buildArtifactReaction('2026-11-20T10:02:00.000Z'),
+      assistantText('2026-11-20T10:02:02.000Z'),
+    ]);
+    const { json } = run([mainPath], root);
+
+    assert.equal(json.waits[0]?.otherWork, 'yes');
+  });
+
+  it('still marks a typed prompt re-sent around an artifact comment notification', () => {
+    // The notification lands inside the slack before the end, so only the first prompt can count.
+    const { root, mainPath } = writeMainFixture([
+      assistantText('2026-11-20T10:00:00.000Z'),
+      userInput('2026-11-20T10:01:00.000Z', { kind: 'human' }, '<prompt>'),
+      buildArtifactReaction('2026-11-20T10:01:58.000Z'),
+      userInput('2026-11-20T10:02:00.000Z', { kind: 'human' }, '<prompt>'),
+      assistantText('2026-11-20T10:02:02.000Z'),
+    ]);
+    const { json } = run([mainPath], root);
+
+    assert.equal(json.waits[0]?.otherWork, 'no');
   });
 
   it('labels the phase-orchestrator keepalive recipe a keepalive and keeps an owed report', () => {

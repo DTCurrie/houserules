@@ -756,6 +756,39 @@ describe('ask-to-act-gap', () => {
     assert.equal(found.count, 1);
   });
 
+  it('skips a headless transcript and counts the same records from the cli', () => {
+    const text = transcript('fix it', [...reads(10), step(edit)]);
+    const headless = withFirstRecordFields(text, { entrypoint: 'sdk-cli' });
+    const interactive = withFirstRecordFields(text, { entrypoint: 'cli' });
+
+    assertNone(headless, 'ask-to-act-gap');
+    assert.equal(episodes(interactive, 'ask-to-act-gap').count, 1);
+  });
+
+  it('ends the gap at a Bash call only when it edits a file outside scratch space', () => {
+    const cases: [string, boolean][] = [
+      ['sed -n 1,5p a.ts | grep --include=x b', false],
+      ["ls | sed -E 's/a/b/'", false],
+      ['ls > /tmp/x.log', false],
+      ['grep "a => b" f', false],
+      ["sed -i '' s/a/b/ f", true],
+      ['echo x > "src/a.ts"', true],
+      ["python3 - <<'EOF'\nopen('a', 'w').write('x')\nEOF", true],
+    ];
+    for (const [command, endsGap] of cases) {
+      const text = transcript('fix it', [
+        ...reads(5),
+        step(call('Bash', { command })),
+        ...reads(5, 'after'),
+        step(edit),
+      ]);
+
+      const found = episodes(text, 'ask-to-act-gap');
+
+      assert.equal(found.count, endsGap ? 0 : 1, command);
+    }
+  });
+
   it('rejects a gap that a compaction boundary interrupts', () => {
     const text = transcript('fix it', [
       ...reads(5, 'before'),
@@ -1102,6 +1135,36 @@ describe('small-agent', () => {
     assert.deepEqual(found.pointers, [`${subagentPath}:2`]);
   });
 
+  const hoursLater = 36_000;
+  const resumes: [string, Json][] = [
+    ['a user record', userRecord(hoursLater, 'go on')],
+    [
+      'a queued_command attachment',
+      {
+        type: 'attachment',
+        timestamp: iso(hoursLater),
+        attachment: { type: 'queued_command' },
+      },
+    ],
+  ];
+  for (const [name, resume] of resumes)
+    it(`leaves the idle time before ${name} out of the wall`, () => {
+      const resumed = toText([
+        resume,
+        assistantRecord(
+          hoursLater + 3,
+          'msg_resumed',
+          [{ type: 'text', text: 'done' }],
+          USAGE,
+        ),
+      ]);
+      const text = transcript('go', grepCalls(2)) + resumed;
+
+      const found = episodes(text, 'small-agent', subagentPath);
+
+      assert.equal(found.wallSeconds, 7);
+    });
+
   it('rejects five calls and a main transcript with four', () => {
     assertNone(transcript('go', grepCalls(5)), 'small-agent', subagentPath);
     assertNone(transcript('go', grepCalls(4)), 'small-agent', '/p/sess.jsonl');
@@ -1189,6 +1252,26 @@ describe('small-agent', () => {
       .map((entry) => entry.kind);
 
     assert.deepEqual(withAgentTypes, ['small-agent']);
+  });
+});
+
+describe('entrypoints', () => {
+  it('sums one row per entrypoint of the main transcripts', () => {
+    const text = transcript('go', reads(2));
+    const headless = withFirstRecordFields(text, { entrypoint: 'sdk-cli' });
+    const interactive = withFirstRecordFields(text, { entrypoint: 'cli' });
+
+    const result = summarize([
+      classify(headless, '/t/headless.jsonl'),
+      classify(interactive, '/t/interactive.jsonl'),
+      classify(interactive, '/p/sess/subagents/agent-1.jsonl'),
+    ]);
+
+    const row = { sessions: 1, calls: 2, wallSeconds: 4, costUsd: 6 };
+    assert.deepEqual(result.entrypoints, [
+      { entrypoint: 'sdk-cli', ...row },
+      { entrypoint: 'cli', ...row },
+    ]);
   });
 });
 
@@ -1724,7 +1807,7 @@ describe('classify with rules off', () => {
 });
 
 describe('cli', () => {
-  it('prints waste-audit@6 with every kind, and exits 2 with no input', () => {
+  it('prints waste-audit@7 with every kind, and exits 2 with no input', () => {
     const dir = mkdtempSync(join(tmpdir(), 'waste-audit-'));
     const file = join(dir, 'session.jsonl');
     writeFileSync(
@@ -1747,7 +1830,7 @@ describe('cli', () => {
     });
     assert.equal(run.status, 0);
     const parsed = parseAudit(run.stdout);
-    assert.equal(parsed.schema, 'waste-audit@6');
+    assert.equal(parsed.schema, 'waste-audit@7');
     assert.equal(parsed.sessions, 1);
     assert.deepEqual(
       parsed.kinds.map((entry) => entry.kind),
@@ -1899,6 +1982,7 @@ describe('cli', () => {
         'sessions',
         'totals',
         'unpricedModels',
+        'entrypoints',
         'bashWall',
         'kinds',
       ]);

@@ -4,12 +4,15 @@
  * and every figure in the pass reports comes from one of these subcommands.
  *
  * Usage: node usage-study.ts <wall|cost|friction|drift|cuts> --workspace <pass dir>
- *   --local-now <imports doc> --local-prev <imports doc> --work-now <imports doc>
- *   --work-prev <imports doc> --current-cli <version>
+ *   --local-now <imports doc> --local-prev <imports doc> [--work-now <imports doc>
+ *   --work-prev <imports doc>] [--wait-timeline <file>] [--waste-audit <file>]
+ *   --current-cli <version>
  *
  * Each document flag is a file name under `<workspace>/imports/`. The matching usage JSON is read
  * from `<workspace>/baseline/`: `usage-local.json`, `usage-local-prev.json`, `usage-work.json`,
- * `usage-work-prev.json`, plus `wait-timeline.json`, `waste-audit.json`, and `exports/`. "prev" is
+ * `usage-work-prev.json`, plus `exports/` and the files named by `--wait-timeline` and
+ * `--waste-audit`, `wait-timeline.json` and `waste-audit.json` by default. The two work flags come
+ * as a pair. Without them no work file is read and every table covers `local` only. "prev" is
  * the previous pass's documents plus the exports embedded under "## Exports" in the matching
  * imports document. "new" sessions are those in the now document and not in the prev one.
  *
@@ -90,11 +93,11 @@ interface UsageProject {
   render?: string;
   sessions: UsageSession[];
   sessionsStated: number;
-  totals: ProjectTotals;
+  totals?: ProjectTotals | null;
   hookHealth: HookHealthRow[];
   guardReasons: GuardReason[];
   crashSignatures: { count: number; signature: string }[];
-  installHealth: InstallHealth;
+  installHealth?: InstallHealth | null;
   friction?: ProjectFriction;
   bashCalls: number;
 }
@@ -140,15 +143,15 @@ interface UsageExport {
       guard: { runs: number; medianMilliseconds: number; totalSeconds: number };
     };
   };
-  bashWall: {
+  bashWall?: {
     calls: number;
     timed: number;
     background: number;
     families: BashWallFamily[];
   };
-  friction: { denials: unknown[]; interrupts: number };
+  friction?: { denials: unknown[]; interrupts: number };
   guard?: { reason?: string }[];
-  kitVersions: { rows: { source: string; version: string }[] };
+  kitVersions?: { rows: { source: string; version: string }[] };
 }
 
 interface Wait {
@@ -186,6 +189,10 @@ type ExportsByLabel = Record<string, UsageExport>;
 interface StudyContext {
   workspace: string;
   currentCli: string;
+  waitTimelineFile: string;
+  wasteAuditFile: string;
+  /** The machines with documents. The maps below hold no entry for any other. */
+  machines: readonly Machine[];
   importFiles: PerMachineWindow<string>;
   docs: PerMachineWindow<UsageDocument>;
   exports: PerMachineWindow<ExportsByLabel>;
@@ -251,9 +258,11 @@ const FLAG_NAMES = [
   'local-prev',
   'work-now',
   'work-prev',
+  'wait-timeline',
+  'waste-audit',
   'current-cli',
 ] as const;
-const USAGE = `usage: usage-study.ts <${SUBCOMMANDS.join('|')}> --workspace <dir> --local-now <doc> --local-prev <doc> --work-now <doc> --work-prev <doc> --current-cli <version>`;
+const USAGE = `usage: usage-study.ts <${SUBCOMMANDS.join('|')}> --workspace <dir> --local-now <doc> --local-prev <doc> [--work-now <doc> --work-prev <doc>] [--wait-timeline <file>] [--waste-audit <file>] --current-cli <version>`;
 
 /** Parses JSON the workspace wrote, trusting its shape as the caller's `TShape`. */
 function parseWorkspaceJson<TShape>(text: string): TShape {
@@ -286,10 +295,17 @@ function formatPercent(part: number, whole: number, digits = 2): string {
 }
 
 function formatInteger(value: number | null | undefined): string {
-  return value == null ? 'n/a' : Math.round(value).toLocaleString('en-US');
+  return value == null || !Number.isFinite(value)
+    ? 'n/a'
+    : Math.round(value).toLocaleString('en-US');
+}
+
+function formatQuotient(part: number, whole: number, digits: number): string {
+  return whole ? (part / whole).toFixed(digits) : 'n/a';
 }
 
 function formatSignedChange(value: number, base: number): string {
+  if (!base || !Number.isFinite(value)) return 'n/a';
   return `${value >= base ? '+' : ''}${((PERCENT_PER_HUNDRED * (value - base)) / base).toFixed(1)}%`;
 }
 
@@ -356,8 +372,8 @@ function printRatesRow(label: string, rates: SessionRates): void {
 function computeListPricePerTurn(doc: UsageDocument): number {
   const projects = collectProjects(doc);
   return (
-    sumOf(projects, (project) => project.totals.listPrice?.total) /
-    sumOf(projects, (project) => project.totals.turns)
+    sumOf(projects, (project) => project.totals?.listPrice?.total) /
+    sumOf(projects, (project) => project.totals?.turns)
   );
 }
 
@@ -419,38 +435,34 @@ function collectCurrentExports(
   return exportsByLabel;
 }
 
+function buildPerMachine<TValue>(
+  machines: readonly Machine[],
+  build: (machine: Machine) => Record<Window, TValue>,
+): PerMachineWindow<TValue> {
+  return Object.fromEntries(
+    machines.map((machine) => [machine, build(machine)]),
+  ) as PerMachineWindow<TValue>;
+}
+
 function buildStudyContext(
-  workspace: string,
-  currentCli: string,
-  importFiles: PerMachineWindow<string>,
+  options: Omit<StudyContext, 'machines' | 'docs' | 'exports'>,
 ): StudyContext {
+  const { workspace, importFiles } = options;
+  const machines = MACHINES.filter((machine) => importFiles[machine]);
   function readDoc(file: string): UsageDocument {
     return readWorkspaceJson<UsageDocument>(join(workspace, 'baseline', file));
   }
   return {
-    workspace,
-    currentCli,
-    importFiles,
-    docs: {
-      local: {
-        now: readDoc('usage-local.json'),
-        prev: readDoc('usage-local-prev.json'),
-      },
-      work: {
-        now: readDoc('usage-work.json'),
-        prev: readDoc('usage-work-prev.json'),
-      },
-    },
-    exports: {
-      local: {
-        now: collectCurrentExports(workspace, 'local'),
-        prev: collectExportsFromImport(workspace, importFiles.local.prev),
-      },
-      work: {
-        now: collectCurrentExports(workspace, 'work'),
-        prev: collectExportsFromImport(workspace, importFiles.work.prev),
-      },
-    },
+    ...options,
+    machines,
+    docs: buildPerMachine(machines, (machine) => ({
+      now: readDoc(`usage-${machine}.json`),
+      prev: readDoc(`usage-${machine}-prev.json`),
+    })),
+    exports: buildPerMachine(machines, (machine) => ({
+      now: collectCurrentExports(workspace, machine),
+      prev: collectExportsFromImport(workspace, importFiles[machine].prev),
+    })),
   };
 }
 
@@ -466,7 +478,7 @@ function printPerMachineRates(context: StudyContext): void {
     'weighted/session',
     'subagent share of weighted',
   );
-  for (const machine of MACHINES) {
+  for (const machine of context.machines) {
     const { prev, now } = context.docs[machine];
     printRatesRow(
       `${machine} prev (whole doc)`,
@@ -496,7 +508,7 @@ function printRateChanges(context: StudyContext): void {
     'list $/turn',
     'change',
   );
-  for (const machine of MACHINES) {
+  for (const machine of context.machines) {
     const { prev, now } = context.docs[machine];
     const base = computeSessionRates(collectSessions(prev));
     const basePrice = computeListPricePerTurn(prev);
@@ -542,10 +554,11 @@ function printPerRepoTotals(context: StudyContext): void {
     '$/turn',
     '$/session',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const window of WINDOWS)
       for (const project of collectProjects(context.docs[machine][window])) {
         const totals = project.totals;
+        if (!totals) continue;
         const listTotal = totals.listPrice?.total;
         printRow(
           machine,
@@ -558,10 +571,10 @@ function printPerRepoTotals(context: StudyContext): void {
           totals.sidechainPct ?? 'n/a',
           totals.listPrice && listTotal != null ? listTotal.toFixed(2) : 'n/a',
           totals.listPrice && listTotal != null
-            ? (listTotal / totals.turns).toFixed(4)
+            ? formatQuotient(listTotal, totals.turns, 4)
             : 'n/a',
           totals.listPrice && listTotal != null
-            ? (listTotal / project.sessionsStated).toFixed(2)
+            ? formatQuotient(listTotal, project.sessionsStated, 2)
             : 'n/a',
         );
       }
@@ -578,7 +591,7 @@ function printNewSessionsPerRepo(context: StudyContext): void {
     'cache read/turn',
     'subagent share of weighted',
   );
-  for (const machine of MACHINES) {
+  for (const machine of context.machines) {
     const byRepo: Record<string, SessionRow[]> = {};
     for (const session of collectNewSessions(context, machine))
       (byRepo[session.repo] ||= []).push(session);
@@ -630,7 +643,7 @@ function printModelMix(context: StudyContext): void {
   console.log(
     'The estimate prices cache reads at 0.1x input, so it overstates models whose table cache multiple is lower. The ratio column compares the estimate to the sum of the printed list price totals.\n',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const which of ['prev', 'now', 'new'] as const) {
       const sessions =
         which === 'new'
@@ -644,12 +657,11 @@ function printModelMix(context: StudyContext): void {
           ? null
           : sumOf(
               collectProjects(context.docs[machine][which]),
-              (project) => project.totals.listPrice?.total,
+              (project) => project.totals?.listPrice?.total,
             );
-      const listedSummary =
-        listed != null
-          ? `, printed list price $${listed.toFixed(2)}, ratio ${(estimateTotal / listed).toFixed(3)}`
-          : '';
+      const listedSummary = listed
+        ? `, printed list price $${listed.toFixed(2)}, ratio ${(estimateTotal / listed).toFixed(3)}`
+        : '';
       console.log(
         `### ${machine} ${which}: ${sessions.length} sessions, estimate $${estimateTotal.toFixed(0)}${listedSummary}\n`,
       );
@@ -738,7 +750,7 @@ function printWaitSummaries(waits: readonly Wait[]): void {
     (wait) => wait.waiter === 'main' && wait.awaited !== 'user',
   );
   console.log(
-    `\nmain waits on anything but the user: ${mainAgent.length} waits, ${sumOf(mainAgent, (wait) => wait.seconds).toFixed(0)} s, median ${computeMedian(mainAgent.map((wait) => wait.seconds))} s`,
+    `\nmain waits on anything but the user: ${mainAgent.length} waits, ${sumOf(mainAgent, (wait) => wait.seconds).toFixed(0)} s, median ${computeMedian(mainAgent.map((wait) => wait.seconds)) ?? 'n/a'} s`,
   );
   const mainUser = waits.filter(
     (wait) => wait.waiter === 'main' && wait.awaited === 'user',
@@ -796,15 +808,18 @@ function printWaitSummaries(waits: readonly Wait[]): void {
   console.log(`waits by start day: ${dayList}`);
 }
 
-function printWasteAuditWall(workspace: string, waits: readonly Wait[]): void {
+function printWasteAuditWall(
+  context: StudyContext,
+  waits: readonly Wait[],
+): void {
   const audit = readWorkspaceJson<WasteAudit>(
-    join(workspace, 'baseline', 'waste-audit.json'),
+    join(context.workspace, 'baseline', context.wasteAuditFile),
   );
   const mainAgent = waits.filter(
     (wait) => wait.waiter === 'main' && wait.awaited !== 'user',
   );
   console.log(
-    `\nwaste-audit.json: ${audit.sessions} sessions, ${audit.totals.calls} requests, wall ${audit.totals.wallSeconds.toFixed(0)} s, cost $${audit.totals.costUsd.toFixed(2)}`,
+    `\n${context.wasteAuditFile}: ${audit.sessions} sessions, ${audit.totals.calls} requests, wall ${audit.totals.wallSeconds.toFixed(0)} s, cost $${audit.totals.costUsd.toFixed(2)}`,
   );
   console.log(
     `main-agent waits on anything but the user as a share of waste-audit wall: ${formatPercent(
@@ -846,7 +861,7 @@ function printStopHooksPerExport(context: StudyContext): void {
     'slow share',
     'timeout floor min',
   );
-  for (const machine of MACHINES) {
+  for (const machine of context.machines) {
     const { prev, now } = context.exports[machine];
     for (const repo of new Set([...Object.keys(prev), ...Object.keys(now)]))
       for (const window of WINDOWS) {
@@ -895,7 +910,7 @@ function printStopScripts(context: StudyContext): void {
     'timeouts',
     'slow',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const [repo, usageExport] of Object.entries(
       context.exports[machine].now,
     ))
@@ -916,7 +931,7 @@ function printStopScripts(context: StudyContext): void {
 
 function printTimedOutStopRuns(context: StudyContext): void {
   console.log('\n## Timed-out Stop runs by date (stopHooks[].timedOutRuns)\n');
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const window of WINDOWS)
       for (const [repo, usageExport] of Object.entries(
         context.exports[machine][window],
@@ -953,7 +968,7 @@ function printOtherHookLatency(context: StudyContext): void {
     'now fires',
     'now p50/p95/max ms',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const project of context.docs[machine].now.projects) {
       const prevProject = findUsageProject(
         context.docs[machine].prev,
@@ -980,7 +995,7 @@ function printOtherHookLatency(context: StudyContext): void {
 function printGuardRunLog(context: StudyContext): void {
   console.log('\n## Guard hook run log (hooks.runLog.guard), now\n');
   printHeader('machine', 'repo', 'runs', 'median ms', 'total s');
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const [repo, usageExport] of Object.entries(
       context.exports[machine].now,
     )) {
@@ -1010,11 +1025,12 @@ function printBashWallPerExport(context: StudyContext): void {
     'top family',
     'top seconds',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const [repo, usageExport] of Object.entries(
       context.exports[machine].now,
     )) {
       const bashWall = usageExport.bashWall;
+      if (!bashWall) continue;
       const top = bashWall.families[0];
       printRow(
         machine,
@@ -1031,15 +1047,15 @@ function printBashWallPerExport(context: StudyContext): void {
 
 function printWallStudy(context: StudyContext): void {
   const timeline = readWorkspaceJson<{ waits: Wait[] }>(
-    join(context.workspace, 'baseline', 'wait-timeline.json'),
+    join(context.workspace, 'baseline', context.waitTimelineFile),
   );
   const waits = timeline.waits;
   console.log(
-    `## wait-timeline.json: ${waits.length} waits, ${new Set(waits.map((wait) => wait.session)).size} sessions\n`,
+    `## ${context.waitTimelineFile}: ${waits.length} waits, ${new Set(waits.map((wait) => wait.session)).size} sessions\n`,
   );
   printWaitGroups(waits);
   printWaitSummaries(waits);
-  printWasteAuditWall(context.workspace, waits);
+  printWasteAuditWall(context, waits);
   printStopHooksPerExport(context);
   printStopScripts(context);
   printTimedOutStopRuns(context);
@@ -1062,7 +1078,7 @@ function printGuardBlocksByKind(context: StudyContext): void {
     ...REASON_KIND_NAMES,
   );
   const kinds = REASON_KIND_NAMES;
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const window of WINDOWS) {
       const projects = context.docs[machine][window].projects;
       const byKind = Object.fromEntries(kinds.map((kind) => [kind, 0]));
@@ -1080,7 +1096,7 @@ function printGuardBlocksByKind(context: StudyContext): void {
         window,
         formatInteger(bash),
         blocks,
-        ((MS_PER_THOUSAND * blocks) / bash).toFixed(2),
+        formatQuotient(MS_PER_THOUSAND * blocks, bash, 2),
         reasoned,
         ...kinds.map((kind) => byKind[kind]),
       );
@@ -1099,7 +1115,7 @@ function printGuardBlocksPerRepo(context: StudyContext): void {
     'now Bash',
     'new blocks per 1,000 new Bash',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const project of context.docs[machine].now.projects) {
       const prevProject = findUsageProject(
         context.docs[machine].prev,
@@ -1140,7 +1156,7 @@ function printExportGuardRows(context: StudyContext): void {
     'Read blocks',
     'Read blocks on transcripts or tool results',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const window of WINDOWS) {
       const rows = Object.values(context.exports[machine][window]).flatMap(
         (usageExport) => usageExport.guard || [],
@@ -1180,7 +1196,7 @@ function printHookCrashes(context: StudyContext): void {
     'hookHealth crashes',
     'non-zero not blocks',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const window of WINDOWS)
       for (const project of context.docs[machine][window].projects) {
         const signatures = project.crashSignatures
@@ -1217,13 +1233,14 @@ function printDoctorExits(context: StudyContext): void {
     'now stale-file WARNs',
     'summary line present',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const project of context.docs[machine].now.projects) {
       const prevHealth = findUsageProject(
         context.docs[machine].prev,
         project.name,
       )?.installHealth;
       const health = project.installHealth;
+      if (!health) continue;
       const lines = health.lines;
       printRow(
         machine,
@@ -1260,7 +1277,7 @@ function printFrictionRates(context: StudyContext): void {
     'interrupted',
     'denials per 100 sessions',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const window of WINDOWS) {
       const projects = collectProjects(context.docs[machine][window]).filter(
         (project) => project.friction,
@@ -1279,11 +1296,11 @@ function printFrictionRates(context: StudyContext): void {
       const exportsInWindow = Object.values(context.exports[machine][window]);
       const rejected = sumOf(
         exportsInWindow,
-        (usageExport) => usageExport.friction.denials.length,
+        (usageExport) => usageExport.friction?.denials.length,
       );
       const interrupted = sumOf(
         exportsInWindow,
-        (usageExport) => usageExport.friction.interrupts,
+        (usageExport) => usageExport.friction?.interrupts,
       );
       printRow(
         machine,
@@ -1292,13 +1309,14 @@ function printFrictionRates(context: StudyContext): void {
         compacted,
         formatPercent(compacted, sessionCount, 1),
         retryRuns,
-        ((MS_PER_THOUSAND * retryRuns) / bash).toFixed(2),
+        formatQuotient(MS_PER_THOUSAND * retryRuns, bash, 2),
         rejected,
         interrupted,
-        (
-          (PERCENT_PER_HUNDRED * (rejected + interrupted)) /
-          sessionCount
-        ).toFixed(1),
+        formatQuotient(
+          PERCENT_PER_HUNDRED * (rejected + interrupted),
+          sessionCount,
+          1,
+        ),
       );
     }
 }
@@ -1316,7 +1334,7 @@ function printFrictionPerRepo(context: StudyContext): void {
     'interrupted',
     'top retry commands',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const project of collectProjects(context.docs[machine].now)) {
       const friction = project.friction;
       if (!friction) continue;
@@ -1328,8 +1346,8 @@ function printFrictionPerRepo(context: StudyContext): void {
         friction.compaction.count,
         friction.bashRetries.runs,
         friction.bashRetries.repeatedCalls,
-        usageExport?.friction.denials.length,
-        usageExport?.friction.interrupts,
+        usageExport?.friction?.denials.length,
+        usageExport?.friction?.interrupts,
         friction.bashRetries.top
           .slice(0, MAX_TOP_RETRY_COMMANDS)
           .map((entry) => `${entry.command} x${entry.count}`)
@@ -1338,12 +1356,12 @@ function printFrictionPerRepo(context: StudyContext): void {
     }
 }
 
-function printWasteAuditKinds(workspace: string): void {
+function printWasteAuditKinds(context: StudyContext): void {
   const audit = readWorkspaceJson<WasteAudit>(
-    join(workspace, 'baseline', 'waste-audit.json'),
+    join(context.workspace, 'baseline', context.wasteAuditFile),
   );
   console.log(
-    `\n## waste-audit.json kinds (${audit.sessions} local sessions)\n`,
+    `\n## ${context.wasteAuditFile} kinds (${audit.sessions} local sessions)\n`,
   );
   printHeader('kind', 'count', 'calls', 'wall s', 'cost $', 'sessions');
   for (const kind of audit.kinds)
@@ -1365,7 +1383,7 @@ function printFrictionStudy(context: StudyContext): void {
   printDoctorExits(context);
   printFrictionRates(context);
   printFrictionPerRepo(context);
-  printWasteAuditKinds(context.workspace);
+  printWasteAuditKinds(context);
 }
 
 function parseMajorMinor(version: string): [major: number, minor: number] {
@@ -1399,7 +1417,7 @@ function printKitVersionBehind(context: StudyContext): void {
     'turns now',
     'weighted now',
   );
-  for (const machine of MACHINES) {
+  for (const machine of context.machines) {
     const newSessions = collectNewSessions(context, machine);
     for (const row of context.docs[machine].now.summary) {
       const before = context.docs[machine].prev.summary.find(
@@ -1435,7 +1453,7 @@ function printWeightedOnBehindKit(context: StudyContext): void {
     'weighted on a behind kit',
     'share of weighted',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const which of ['now', 'new'] as const) {
       const sessions =
         which === 'new'
@@ -1484,12 +1502,12 @@ function printExportKitVersions(context: StudyContext): void {
     'recorded rows reading the export CLI',
     'banner versions',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const window of WINDOWS)
       for (const [repo, usageExport] of Object.entries(
         context.exports[machine][window],
       )) {
-        const rows = usageExport.kitVersions.rows;
+        const rows = usageExport.kitVersions?.rows ?? [];
         const banners = rows.filter((row) => row.source === 'banner');
         const bannerCounts: Record<string, number> = {};
         for (const row of banners)
@@ -1517,9 +1535,9 @@ function printExportKitVersions(context: StudyContext): void {
 
 function printDoctorVersionLines(context: StudyContext): void {
   console.log('\n## Doctor version and update lines (installHealth)\n');
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const project of context.docs[machine].now.projects)
-      for (const line of project.installHealth.lines)
+      for (const line of project.installHealth?.lines ?? [])
         if (KIT_LINE_PATTERN.test(line))
           console.log(
             `- ${machine} ${project.name}: ${line.slice(0, MAX_DOCTOR_LINE_LENGTH)}`,
@@ -1548,7 +1566,7 @@ function printCutsStudy(context: StudyContext): void {
     'last `-- section --` before the cut',
     'last line',
   );
-  for (const machine of MACHINES)
+  for (const machine of context.machines)
     for (const window of WINDOWS) {
       const file = context.importFiles[machine][window];
       const lines = readFileSync(
@@ -1631,14 +1649,20 @@ function runCommandLine(): void {
     !workspace ||
     !localNow ||
     !localPrev ||
-    !workNow ||
-    !workPrev ||
+    !workNow !== !workPrev ||
     !currentCli
   )
     return exitWithUsage();
-  const context = buildStudyContext(workspace, currentCli, {
+  const importFiles = {
     local: { now: localNow, prev: localPrev },
-    work: { now: workNow, prev: workPrev },
+    ...(workNow && workPrev && { work: { now: workNow, prev: workPrev } }),
+  };
+  const context = buildStudyContext({
+    workspace,
+    currentCli,
+    waitTimelineFile: values['wait-timeline'] ?? 'wait-timeline.json',
+    wasteAuditFile: values['waste-audit'] ?? 'waste-audit.json',
+    importFiles: importFiles as PerMachineWindow<string>,
   });
   STUDIES[subcommand](context);
 }

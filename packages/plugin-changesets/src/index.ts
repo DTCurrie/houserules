@@ -229,7 +229,7 @@ function ledgerModule(api: PluginApi): ModuleDef {
         },
         {
           kind: 'advise',
-          text: 'Ledger: instantiate an archivist per target from .claude/templates/agents/archivist.agent.md.template (records commits into .claude/changelogs/).',
+          text: 'Ledger: instantiate an archivist per target from .claude/templates/agents/archivist.agent.md.template (records each change into .claude/changelogs/ before its commit).',
           module: id,
         },
       ];
