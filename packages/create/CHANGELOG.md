@@ -1,5 +1,15 @@
 # @houserules/create
 
+## 0.1.18
+
+### Patch Changes
+
+- Updated dependencies [d045af0]
+- Updated dependencies [d045af0]
+- Updated dependencies [d045af0]
+- Updated dependencies [d045af0]
+  - @houserules/cli@0.27.0
+
 ## 0.1.17
 
 ### Patch Changes

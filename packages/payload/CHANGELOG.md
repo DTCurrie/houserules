@@ -1,5 +1,11 @@
 # @houserules/payload
 
+## 0.10.1
+
+### Patch Changes
+
+- d045af0: A new `fix.pathTakingCommands` config key declares fix scripts that take paths.
+
 ## 0.10.0
 
 ### Minor Changes

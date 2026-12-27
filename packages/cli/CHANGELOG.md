@@ -1,5 +1,20 @@
 # @houserules/cli
 
+## 0.27.0
+
+### Minor Changes
+
+- d045af0: `houserules report` shows runs, median, p95, and timeouts for each Stop hook script.
+- d045af0: `houserules report` counts headless runs in its status line and leaves them out of per-session rates.
+
+### Patch Changes
+
+- d045af0: Orchestrate's worktree install and build steps use a directory flag instead of `cd`.
+- d045af0: A new `fix.pathTakingCommands` config key declares fix scripts that take paths.
+- Updated dependencies [d045af0]
+  - @houserules/api@0.15.1
+  - @houserules/payload@0.10.1
+
 ## 0.26.0
 
 ### Minor Changes
