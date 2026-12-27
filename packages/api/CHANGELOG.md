@@ -1,5 +1,13 @@
 # @houserules/api
 
+## 0.15.1
+
+### Patch Changes
+
+- d045af0: A new `fix.pathTakingCommands` config key declares fix scripts that take paths.
+- Updated dependencies [d045af0]
+  - @houserules/payload@0.10.1
+
 ## 0.15.0
 
 ### Minor Changes
