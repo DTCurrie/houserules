@@ -15,7 +15,7 @@ and a gate run inside the worker. Produce these parts, in this order:
 
 Set `**Signals:** flat`, so `/orchestrate` runs the phase in the dispatcher's own context and hands
 the one slice to the `closeout-worker` agent where installed. Set the Domain to the workspace's
-closeout paths: `.claude/plans/<slug>/closeout/`, plus `<workspace>/draft.md` when the plan has a
+closeout paths: `.claude/plans/<slug>/closeout/`, plus `<workspace>/REPORT.md` when the plan has a
 report. Name `closeout-worker` as the slice's agent.
 
 ## The Objective
@@ -45,16 +45,10 @@ the `Acceptance:` text given here:
 5. Draft any issue comment the `Closes` lines cannot carry, such as a duplicate note, into
    `closeout/close-comments.md`. Skip the file when there is none.
    Acceptance: each comment names its issue number, or the file is absent.
-6. When the plan has a report, write its draft to `<workspace>/draft.md`, beside where the report
-   will be installed, and run `node .claude/scripts/closeout.mjs sources <workspace>/draft.md`. Fix
-   every flagged path. Return the draft's path and its sha256 from `shasum -a 256`. The harness
-   refuses a subagent's `Write` of a report-named file such as `REPORT.md` at every depth, and it
-   accepts `draft.md`. The dispatcher asks the user, then moves the draft to `<workspace>/REPORT.md`
-   and checks the sha256. If the `Write` of `draft.md` is refused too, return the draft as text
-   between the marker lines `<<<REPORT.md` and `REPORT.md>>>` instead, and the dispatcher extracts
-   it with a script.
-   Acceptance: `closeout.mjs sources` exits 0 on the draft, and the returned sha256 matches the
-   draft's.
+6. When the plan has a report, write it to `<workspace>/REPORT.md` and run
+   `node .claude/scripts/closeout.mjs sources <workspace>/REPORT.md`. Fix every flagged path.
+   Return the report's path.
+   Acceptance: `closeout.mjs sources <workspace>/REPORT.md` exits 0.
 7. Return the decide candidates and the backlog rows as lines. The dispatcher records them, because
    a worker never writes a ledger.
    Acceptance: the return has both lists, each line or "none".

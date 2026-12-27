@@ -46,19 +46,13 @@ Outputs:
   report as you would without the scaffold.
 - `REPORT.md` is a short answer to the brief's question, built from `SYNTHESIS.md`. It cites the
   synthesis sections it rests on and names what stays open.
-- If the harness refuses the write of `REPORT.md`, put the full report text inline in your
-  hand-back, between the two marker lines `<<<<REPORT.md>` and `<REPORT.md>>>>`, for the caller
-  to install. Never retry through Bash or under another file name. The harness refused both
-  `REPORT.md` and a draft copy of it once in a trial and accepted a draft copy once, so a
-  draft file is not reliable.
 
 Rules:
 
 - Never retry a write the user refused at a permission prompt, and never route around it with
   Bash or another tool. The user chose to review each write, so a refusal is their answer, and
   a Bash write of the same file bypasses it. Report the output as blocked, naming the refused
-  path, and stop. The `REPORT.md` inline hand-back above is the one exception, and it applies
-  only to that file.
+  path, and stop.
 - Do not re-research. Your inputs are the records, the thread reports they name, and the plan
   baseline.
 - Every statement keeps its provenance: cite the thread report section (`file.md#heading`) and

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Parses a houserules usage report document into the usage@1 JSON described by SCHEMA.md.
+// Parses a houserules usage report document into the usage@2 JSON described by SCHEMA.md.
 // Usage: node parse-usage-report.ts <document> <out.json> [--schema <path>]
 // Both positionals are required. `--schema` defaults to the SCHEMA.md beside this script.
 // Exit codes: 0 written, 1 the document fails its own arithmetic or key-path checks, 2 bad usage.
@@ -138,6 +138,7 @@ interface HookHealth {
   hookHealth: HookHealthRow[];
   bashCalls: number | null;
   crashSignatures: CrashSignature[];
+  zshGlobRewrites: number | null;
 }
 
 interface SkillRow {
@@ -282,6 +283,7 @@ interface Project {
   hookHealth: HookHealthRow[];
   bashCalls: number | null;
   crashSignatures: CrashSignature[];
+  zshGlobRewrites: number | null;
   guard: string | null;
   skills: Skills | null;
   friction: Friction | null;
@@ -578,7 +580,13 @@ function parseHookHealth(sec: readonly string[]): HookHealth {
       if (m) crashSignatures.push({ count: num(m[1]), signature: m[2]! });
     }
   }
-  return { hookHealth, bashCalls: bash ? num(bash[1]) : null, crashSignatures };
+  const rewrites = /^\s*Bash guard zsh glob rewrites: ([\d,]+)\s*$/m.exec(text);
+  return {
+    hookHealth,
+    bashCalls: bash ? num(bash[1]) : null,
+    crashSignatures,
+    zshGlobRewrites: rewrites ? num(rewrites[1]) : null,
+  };
 }
 
 function parseGuard(sec: readonly string[]): string | null {
@@ -1047,6 +1055,7 @@ function emptyProject(name: string, header: ReportHeader): Project {
     hookHealth: [],
     bashCalls: null,
     crashSignatures: [],
+    zshGlobRewrites: null,
     guard: null,
     skills: null,
     friction: null,
@@ -1105,6 +1114,7 @@ function assignSections(
     project.hookHealth = h.hookHealth;
     project.bashCalls = h.bashCalls;
     project.crashSignatures = h.crashSignatures;
+    project.zshGlobRewrites = h.zshGlobRewrites;
   }
   const guard = sections.get('guard efficacy');
   if (guard) project.guard = parseGuard(guard);
@@ -1232,7 +1242,7 @@ for (const p of projects) {
 }
 
 const output = {
-  schema: 'usage@1',
+  schema: 'usage@2',
   source: basename(docPath),
   date: h1[1]!,
   machine: parseMachine(),

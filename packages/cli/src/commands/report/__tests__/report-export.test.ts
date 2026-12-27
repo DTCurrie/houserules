@@ -524,6 +524,44 @@ describe('redactDocument', () => {
       );
     });
 
+    it.each([
+      [
+        'an oversized image',
+        'is large (586 KB > 488 KB)',
+        'is large (586 KB > 488 KB)',
+        'save a downscaled copy under 488 KB in the scratchpad, then Read that copy.',
+      ],
+      [
+        'a denylisted image',
+        'matches a generated/denylisted pattern (secret-shots/**)',
+        'matches a generated/denylisted pattern (<pattern>)',
+        'read what generates it instead. If you need to see it, save a copy under 488 KB in the scratchpad, under a name the pattern does not match, then Read that copy.',
+      ],
+      [
+        'a denylisted image with no size limit',
+        'matches a generated/denylisted pattern (secret-shots/**)',
+        'matches a generated/denylisted pattern (<pattern>)',
+        'read what generates it instead. If you need to see it, save a copy in the scratchpad, under a name the pattern does not match, then Read that copy.',
+      ],
+    ])(
+      'masks the path of the read-guard reason for %s',
+      (_name, why, maskedWhy, advice) => {
+        const raw = `houserules read guard: secret-shots/home.png ${why}. Don't read it whole — ${advice}`;
+
+        expect(reasonAfterRedaction(raw)).toBe(
+          `houserules read guard: <path> ${maskedWhy}. Don't read it whole — ${advice}`,
+        );
+      },
+    );
+
+    it('redacts an image read-guard reason that carries extra text', () => {
+      expect(
+        reasonAfterRedaction(
+          `houserules read guard: a.png is large (586 KB > 488 KB). Don't read it whole — save a downscaled copy under 488 KB in the scratchpad, then Read that copy. Also ${SECRET_PATH}`,
+        ),
+      ).toBe('(reason redacted)');
+    });
+
     it('masks the ledger subcommand of a write-gate reason', () => {
       const raw =
         'Blocked by houserules subagent write gate: a subagent may not run ledger command `backlog-add.mjs --title private`. Describe the issue and let the caller act on it.';
@@ -551,12 +589,12 @@ describe('redactDocument', () => {
 
     it('masks the flag word of the current zsh glob block', () => {
       const raw =
-        "Blocked by houserules guard: `--include=*.ts` has an unquoted glob, and zsh drops the command with `no matches found`. Outside a pipe, zsh abandons the rest of the list and exits 1. When this command feeds a pipe, the pipeline exits 0 and the list goes on. Quote the value: `--include='*.ts'`.";
+        "`--include=*.ts` has an unquoted glob, and zsh drops the command with `no matches found`. Outside a pipe, zsh abandons the rest of the list and exits 1. When this command feeds a pipe, the pipeline exits 0 and the list goes on. Quote the value: `--include='*.ts'`.";
 
       const reason = reasonAfterRedaction(raw);
 
       expect(reason).toBe(
-        'Blocked by houserules guard: `<flag>` has an unquoted glob, and zsh drops the command with `no matches found`. Outside a pipe, zsh abandons the rest of the list and exits 1. When this command feeds a pipe, the pipeline exits 0 and the list goes on. Quote the value: `<quoted flag>`.',
+        '`<flag>` has an unquoted glob, and zsh drops the command with `no matches found`. Outside a pipe, zsh abandons the rest of the list and exits 1. When this command feeds a pipe, the pipeline exits 0 and the list goes on. Quote the value: `<quoted flag>`.',
       );
       expect(reason).not.toContain('*.ts');
     });
@@ -579,6 +617,65 @@ describe('redactDocument', () => {
           "`--include=*.ts` has an unquoted glob, and zsh drops the whole command with `no matches found` and exit 0. Quote the value: `--include='*.ts'`. Also /secret/path",
         ),
       ).toBe('(reason redacted)');
+    });
+  });
+
+  describe('the subagent background-deadline block', () => {
+    const fixedText =
+      "a subagent's background command runs with no deadline, so a hung command outlives the worker. Run it through run-bounded.mjs, which kills it at its deadline: ";
+    const closingText = '`. The tag comes from your brief.';
+    const masked = `${fixedText}\`node <wrapper> --tag <tag> -- '<command>'${closingText}`;
+    const invocation = `\`node ${SECRET_DIR}/run-bounded.mjs --tag <tag> -- `;
+
+    function reasonAfterRedaction(reason: string): string | undefined {
+      return redactDocument({
+        ...original,
+        guard: [{ session: 's', blockedCommand: 'x', reason }],
+      }).guard[0]?.reason;
+    }
+
+    it.each([
+      ['a one-line command', `'cat ${SECRET_PATH}'${closingText}`],
+      [
+        'a command with backticks and quotes',
+        `'echo \`cat ${SECRET_PATH}\` '\\''x'\\'''${closingText}`,
+      ],
+      ['a command cut at its first line', `'cat ${SECRET_PATH} &&`],
+      ['a command that opens with a line break', "'"],
+    ])('masks the wrapper path and %s', (_name, rest) => {
+      expect(reasonAfterRedaction(`${fixedText}${invocation}${rest}`)).toBe(
+        masked,
+      );
+    });
+
+    it.each([
+      [
+        'after the closing text',
+        `${fixedText}${invocation}'ls'${closingText} Also ${SECRET_PATH}`,
+      ],
+      [
+        'before the fixed text',
+        `see ${SECRET_PATH}: ${fixedText}${invocation}'ls'${closingText}`,
+      ],
+      [
+        'where the wrapper invocation belongs',
+        `${fixedText}\`cat ${SECRET_PATH}\``,
+      ],
+    ])('redacts a lookalike with extra text %s', (_name, reason) => {
+      expect(reasonAfterRedaction(reason)).toBe('(reason redacted)');
+    });
+
+    it.each([
+      ['one-line', `cat ${SECRET_PATH}`],
+      ['multi-line', `cat ${SECRET_PATH} &&\necho zzsecondline`],
+    ])('classes the real guard message for a %s command', (_name, command) => {
+      const reason = realReason(
+        'guard-bash.mjs',
+        { command, run_in_background: true },
+        { agent_id: 'agent-1' },
+      );
+
+      expect(reasonAfterRedaction(reason)).toBe(masked);
     });
   });
 

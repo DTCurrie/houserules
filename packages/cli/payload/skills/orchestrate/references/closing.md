@@ -54,6 +54,16 @@ When the sub-plan header carries a `**Domain:**` line, pass its roots as `--path
 and without the backticks. The figure is then the phase's own diff. Without `--paths` the whole
 tree counts, so a sibling phase on the same base spends this phase's budget.
 
+When a `Committed:` line exists, print a second, ungated line under the gated one, from:
+
+```
+node .claude/scripts/diff-size.mjs --base <Base: sha> --total [--paths <root,root>]
+```
+
+It reads `diff-size: <L> lines, <F> files, phase total` and never stops the run. The exits below
+are the gated command's. Without a `Committed:` line the two figures are the same, so one line
+prints. A worktree phase never has a `Committed:` line.
+
 - **Exit 0** is a clean wave. Go on without a pause.
 - **Exit 1** means the phase passed a limit, and the run stops for the owner's ruling. Never open
   the next wave on an over-budget figure without that answer, under `--auto` too. In a nested run

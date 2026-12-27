@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -26,6 +32,7 @@ interface LedgerRow {
   kind: string;
   agentType: string | null;
   effort: string | null;
+  entrypoint?: unknown;
 }
 
 function isLedgerRow(value: unknown): value is LedgerRow {
@@ -77,7 +84,9 @@ function jsonl(records: Record<string, unknown>[]): string {
 function run({
   mainTurns,
   subagents = [],
+  isLoneCopy = false,
 }: {
+  isLoneCopy?: boolean;
   mainTurns: Record<string, unknown>[];
   subagents?: Fixture[];
 }) {
@@ -103,9 +112,11 @@ function run({
     );
   }
   const out = join(base, 'ledger.json');
+  const script = isLoneCopy ? join(base, 'agent-ledger.ts') : SCRIPT;
+  if (isLoneCopy) copyFileSync(SCRIPT, script);
   const result = spawnSync(
     process.execPath,
-    [SCRIPT, '--machine', 'local', '--out', out, repo],
+    [script, '--machine', 'local', '--out', out, repo],
     { encoding: 'utf8', env: { ...process.env, CLAUDE_CONFIG_DIR: config } },
   );
   assert.equal(result.status, 0, result.stderr);
@@ -127,6 +138,38 @@ function spawn(
     input: { prompt: 'x', ...input },
   };
 }
+
+describe('agent-ledger entrypoint', () => {
+  for (const entrypoint of ['sdk-cli', 'cli']) {
+    it(`reads ${entrypoint} on the main row and null on a subagent row`, () => {
+      const { main, subagent } = run({
+        mainTurns: [
+          { type: 'user', message: { role: 'user', content: 'go' } },
+          { ...turn(undefined, [spawn('tu_3', {})]), entrypoint },
+        ],
+        subagents: [
+          {
+            agentType: 'helper',
+            toolUseId: 'tu_3',
+            turns: [{ ...turn(undefined), entrypoint }],
+          },
+        ],
+      });
+      assert.equal(main?.entrypoint, entrypoint);
+      assert.equal(subagent('helper')?.entrypoint, null);
+    });
+  }
+});
+
+describe('agent-ledger lone copy', () => {
+  it('runs as a single file copied to another directory', () => {
+    const { main } = run({
+      mainTurns: [{ ...turn(undefined), entrypoint: 'cli' }],
+      isLoneCopy: true,
+    });
+    assert.equal(main?.entrypoint, 'cli');
+  });
+});
 
 describe('agent-ledger effort', () => {
   it('takes a main row effort from the recorded turns', () => {

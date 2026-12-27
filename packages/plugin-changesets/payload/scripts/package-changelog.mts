@@ -1,13 +1,20 @@
 #!/usr/bin/env node
 /**
- * Package changelog helper. Records committed changes to a tracked source tree so you
- * keep a queryable history of what shipped and why. The caller supplies the bullet
- * summary and this script does the git plumbing deterministically.
+ * Package changelog helper. Keeps a queryable history of what shipped in a tracked source
+ * tree and why. The caller supplies the bullet summary and this script does the git plumbing
+ * deterministically.
  *
  * Usage:
+ *   record <target> --subject "..." --changes "- bullet\n- bullet" [--reason "..."] [--backlog ID[,ID]] [--quiet]
  *   record <target> <sha|HEAD> --changes "- bullet\n- bullet" [--reason "..."] [--backlog ID[,ID]] [--quiet]
- *   show   <target> <short-or-full-sha>
+ *   show   <target> <entry-id|short-or-full-sha>
  *   list   <target>
+ *
+ * The `--subject` form runs before the commit, so the entry ships in the commit it describes.
+ * It stores a generated id and no hash. `show` and `list` derive the hash as the oldest commit
+ * that added the id to the log, so an amend, a rebase, or a squash cannot make it stale.
+ * The `<sha>` form records a commit that already exists and stores its hash. It is the only
+ * form for a log git ignores or does not track, since no commit ever carries that entry.
  *
  * Targets are defined in .claude/houserules.config.json (the `targets` array. `name` is the key).
  *
@@ -20,7 +27,8 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { parseArgs } from 'node:util';
 
 import { loadConfig, requireRepoRoot } from '@houserules/payload/config';
@@ -29,10 +37,14 @@ import {
   appendEvent,
   nowIso,
   SEPARATOR,
+  todayDate,
 } from '@houserules/payload/entry-ledger';
 
 const REPO_ROOT = requireRepoRoot();
 const MAX_INLINE_FILES = 6;
+const SHORT_SHA_LENGTH = 7;
+const ENTRY_ID_BYTES = 5;
+const COMMIT_MARK = '\x01';
 
 const config = loadConfig(REPO_ROOT);
 const TARGETS: Record<string, Target> = {};
@@ -41,6 +53,7 @@ const [, , action, ...rest] = process.argv;
 const { values: flags, positionals: positional } = parseArgs({
   args: rest,
   options: {
+    subject: { type: 'string' },
     changes: { type: 'string' },
     reason: { type: 'string' },
     backlog: { type: 'string' },
@@ -71,8 +84,17 @@ interface CommitInfo {
   body: string;
 }
 
+interface EntrySource {
+  date: string;
+  subject: string;
+  body: string;
+  /** Absent on an entry written before its commit exists. */
+  commit?: { shortSha: string; fullSha: string };
+}
+
 interface ChangelogEntryInput {
-  shortSha: string;
+  /** The heading's bracketed key: a short sha, or the entry id when no commit exists yet. */
+  ref: string;
   date: string;
   subject: string;
   files: string[];
@@ -81,7 +103,7 @@ interface ChangelogEntryInput {
   changes: string;
 }
 
-interface RecordCommitOptions {
+interface RecordOptions {
   reason?: string;
   backlog?: string;
   changes?: string;
@@ -89,14 +111,16 @@ interface RecordCommitOptions {
 }
 
 type RecordableCheck =
-  | { skipped: true; reason: 'no-target-files' | 'duplicate' }
-  | { skipped: false; files: string[]; changes: string };
+  { skipped: true } | { skipped: false; files: string[]; changes: string };
 
 interface LogRecord {
+  /** Absent on an entry written before ids existed. */
+  id?: string;
   ts: string;
   action: string;
-  sha: string;
-  fullSha: string;
+  /** `sha` and `fullSha` are absent on an entry written before its commit. */
+  sha?: string;
+  fullSha?: string;
   date: string;
   subject: string;
   body: string;
@@ -114,6 +138,20 @@ function tryShStr(cmd: string): string | null {
     return execSync(cmd, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Runs git from the repo root, returning null when it exits non-zero. */
+function runGit(args: string[]): string | null {
+  try {
+    return execFileSync('git', args, {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      maxBuffer: Infinity,
     });
   } catch {
     return null;
@@ -153,7 +191,7 @@ function gatherCommitInfo(fullSha: string): CommitInfo {
   const [sha, isoDate, subject, body = ''] = trimmed.split('\x1f');
   return {
     fullSha: sha!,
-    shortSha: sha!.slice(0, 7),
+    shortSha: sha!.slice(0, SHORT_SHA_LENGTH),
     date: isoDate!.slice(0, 10),
     subject: subject!,
     body: body.replace(/\s+$/, ''),
@@ -165,6 +203,133 @@ function listChangedFiles(fullSha: string, sourcePath: string): string[] {
     tryShStr(`git show --name-only --pretty= ${fullSha} -- ${sourcePath}`) ||
     '';
   return out.split('\n').filter((f) => f && f.startsWith(sourcePath));
+}
+
+/**
+ * The target's files the next commit will carry: the staged ones, or every changed and
+ * untracked one when nothing at all is staged. A target with no staged file while something
+ * else is staged has none, because the next commit does not touch it.
+ */
+function listUncommittedFiles(sourcePath: string): string[] {
+  function listNames(args: string[]): string[] {
+    return (runGit(args) ?? '').split('\0').filter(Boolean);
+  }
+  if (listNames(['diff', '--cached', '--name-only', '-z']).length) {
+    return listNames([
+      'diff',
+      '--cached',
+      '--name-only',
+      '-z',
+      '--',
+      sourcePath,
+    ]);
+  }
+  return [
+    ...listNames(['diff', '--name-only', '-z', '--', sourcePath]),
+    ...listNames([
+      'ls-files',
+      '--others',
+      '--exclude-standard',
+      '-z',
+      '--',
+      sourcePath,
+    ]),
+  ].sort();
+}
+
+/**
+ * Why no commit will carry an entry written to this log, or null when one will. A log that
+ * does not exist yet is fine, because the commit it describes can add it.
+ */
+function findUntrackableReason(target: ResolvedTarget): string | null {
+  if (runGit(['ls-files', '--', target.logPath])) return null;
+  if (runGit(['check-ignore', '--', target.logPath]))
+    return 'is ignored by git';
+  return existsSync(target.logFile) ? 'is not tracked by git' : null;
+}
+
+function parseLogLine(line: string): LogRecord | null {
+  try {
+    return JSON.parse(line) as LogRecord;
+  } catch {
+    return null;
+  }
+}
+
+function readLog(target: ResolvedTarget): LogRecord[] {
+  if (!existsSync(target.logFile)) return [];
+  const lines = readFileSync(target.logFile, 'utf8')
+    .split('\n')
+    .filter(Boolean);
+  const records = lines.map(parseLogLine).filter((record) => record !== null);
+  const unparsable = lines.length - records.length;
+  if (unparsable) {
+    console.error(
+      `${target.logPath}: skipped ${unparsable} line(s) that could not be parsed as JSON.`,
+    );
+  }
+  return records;
+}
+
+/** What identifies an entry in the log's history. A reformat of the line keeps it. */
+function resolveEntryKey(record: LogRecord): string | undefined {
+  return record.id ?? record.fullSha;
+}
+
+/**
+ * Maps each entry key to the oldest commit reachable from HEAD that added it to the log.
+ * One pass over the log's history, parents before children, so the first commit seen wins and
+ * a later reformat of the line never takes the entry over. `-m` includes merge commits, since
+ * an entry recorded just before a merge commit is added by the merge itself.
+ */
+function collectCommitsByEntryKey(target: ResolvedTarget): Map<string, string> {
+  const history = runGit([
+    'log',
+    '--topo-order',
+    '--reverse',
+    `--format=${COMMIT_MARK}%H`,
+    '-p',
+    '-m',
+    '--unified=0',
+    '--text',
+    '--no-color',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--',
+    target.logPath,
+  ]);
+  const commits = new Map<string, string>();
+  let commit = '';
+  for (const line of (history ?? '').split('\n')) {
+    if (line.startsWith(COMMIT_MARK)) commit = line.slice(1);
+    if (!line.startsWith('+')) continue;
+    const record = parseLogLine(line.slice(1));
+    const key = record && resolveEntryKey(record);
+    if (key && !commits.has(key)) commits.set(key, commit);
+  }
+  return commits;
+}
+
+/**
+ * Resolves entries to the commit each describes, or null for one not yet committed. A stored
+ * hash stands while it is an ancestor of HEAD. Otherwise the commit that added the entry wins,
+ * and a stored hash with no such commit is all there is to report.
+ */
+function buildCommitResolver(
+  target: ResolvedTarget,
+): (record: LogRecord) => string | null {
+  const addingCommits = collectCommitsByEntryKey(target);
+  const ancestors = new Set((runGit(['rev-list', 'HEAD']) ?? '').split('\n'));
+  return (record) => {
+    if (record.fullSha && ancestors.has(record.fullSha)) return record.fullSha;
+    return (
+      addingCommits.get(resolveEntryKey(record) ?? '') ?? record.fullSha ?? null
+    );
+  };
+}
+
+function formatSha(commit: string | null): string {
+  return commit?.slice(0, SHORT_SHA_LENGTH) ?? 'pending';
 }
 
 function extractBacklogIds(...sources: (string | undefined)[]): string[] {
@@ -195,6 +360,9 @@ function ensureChangelogHeader(target: ResolvedTarget) {
       'git show <sha>~1:<file>',
       '```',
       '',
+      'An entry headed by a `cl-` id was written before its commit. Look up its hash with',
+      `\`node .claude/scripts/package-changelog.mjs show ${target.name} <id>\`.`,
+      '',
       `The companion log \`${target.logPath}\` mirrors these entries as JSONL`,
       `for queries (\`node .claude/scripts/package-changelog.mjs list ${target.name}\`).`,
       '',
@@ -214,8 +382,17 @@ function entryExistsInChangelog(
   return new RegExp(`^## \\[${shortSha}\\] `, 'm').test(text);
 }
 
+/** Whether an entry written before its commit already describes this one. */
+function hasShippedEntry(target: ResolvedTarget, fullSha: string): boolean {
+  const addingCommits = collectCommitsByEntryKey(target);
+  return readLog(target).some(
+    (record) =>
+      !record.fullSha && record.id && addingCommits.get(record.id) === fullSha,
+  );
+}
+
 function renderChangelogEntry({
-  shortSha,
+  ref,
   date,
   subject,
   files,
@@ -231,7 +408,7 @@ function renderChangelogEntry({
   const reasonBlock = reason.trim() ? reason.trim() : '_no reason recorded_';
   const changesBlock = changes.trim() || '_(no changes recorded)_';
   return [
-    `## [${shortSha}] ${subject}`,
+    `## [${ref}] ${subject}`,
     '',
     `**Date:** ${date} · **Files:** ${filesLine} · **Backlog:** ${backlogLine}`,
     '',
@@ -271,35 +448,45 @@ function assertRecordable(
       console.error(
         `Commit ${info.shortSha} does not touch ${target.sourcePath}/. Nothing recorded.`,
       );
-    return { skipped: true, reason: 'no-target-files' };
+    return { skipped: true };
   }
-  if (entryExistsInChangelog(target, info.shortSha)) {
+  if (
+    entryExistsInChangelog(target, info.shortSha) ||
+    hasShippedEntry(target, info.fullSha)
+  ) {
     if (!quiet)
       console.error(
         `Entry for ${info.shortSha} already in ${target.changelogPath}. Skipping.`,
       );
-    return { skipped: true, reason: 'duplicate' };
+    return { skipped: true };
   }
+  return { skipped: false, files, changes: requireChanges(changesInput) };
+}
+
+function requireChanges(changesInput: string | undefined): string {
   if (!changesInput || !changesInput.trim()) {
     console.error(
       'Missing required --changes "<bullet list>". The archivist agent must summarize what shipped.',
     );
     process.exit(1);
   }
-  return { skipped: false, files, changes: changesInput.trim() };
+  return changesInput.trim();
 }
 
 // The write itself: one changelog entry, appended to both the human-readable index and
-// the JSONL log. Assumes the commit already passed assertRecordable.
+// the JSONL log. Assumes the caller already checked its preconditions. Returns the entry's
+// heading key, which is the short sha, or the entry id when no commit exists yet.
 function writeRecord(
   target: ResolvedTarget,
-  info: CommitInfo,
+  source: EntrySource,
   files: string[],
   changes: string,
   reasonOverride: string | undefined,
   backlogOverride: string | undefined,
 ): string {
-  const reason = (reasonOverride ?? info.body ?? '').trim();
+  const id = `cl-${randomBytes(ENTRY_ID_BYTES).toString('hex')}`;
+  const ref = source.commit?.shortSha ?? id;
+  const reason = (reasonOverride ?? source.body).trim();
 
   let backlog;
   if (backlogOverride !== undefined) {
@@ -308,15 +495,15 @@ function writeRecord(
       .map((s) => s.trim())
       .filter(Boolean);
   } else {
-    backlog = extractBacklogIds(info.subject, info.body, reason);
+    backlog = extractBacklogIds(source.subject, source.body, reason);
   }
 
   appendToChangelog(
     target,
     renderChangelogEntry({
-      shortSha: info.shortSha,
-      date: info.date,
-      subject: info.subject,
+      ref,
+      date: source.date,
+      subject: source.subject,
       files,
       backlog,
       reason,
@@ -326,20 +513,21 @@ function writeRecord(
 
   mkdirSync(dirname(target.logFile), { recursive: true });
   appendEvent(target.logFile, {
+    id,
     ts: nowIso(),
     action: 'record',
-    sha: info.shortSha,
-    fullSha: info.fullSha,
-    date: info.date,
-    subject: info.subject,
-    body: info.body,
+    sha: source.commit?.shortSha,
+    fullSha: source.commit?.fullSha,
+    date: source.date,
+    subject: source.subject,
+    body: source.body,
     reason,
     backlog,
     files,
     changes,
   });
 
-  return info.shortSha;
+  return ref;
 }
 
 function recordCommit(
@@ -350,17 +538,24 @@ function recordCommit(
     backlog: backlogOverride,
     changes: changesInput,
     quiet,
-  }: RecordCommitOptions = {},
+  }: RecordOptions = {},
 ) {
   const fullSha = resolveSha(ref);
   const info = gatherCommitInfo(fullSha);
 
   const check = assertRecordable(target, info, changesInput, quiet);
-  if (check.skipped) return check;
+  if (check.skipped) return;
+
+  const untrackableReason = findUntrackableReason(target);
+  if (untrackableReason && !quiet) {
+    console.error(
+      `${target.logPath} ${untrackableReason}, so this entry stays keyed on ${info.shortSha}.`,
+    );
+  }
 
   const sha = writeRecord(
     target,
-    info,
+    { ...info, commit: info },
     check.files,
     check.changes,
     reasonOverride,
@@ -368,7 +563,51 @@ function recordCommit(
   );
 
   if (!quiet) console.log(sha);
-  return { skipped: false, sha };
+}
+
+/** Records the change about to be committed, keyed on a generated id. */
+function recordUncommitted(
+  target: ResolvedTarget,
+  subject: string,
+  { reason, backlog, changes: changesInput, quiet }: RecordOptions,
+) {
+  const addingCommits = collectCommitsByEntryKey(target);
+  const waiting = readLog(target).find(
+    (record) => !record.fullSha && record.id && !addingCommits.has(record.id),
+  );
+  if (waiting) {
+    console.error(
+      `Entry ${waiting.id} in ${target.logPath} is not committed yet. Commit it, or drop it from both ledger files, before recording another.`,
+    );
+    process.exit(1);
+  }
+
+  const untrackableReason = findUntrackableReason(target);
+  if (untrackableReason) {
+    console.error(
+      `${target.logPath} ${untrackableReason}, so no commit can carry the entry. Commit first, then pass its <sha> in place of --subject.`,
+    );
+    process.exit(1);
+  }
+
+  const files = listUncommittedFiles(target.sourcePath);
+  if (!files.length) {
+    if (!quiet)
+      console.error(
+        `The next commit does not touch ${target.sourcePath}/. Nothing recorded.`,
+      );
+    return;
+  }
+
+  const id = writeRecord(
+    target,
+    { date: todayDate(), subject, body: '' },
+    files,
+    requireChanges(changesInput),
+    reason,
+    backlog,
+  );
+  if (!quiet) console.log(id);
 }
 
 function show(target: ResolvedTarget, ref: string) {
@@ -376,40 +615,30 @@ function show(target: ResolvedTarget, ref: string) {
     console.error(`No ${target.label.toLowerCase()} changelog log yet.`);
     process.exit(1);
   }
-  const lines = readFileSync(target.logFile, 'utf8')
-    .split('\n')
-    .filter(Boolean);
+  const resolveCommit = buildCommitResolver(target);
   let found = 0;
-  let unparsable = 0;
-  for (const line of lines) {
-    let r: LogRecord;
-    try {
-      r = JSON.parse(line);
-    } catch {
-      unparsable++;
-      continue;
-    }
+  for (const record of readLog(target)) {
+    const commit = resolveCommit(record);
     const matches =
-      r.sha === ref ||
-      r.fullSha === ref ||
-      (ref.length >= 7 && r.fullSha.startsWith(ref));
+      record.id === ref ||
+      record.sha === ref ||
+      (ref.length >= SHORT_SHA_LENGTH &&
+        [record.fullSha, commit].some((sha) => sha?.startsWith(ref)));
     if (!matches) continue;
     found++;
-    console.log(`[${r.ts}] ${r.action} ${r.sha} — ${r.subject}`);
-    console.log(`date: ${r.date}`);
-    console.log(`files: ${r.files.join(', ')}`);
     console.log(
-      `backlog: ${r.backlog.length ? r.backlog.join(', ') : '(none)'}`,
+      `[${record.ts}] ${record.action} ${formatSha(commit)} — ${record.subject}`,
     );
-    console.log(`reason: ${r.reason || '(none)'}`);
+    if (record.id) console.log(`id: ${record.id}`);
+    console.log(`date: ${record.date}`);
+    console.log(`files: ${record.files.join(', ')}`);
+    console.log(
+      `backlog: ${record.backlog.length ? record.backlog.join(', ') : '(none)'}`,
+    );
+    console.log(`reason: ${record.reason || '(none)'}`);
     console.log('--- changes ---');
-    console.log(r.changes || '(none)');
+    console.log(record.changes || '(none)');
     console.log(SEPARATOR);
-  }
-  if (unparsable) {
-    console.error(
-      `${target.logPath}: skipped ${unparsable} line(s) that could not be parsed as JSON.`,
-    );
   }
   if (!found) {
     console.error(`No log entries for ${ref}.`);
@@ -418,25 +647,15 @@ function show(target: ResolvedTarget, ref: string) {
 }
 
 function list(target: ResolvedTarget) {
-  if (!existsSync(target.logFile)) return;
-  const lines = readFileSync(target.logFile, 'utf8')
-    .split('\n')
-    .filter(Boolean);
-  let unparsable = 0;
-  for (const line of lines) {
-    let r: LogRecord;
-    try {
-      r = JSON.parse(line);
-    } catch {
-      unparsable++;
-      continue;
-    }
-    const backlog = r.backlog?.length ? ` [${r.backlog.join(',')}]` : '';
-    console.log(`${r.sha}  ${r.date}  ${r.subject}${backlog}`);
-  }
-  if (unparsable) {
-    console.error(
-      `${target.logPath}: skipped ${unparsable} line(s) that could not be parsed as JSON.`,
+  const records = readLog(target);
+  if (!records.length) return;
+  const resolveCommit = buildCommitResolver(target);
+  for (const record of records) {
+    const backlog = record.backlog?.length
+      ? ` [${record.backlog.join(',')}]`
+      : '';
+    console.log(
+      `${formatSha(resolveCommit(record))}  ${record.date}  ${record.subject}${backlog}`,
     );
   }
 }
@@ -445,15 +664,17 @@ function usage() {
   console.error(
     [
       'Usage:',
+      '  package-changelog.mjs record <target> --subject "..." --changes "<bullets>" [--reason "..."] [--backlog ID[,ID]] [--quiet]',
       '  package-changelog.mjs record <target> <sha|HEAD> --changes "<bullets>" [--reason "..."] [--backlog ID[,ID]] [--quiet]',
-      '  package-changelog.mjs show   <target> <short-or-full-sha>',
+      '  package-changelog.mjs show   <target> <entry-id|short-or-full-sha>',
       '  package-changelog.mjs list   <target>',
       '',
       `Targets (from .claude/houserules.config.json): ${Object.keys(TARGETS).join(', ') || '(none defined)'}`,
       '',
+      '--subject records the uncommitted change, before its commit. <sha|HEAD> records an existing commit.',
       '--changes is required and should be a markdown bullet list of what shipped.',
       'Pass via heredoc for multiline:',
-      "  ... record <target> HEAD --changes \"$(cat <<'EOF'",
+      '  ... record <target> --subject "..." --changes "$(cat <<\'EOF\'',
       '  - one thing',
       '  - another thing',
       '  EOF',
@@ -477,12 +698,25 @@ for (const t of config.targets) {
 
 switch (action) {
   case 'record': {
-    const [name, ref = 'HEAD'] = positional;
+    const [name, ref] = positional;
     if (!name) {
       usage();
       process.exit(1);
     }
-    recordCommit(resolveTarget(name), ref, flags as RecordCommitOptions);
+    const target = resolveTarget(name);
+    const options = flags as RecordOptions;
+    if (flags.subject === undefined) {
+      recordCommit(target, ref ?? 'HEAD', options);
+      break;
+    }
+    const subject = String(flags.subject).replace(/\s+/g, ' ').trim();
+    if (ref || flags.subject === true || !subject) {
+      console.error(
+        'Pass --subject "<text>" before the commit, or a <sha> after it, not both.',
+      );
+      process.exit(1);
+    }
+    recordUncommitted(target, subject, options);
     break;
   }
   case 'show': {

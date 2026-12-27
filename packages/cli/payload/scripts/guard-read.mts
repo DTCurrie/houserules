@@ -27,6 +27,9 @@ export interface ReadGuardConfig {
   denyGlobs?: string[];
 }
 
+// The image formats the Read tool renders. An svg is text, so grep and offset+limit work on it.
+const IMAGE_PATH_RE = /\.(png|jpe?g|gif|webp)$/i;
+
 interface ReadPayload {
   tool_input?: {
     file_path?: string;
@@ -34,6 +37,28 @@ interface ReadPayload {
     offset?: number;
     limit?: number;
   };
+}
+
+/** The step that works on a refused file. Grep and offset+limit do nothing for an image. */
+function formatAdvice(
+  relativePath: string,
+  isDenylisted: boolean,
+  maxBytes: number,
+): string {
+  if (!IMAGE_PATH_RE.test(relativePath))
+    return (
+      `grep for what you need (\`grep -n '<pattern>' ${relativePath}\`) then Read with offset+limit, ` +
+      `or re-run this Read with an explicit limit if you truly need a window.`
+    );
+  const sizeLimitClause = maxBytes
+    ? ` under ${Math.floor(maxBytes / 1024)} KB`
+    : '';
+  if (isDenylisted)
+    return (
+      `read what generates it instead. If you need to see it, save a copy${sizeLimitClause} in the scratchpad, ` +
+      `under a name the pattern does not match, then Read that copy.`
+    );
+  return `save a downscaled copy${sizeLimitClause} in the scratchpad, then Read that copy.`;
 }
 
 /**
@@ -67,11 +92,8 @@ export function readGuardRefusalFor(
   const why = matchedGlob
     ? `matches a generated/denylisted pattern (${matchedGlob})`
     : `is large (${Math.round(size / 1024)} KB > ${Math.round(config.maxBytes / 1024)} KB)`;
-  return (
-    `houserules read guard: ${rel} ${why}. Don't read it whole — ` +
-    `grep for what you need (\`grep -n '<pattern>' ${rel}\`) then Read with offset+limit, ` +
-    `or re-run this Read with an explicit limit if you truly need a window.\n`
-  );
+  const advice = formatAdvice(rel, matchedGlob !== undefined, config.maxBytes);
+  return `houserules read guard: ${rel} ${why}. Don't read it whole — ${advice}\n`;
 }
 
 function main(): void {

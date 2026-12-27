@@ -11,6 +11,7 @@ import {
 import type { HookWiring } from '@houserules/api/internal';
 
 // module id → hook script that must appear in a settings.json hook command.
+// A plugin module's alias is the repo's choice, so resolveHookScripts matches its key on the part after `/`.
 export const HOOK_SCRIPTS: Record<string, string[]> = {
   core: [
     'guard-bash.mjs',
@@ -18,9 +19,12 @@ export const HOOK_SCRIPTS: Record<string, string[]> = {
     'ledger-inject.mjs',
     'notice-interim.mjs',
     'manual-mode-notice.mjs',
+    'guard-mods.mjs',
+    'payload-sync.mjs',
   ],
   'lint-fix': ['lint-format-fix.mjs'],
-  changesets: ['changeset-check.mjs'],
+  'changesets/changesets': ['changeset-check.mjs', 'changeset-gate.mjs'],
+  'github/projects': ['projects-sync-hook.mjs'],
   'session-context': ['session-context.mjs'],
   'debug-session': ['debug-session-check.mjs'],
   'read-guard': ['guard-read.mjs'],
@@ -129,7 +133,16 @@ function isHookWiring(value: unknown): value is HookWiring {
   return true;
 }
 
-function eventHasDispatcher(
+function resolveHookScripts(moduleId: string): string[] {
+  const [, bareId] = moduleId.split('/');
+  const key = bareId
+    ? Object.keys(HOOK_SCRIPTS).find((id) => id.endsWith(`/${bareId}`))
+    : moduleId;
+  return HOOK_SCRIPTS[key ?? moduleId] ?? [];
+}
+
+/** Whether settings.json runs the hook dispatcher under `event`. */
+export function eventHasDispatcher(
   settings: Settings | null | undefined,
   event: string,
 ): boolean {
@@ -199,7 +212,7 @@ function moduleScriptFindings(
     // lint-fix deliberately leaves its Stop hooks unwired when no target has a fix
     // command (dfdc87). That gap is intentional.
     if (moduleId === 'lint-fix' && !lintFixWired) continue;
-    for (const scriptName of HOOK_SCRIPTS[moduleId] ?? []) {
+    for (const scriptName of resolveHookScripts(moduleId)) {
       if (dispatched.has(scriptName)) continue;
       if (!commands.some((command) => command.includes(scriptName))) {
         findings.push({

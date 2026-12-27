@@ -3,13 +3,17 @@
  * Counts zsh `no matches found` failures among the Bash tool results in Claude Code transcripts
  * and prints counts only, never transcript text or a matched token.
  *
- * Usage: node zsh-count.ts --root <projects dir> --since <YYYY-MM-DD>
+ * Usage: node zsh-count.ts --root <projects dir | project dir> --since <YYYY-MM-DD>
  *
  * Both flags are required. A missing one prints a usage line to stderr and exits 2.
+ * `--root` is the directory that holds the project directories, or one project directory. It is
+ * one project directory when a `.jsonl` sits directly in it or a `subagents` directory is one level
+ * down. The project is then the root's own basename.
  * Population: every `.jsonl` under `--root`, tool_use blocks deduplicated by id, entries
  * stamped from `--since` on. A `subagents` path segment marks a subagent transcript.
  * - phrase: a Bash result holds `no matches found`. Every phrase hit is a failure.
- * - strict: a phrase result that holds `no matches found: <token>`, the form zsh prints.
+ * - strict: a phrase result with a line zsh printed, one that starts with
+ *   `(eval):<n>: no matches found: ` or `zsh:<n>: no matches found: `. Quoted copies do not count.
  * - refusal: a phrase result that holds `has an unquoted glob`, the Bash guard's block text.
  * - flag: a strict result whose first token starts with `--` and holds `=`.
  * - retry: within the next four tool calls, a Bash call whose first 600 characters are at least
@@ -18,14 +22,14 @@
  *   assistant messages between the failure and its retry, weighted the report's way: 1-hour
  *   cache writes at 2, 5-minute writes at 1.25, reads at 0.1.
  * Breakdowns: per day and project class, per category, per agent type, per project class.
- * Project class comes from the project directory name: `studio-buddy`, `eval-tmp`
- * (`houserules-ev`), `houserules`, else `other`.
+ * Project class is the project directory name without a leading `-Users-<name>-` and `Projects-`
+ * and without a trailing `--claude-worktrees-...`. A name that holds `houserules-ev` is `eval-tmp`.
  *
  * Exit codes: 0 printed, 2 missing flag. Reads transcripts and `.meta.json` siblings, writes
  * stdout only. Node builtins only.
  */
 import { readdirSync, readFileSync } from 'node:fs';
-import { basename, join, sep } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 interface Tally {
@@ -114,13 +118,8 @@ interface TranscriptData {
   messageWeights: Map<string, number>;
 }
 
-const STRICT_PATTERN = /no matches found: (\S+)/g;
+const STRICT_PATTERN = /^(?:\(eval\)|zsh):\d+: no matches found: (\S+)/gm;
 const COMMAND_SPLIT = /&&|\|\||;|\||\n|\$\(|`/;
-const PROJECT_CLASSES = [
-  'studio-buddy',
-  'houserules-ev',
-  'houserules',
-] as const;
 const WRAPPER_WORDS = new Set([
   'sudo',
   'time',
@@ -182,12 +181,13 @@ function readResultText(content: unknown): string {
     .join('\n');
 }
 
-function classifyProject(projectDir: string): string {
-  const name = PROJECT_CLASSES.find((candidate) =>
-    projectDir.includes(candidate),
-  );
-  if (name === undefined) return 'other';
-  return name === 'houserules-ev' ? 'eval-tmp' : name;
+/** Names the class of a transcript project directory. A repo's worktrees share its class. */
+export function classifyProject(projectDir: string): string {
+  if (projectDir.includes('houserules-ev')) return 'eval-tmp';
+  return projectDir
+    .replace(/--claude-worktrees-.*$/, '')
+    .replace(/^-Users-[^-]+-/, '')
+    .replace(/^Projects-/, '');
 }
 
 function findSegmentVerb(command: string, token: string): string {
@@ -667,8 +667,13 @@ export function countZsh(root: string, since: string): ZshCounts {
     recursive: true,
     encoding: 'utf8',
   }).filter((path) => path.endsWith('.jsonl'));
+  const isProjectDir = relativePaths.some((path) => {
+    const [, second] = path.split(sep);
+    return second === undefined || second === 'subagents';
+  });
+  const rootProject = isProjectDir ? [basename(resolve(root))] : [];
   for (const relativePath of relativePaths.sort()) {
-    const parts = relativePath.split(sep);
+    const parts = [...rootProject, ...relativePath.split(sep)];
     const isSubagent = parts.includes('subagents');
     const sessionKey = `${parts[0]}/${isSubagent ? parts[1] : parts[1]!.slice(0, -'.jsonl'.length)}`;
     const session = sessions.get(sessionKey) ?? {
@@ -857,7 +862,7 @@ function main(args: string[]): number {
   const since = readFlag(args, '--since');
   if (!root || !since) {
     process.stderr.write(
-      'usage: node zsh-count.ts --root <projects dir> --since <YYYY-MM-DD>\n',
+      'usage: node zsh-count.ts --root <projects dir | project dir> --since <YYYY-MM-DD>\n',
     );
     return 2;
   }

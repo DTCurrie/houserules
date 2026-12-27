@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Writes an `agent-ledger@2` file: one row per chain, where a chain is one main transcript
+ * Writes an `agent-ledger@3` file: one row per chain, where a chain is one main transcript
  * `<slug>/<session>.jsonl` or one subagent transcript `<slug>/<session>/subagents/agent-<id>.jsonl`.
  *
  * Usage: node agent-ledger.ts --machine <local|work> --out <file> [--schema <path>] <repoRoot>...
@@ -37,9 +37,9 @@ const TOKEN_FIELDS = [
   'cacheWrite1h',
 ] as const;
 
-const SCHEMA_VERSION = 'agent-ledger@2';
+const SCHEMA_VERSION = 'agent-ledger@3';
 const EMBEDDED_KEYS =
-  'schema                         string        "agent-ledger@2"\nmachine                        string        fixed keyword, local | work\ngeneratedAt                    string        ISO timestamp of the run\nrepos[]                        object        one per repo walked\nrepos[].repo                   string        repo label\nrepos[].sessions               number        main transcripts walked\nrepos[].chains                 number        rows emitted for this repo\nrepos[].turns                  number        sum of rows[].turns\nrepos[].weightedInput          number        sum of rows[].weightedInput\nrepos[].placeholderTurns       number        sum of rows[].placeholderTurns\nrows[]                         object        one per chain\nrows[].id                      string        chain id\nrows[].repo                    string        repo label\nrows[].session                 string        session id prefix\nrows[].kind                    string        fixed keyword, main | subagent\nrows[].agentType               string|null   meta `agentType`, null for main\nrows[].spawnDepth              number        meta `spawnDepth`, 0 for main\nrows[].parent                  string|null   chain id, see Parent\nrows[].model                   string|null   meta `model`, null for main or when absent\nrows[].pickedEffortModel       string|null   meta `pickedEffortModel`, null when absent\nrows[].effort                  string|null   subagent: the spawning Agent call\'s `effort` input; main: the transcript\'s recorded `perTurnEffort`, most turns win; null is unknown; fixed keyword\nrows[].turns                   number\nrows[].placeholderTurns        number        turns whose usage was excluded\nrows[].turnsByModel{}          number        keys are model ids\nrows[].tokens                  object\nrows[].tokens.input            number        fresh input\nrows[].tokens.output           number\nrows[].tokens.cacheRead        number\nrows[].tokens.cacheWrite       number\nrows[].tokens.cacheWrite1h     number        1-hour part of cacheWrite\nrows[].weightedInput           number        see Shared definitions\nrows[].firstTs                 string|null   ISO timestamp of the first turn\nrows[].lastTs                  string|null   ISO timestamp of the last turn\nrows[].tools{}                 object        keys are tool names\nrows[].tools{}.uses            number        tool_use blocks emitted by this chain\nrows[].tools{}.resultBytes     number        UTF-8 bytes of the matching tool_result content\nrows[].skills{}                number        keys are skill names, value is Skill tool invocations\nrows[].ruleLoads{}             object        keys are paths under .claude/rules/\nrows[].ruleLoads{}.count       number\nrows[].ruleLoads{}.bytes       number\nrows[].series                  object        column-major per-turn series\nrows[].series.ts[]             string|null   ISO timestamp\nrows[].series.model[]          string|null   model id\nrows[].series.input[]          number\nrows[].series.output[]         number\nrows[].series.cacheRead[]      number\nrows[].series.cacheWrite[]     number\nrows[].series.cacheWrite1h[]   number        1-hour part of cacheWrite\nrows[].series.counted[]        boolean       false on a placeholder-usage turn\nrows[].series.tools[]          array         tool names called on this turn, in order\nrows[].series.tools[][]        string        tool name\nrows[].series.markers[]        array         markers on this turn, empty when none\nrows[].series.markers[][]      object        one marker\nrows[].series.markers[][].kind string        fixed keyword\nrows[].series.markers[][].status string|null report marker only\nrows[].series.markers[][].action string|null artifact marker only\nrows[].series.markers[][].intent string|null artifact marker only\nrows[].series.markers[][].edits boolean|null artifact marker only, true when the call carried `edits`\nrows[].series.markers[][].typed boolean|null artifact marker only, true when the call named a type\n';
+  "schema                         string        \"agent-ledger@3\"\nmachine                        string        fixed keyword, local | work\ngeneratedAt                    string        ISO timestamp of the run\nrepos[]                        object        one per repo walked\nrepos[].repo                   string        repo label\nrepos[].sessions               number        main transcripts walked\nrepos[].chains                 number        rows emitted for this repo\nrepos[].turns                  number        sum of rows[].turns\nrepos[].weightedInput          number        sum of rows[].weightedInput\nrepos[].placeholderTurns       number        sum of rows[].placeholderTurns\nrows[]                         object        one per chain\nrows[].id                      string        chain id\nrows[].repo                    string        repo label\nrows[].session                 string        session id prefix\nrows[].kind                    string        fixed keyword, main | subagent\nrows[].agentType               string|null   meta `agentType`, null for main\nrows[].spawnDepth              number        meta `spawnDepth`, 0 for main\nrows[].parent                  string|null   chain id, see Parent\nrows[].model                   string|null   meta `model`, null for main or when absent\nrows[].pickedEffortModel       string|null   meta `pickedEffortModel`, null when absent\nrows[].effort                  string|null   subagent: the spawning Agent call's `effort` input; main: the transcript's recorded `perTurnEffort`, most turns win; null is unknown; fixed keyword\nrows[].entrypoint              string|null   main: the transcript's first recorded entrypoint; null for a subagent or when none is recorded\nrows[].turns                   number\nrows[].placeholderTurns        number        turns whose usage was excluded\nrows[].turnsByModel{}          number        keys are model ids\nrows[].tokens                  object\nrows[].tokens.input            number        fresh input\nrows[].tokens.output           number\nrows[].tokens.cacheRead        number\nrows[].tokens.cacheWrite       number\nrows[].tokens.cacheWrite1h     number        1-hour part of cacheWrite\nrows[].weightedInput           number        see Shared definitions\nrows[].firstTs                 string|null   ISO timestamp of the first turn\nrows[].lastTs                  string|null   ISO timestamp of the last turn\nrows[].tools{}                 object        keys are tool names\nrows[].tools{}.uses            number        tool_use blocks emitted by this chain\nrows[].tools{}.resultBytes     number        UTF-8 bytes of the matching tool_result content\nrows[].skills{}                number        keys are skill names, value is Skill tool invocations\nrows[].ruleLoads{}             object        keys are paths under .claude/rules/\nrows[].ruleLoads{}.count       number\nrows[].ruleLoads{}.bytes       number\nrows[].series                  object        column-major per-turn series\nrows[].series.ts[]             string|null   ISO timestamp\nrows[].series.model[]          string|null   model id\nrows[].series.input[]          number\nrows[].series.output[]         number\nrows[].series.cacheRead[]      number\nrows[].series.cacheWrite[]     number\nrows[].series.cacheWrite1h[]   number        1-hour part of cacheWrite\nrows[].series.counted[]        boolean       false on a placeholder-usage turn\nrows[].series.tools[]          array         tool names called on this turn, in order\nrows[].series.tools[][]        string        tool name\nrows[].series.markers[]        array         markers on this turn, empty when none\nrows[].series.markers[][]      object        one marker\nrows[].series.markers[][].kind string        fixed keyword\nrows[].series.markers[][].status string|null report marker only\nrows[].series.markers[][].action string|null artifact marker only\nrows[].series.markers[][].intent string|null artifact marker only\nrows[].series.markers[][].edits boolean|null artifact marker only, true when the call carried `edits`\nrows[].series.markers[][].typed boolean|null artifact marker only, true when the call named a type\n";
 
 // Same constants as packages/cli/src/commands/report/token-usage.ts and transcript-events.ts.
 const CACHE_READ_WEIGHT = 0.1;
@@ -87,6 +87,8 @@ const SESSION_PREFIX = /^[0-9a-f]{8}$/;
 const CHAIN_ID = /^[A-Za-z0-9._-]{1,100}\/[0-9a-f]{8}\/(?:main|[0-9a-z]{8})$/;
 const ISO_TIMESTAMP =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+// Repeats the pattern in `entrypoint.ts` so a lone copy of this file runs.
+const ENTRYPOINT = /^[a-z][a-z0-9-]{0,31}$/;
 const RULE_PATH = /^\.claude\/rules\/(?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]+$/;
 const RULES_DIR_MARKER = `${sep}.claude${sep}rules${sep}`;
 
@@ -166,6 +168,7 @@ interface LedgerRow {
   model: string | null;
   pickedEffortModel: string | null;
   effort: string | null;
+  entrypoint: string | null;
   turns: number;
   placeholderTurns: number;
   turnsByModel: Record<string, number>;
@@ -243,6 +246,7 @@ const valuePolicy: Record<string, Policy> = {
   'rows[].model': matches(MODEL_ID),
   'rows[].pickedEffortModel': matches(MODEL_ID),
   'rows[].effort': isFixed(EFFORTS),
+  'rows[].entrypoint': matches(ENTRYPOINT),
   'rows[].firstTs': matches(ISO_TIMESTAMP),
   'rows[].lastTs': matches(ISO_TIMESTAMP),
   'rows[].series.ts[]': matches(ISO_TIMESTAMP),
@@ -885,6 +889,15 @@ function recordedEffort(records: Json[]): string | null {
   return winner;
 }
 
+function firstEntrypoint(records: Json[]): string | null {
+  for (const record of records) {
+    const { entrypoint } = record;
+    if (typeof entrypoint === 'string' && ENTRYPOINT.test(entrypoint))
+      return entrypoint;
+  }
+  return null;
+}
+
 function spawnLink(
   chain: Chain,
   chains: Chain[],
@@ -933,6 +946,7 @@ function buildRow(
     model: meta ? stringOrNull(meta.model) : null,
     pickedEffortModel: meta ? stringOrNull(meta.pickedEffortModel) : null,
     effort,
+    entrypoint: meta ? null : firstEntrypoint(chain.records),
     turns: row.turns,
     placeholderTurns: row.placeholderTurns,
     turnsByModel: row.turnsByModel,

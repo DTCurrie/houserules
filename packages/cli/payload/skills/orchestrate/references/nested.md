@@ -62,7 +62,7 @@ Every later message to this orchestrator goes to that id with `SendMessage`.
 under it. Put one line under them for anything the columns cannot carry. Never send `continue` to
 an orchestrator whose `Diff size` line ends `over budget` without the owner's answer to its
 `Ruling needed`, which offers stopping and committing, splitting a new phase, or continuing at a
-new budget. The wave-close procedure is in `SKILL.md` §7. Read `Removed beyond plan` before any `continue`. When it is not `none`,
+new budget. That hold reads the gated line, never the `phase total` line. The wave-close procedure is in `SKILL.md` §7. Read `Removed beyond plan` before any `continue`. When it is not `none`,
 ask the owner whether to restore or keep each removal, whatever the first line says. Scan
 `Rulings made` too, and treat an entry there that deletes a feature, prop, or user-visible file as
 a `Removed beyond plan` entry, because an orchestrator can file a removal in the wrong section. Never send

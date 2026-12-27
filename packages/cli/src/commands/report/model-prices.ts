@@ -9,12 +9,16 @@ const TOKENS_PER_MILLION = 1_000_000;
 // .claude/plans/health-2026-11-18/baseline/cost-map.mjs. Cache reads use the multiple the
 // table states per model (0.025x Fable, 0.05x Opus 5.5 and Sonnet 5.5) and its general 0.1x
 // elsewhere. Haiku's long-prompt tier (over 100k prompt tokens) is not modeled, since a
-// per-model slice cannot see a single request's prompt size. Refresh when prices change.
+// per-model slice cannot see a single request's prompt size. The Opus 5.6 and Sonnet 5.6 rows
+// were read on 2026-12-26 from https://platform.claude.com/docs/en/about-claude/pricing.
+// Refresh when prices change.
 const MODEL_PRICES: Record<string, ModelPrice> = {
   'claude-fable-5-2': { input: 8, output: 40, cacheRead: 0.2 },
   'claude-fable-5-1': { input: 10, output: 50, cacheRead: 0.25 },
+  'claude-opus-5-6': { input: 4, output: 20, cacheRead: 0.2 },
   'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2 },
   'claude-opus-5': { input: 5, output: 25, cacheRead: 0.5 },
+  'claude-sonnet-5-6': { input: 2, output: 10, cacheRead: 0.1 },
   'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1 },
   'claude-sonnet-5': { input: 2, output: 10, cacheRead: 0.2 },
   'claude-haiku-4-5': { input: 1, output: 5, cacheRead: 0.1 },
@@ -22,7 +26,7 @@ const MODEL_PRICES: Record<string, ModelPrice> = {
 };
 
 // A table id matches itself, or itself followed by a snapshot date (`-20261001`, `@20261001`)
-// or a context-window tag (`[1m]`). Any other suffix is a different model: `claude-opus-5-6`
+// or a context-window tag (`[1m]`). Any other suffix is a different model: `claude-opus-5-7`
 // must not fall back to the `claude-opus-5` row.
 const MODEL_SUFFIX = /^(?:[-@]\d{8}|\[[^\]]*\])?$/;
 

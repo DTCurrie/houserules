@@ -3,6 +3,7 @@
  * Prints how many lines and files the working tree changes against a base ref, and fails past a limit.
  *
  * Usage: diff-size.mjs --base <ref> [--lines <n>] [--files <n>] [--paths <root,root | root root>]
+ *        diff-size.mjs --base <ref> --total [--paths <root,root | root root>]
  *
  * `--base` is required, and names a commit or a tree id. A tree id is how a phase worktree
  * counts only its own edits, since `phase-worktree.mjs create` records the seeded index as one.
@@ -16,7 +17,11 @@
  * count like any other, with no exclusion list. Under `--paths`, a file renamed into a root
  * from outside it counts as a new file.
  *
- * Prints exactly one line to stdout: `diff-size: <L> of <lines> lines, <F> of <files> files,
+ * `--total` takes no value and applies no limit. It prints exactly
+ * `diff-size: <L> lines, <F> files, phase total` and exits 0 whatever the size. `--lines` or
+ * `--files` beside it is a usage error.
+ *
+ * Without `--total` it prints exactly one line to stdout: `diff-size: <L> of <lines> lines, <F> of <files> files,
  * within budget`, or ending `over budget`. Exit 0 is within both limits, 1 is past either one,
  * 2 is a usage error, a base that does not resolve, or a run outside a git repository.
  *
@@ -32,7 +37,7 @@ const GIT_MAX_BYTES = 256 * 1024 * 1024;
 const DEFAULT_LINE_LIMIT = 600;
 const DEFAULT_FILE_LIMIT = 50;
 const USAGE =
-  'usage: diff-size.mjs --base <ref> [--lines <n>] [--files <n>] [--paths <root,root | root root>]';
+  'usage: diff-size.mjs --base <ref> [--lines <n>] [--files <n>] [--paths <root,root | root root>]\n       diff-size.mjs --base <ref> --total [--paths <root,root | root root>]';
 const FLAGS = ['--base', '--lines', '--files', '--paths'];
 const NEWLINE_BYTE = 0x0a;
 /** A rename entry's old and new paths follow its counts as two more NUL-separated fields. */
@@ -52,6 +57,8 @@ interface Options {
   files: number;
   /** Path roots the count is limited to. Empty counts the whole tree. */
   paths: string[];
+  /** Reports the size with no limit applied. */
+  isTotalOnly: boolean;
 }
 
 interface Size {
@@ -62,11 +69,16 @@ interface Size {
 /** Parses the flags, or returns the message for a malformed one. */
 function parseArgs(args: string[]): Options | string {
   let base: string | undefined;
-  let lines = DEFAULT_LINE_LIMIT;
-  let files = DEFAULT_FILE_LIMIT;
+  let lines: number | undefined;
+  let files: number | undefined;
+  let isTotalOnly = false;
   let paths: string[] = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index] ?? '';
+    if (arg === '--total') {
+      isTotalOnly = true;
+      continue;
+    }
     const equalsIndex = arg.indexOf('=');
     const flag = equalsIndex === -1 ? arg : arg.slice(0, equalsIndex);
     if (!FLAGS.includes(flag)) {
@@ -106,7 +118,16 @@ function parseArgs(args: string[]): Options | string {
     else files = Number(value);
   }
   if (base === undefined) return `--base is required\n${USAGE}`;
-  return { base, lines, files, paths };
+  if (isTotalOnly && (lines !== undefined || files !== undefined)) {
+    return `--total takes no --lines or --files\n${USAGE}`;
+  }
+  return {
+    base,
+    lines: lines ?? DEFAULT_LINE_LIMIT,
+    files: files ?? DEFAULT_FILE_LIMIT,
+    paths,
+    isTotalOnly,
+  };
 }
 
 /**
@@ -209,6 +230,10 @@ function run(args: string[], cwd: string): RunResult {
     lines: tracked.lines + fresh.lines,
     files: tracked.files + fresh.files,
   };
+  if (options.isTotalOnly) {
+    const stdout = `diff-size: ${size.lines} lines, ${size.files} files, phase total\n`;
+    return { status: 0, stdout, stderr: '' };
+  }
   return {
     status: isOverBudget(size, options) ? 1 : 0,
     stdout: `${summary(size, options)}\n`,

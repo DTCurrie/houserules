@@ -10,7 +10,7 @@
  * the paths from a baseline `sessions.txt`, the first tab-separated field of each line that is not
  * a `#` comment, and keeps the main transcripts. `--min-seconds` drops waits shorter than n
  * seconds, 30 by default. `--json` also writes
- * `{ "schema": "wait-timeline@2", "waits": [{ "session", "waiter", "awaited", "start", "end", "seconds", "otherWork", "endedBy", "charge" }] }`.
+ * `{ "schema": "wait-timeline@3", "waits": [{ "session", "waiter", "awaited", "start", "end", "seconds", "otherWork", "endedBy", "charge" }] }`.
  * Rows are sorted by session, then start.
  *
  * Definitions. A party is one transcript, `main` or a subagent named by its agent id. Its own
@@ -45,7 +45,8 @@
  * - `notice <task>`: a task notification of any other kind.
  * - `message <agent>`: a peer message that is not a hand-back.
  * - `coordinator`: a message from the party that spawned this subagent, its brief included.
- * - `user`: a human prompt to main, or the answer to `AskUserQuestion`.
+ * - `user`: a human prompt to main, the answer to `AskUserQuestion`, or an `artifact-auto-react`
+ *   task notification, which a comment on an artifact causes.
  * - `sleep`: a foreground keepalive command returned.
  * - `harness`: an input with no origin that only the harness writes, such as a hand-back nudge.
  *
@@ -68,7 +69,7 @@ import { basename, dirname, join } from 'node:path';
 import { isCompactionRecord } from './compaction.ts';
 import { isKeepaliveCommand } from './keepalive.ts';
 
-const SCHEMA_VERSION = 'wait-timeline@2';
+const SCHEMA_VERSION = 'wait-timeline@3';
 const DEFAULT_MIN_SECONDS = 30;
 const OTHER_WORK_SLACK_SECONDS = 5;
 /**
@@ -147,6 +148,7 @@ interface TimedRecord extends TranscriptRecord {
 interface ClassifiedInput {
   kind: string;
   subject: string | null;
+  isArtifactReaction?: boolean;
 }
 
 interface WaitInput extends ClassifiedInput {
@@ -349,6 +351,8 @@ function classifyInput(
   }
   if (origin.kind === 'task-notification') {
     const text = contentText(record);
+    if (tagContent(text, 'task-type') === 'artifact-auto-react')
+      return { kind: 'user', subject: null, isArtifactReaction: true };
     const taskId = tagContent(text, 'task-id');
     const summary = tagContent(text, 'summary') ?? '';
     if (/^Agent .* finished$/.test(summary))
@@ -466,10 +470,13 @@ function replacesUnanswered(earlier: WaitInput, later: WaitInput): boolean {
 }
 
 /**
- * Sets `isResent` on each `user` input that the next `user` input repeats or edits.
+ * Sets `isResent` on each typed `user` input that the next one repeats or edits. Artifact
+ * reactions share one fixed text, so they are not compared.
  */
 function markResentPrompts(inputs: WaitInput[]): void {
-  const prompts = inputs.filter((input) => input.kind === 'user');
+  const prompts = inputs.filter(
+    (input) => input.kind === 'user' && !input.isArtifactReaction,
+  );
   for (let index = 0; index + 1 < prompts.length; index++) {
     const earlier = prompts[index]!;
     const later = prompts[index + 1]!;

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Checks an `agent-ledger@2` file (an `@1` file is read on its older flat 1.25 basis). Three checks, exit 1 on any failure.
+ * Checks an `agent-ledger@3` or `@2` file (an `@1` file is read on its older flat 1.25 basis). Three checks, exit 1 on any failure.
  *
  * (a) Per repo, `repos[].turns` and `repos[].weightedInput` against the `-- totals --` turns
  *     and cost-weighted input-equivalent of `<reports>/local-report-<repo>.txt`. A difference passes only
@@ -33,7 +33,11 @@ import { fileURLToPath } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const EXIT_FAILURE = 1;
 const EXIT_USAGE = 2;
-const ACCEPTED_LEDGER_SCHEMAS = ['agent-ledger@1', 'agent-ledger@2'];
+const ACCEPTED_LEDGER_SCHEMAS = [
+  'agent-ledger@1',
+  'agent-ledger@2',
+  'agent-ledger@3',
+];
 const CACHE_READ_WEIGHT = 0.1;
 const CACHE_WRITE_WEIGHT = 1.25;
 const CACHE_WRITE_1H_WEIGHT = 2;

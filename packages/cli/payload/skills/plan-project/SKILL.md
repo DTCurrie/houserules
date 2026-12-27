@@ -44,6 +44,10 @@ as a project.
 
 ## 1. Name the plan and scaffold the workspace
 
+When a note on the prompt sends the plan to a review file, write the draft there and say the
+scaffold runs on approval. Write no workspace until the owner says start. Then scaffold from the
+draft, and §4's stop follows.
+
 Pick a short kebab slug for the effort, such as `auth-rework` or `payments-v2`. Stamp the date once so
 the docs are dateable on resume:
 
