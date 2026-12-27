@@ -1,7 +1,7 @@
 import { isAbsolute, relative } from 'node:path';
 
 import { renderTable } from './render-table.js';
-import type { Corpus } from './transcript-events.js';
+import { isHeadlessSession, type Corpus } from './transcript-events.js';
 
 // Matches doctor/resident-surface.ts so the two token figures compare.
 const BYTES_PER_TOKEN_ESTIMATE = 4;
@@ -53,8 +53,11 @@ export interface ResidentContextReport {
   rows: ResidentContextRow[];
   recorded: number;
   totalSessions: number;
+  /** Median over the recorded interactive sessions, or over every recorded one without {@link interactiveSessions}. */
   medianResidentBytes: number;
   medianEstimatedTokens: number;
+  /** Interactive sessions behind the two medians. Absent in an export whose medians hold headless runs too. */
+  interactiveSessions?: number;
   /** Absent in an export written before medians were split by entrypoint. */
   medianByEntrypoint?: EntrypointMedian[];
 }
@@ -89,7 +92,8 @@ export function entrypointMedians(
 }
 
 /**
- * Medians cover recorded sessions only, since an unrecorded one has nothing to measure.
+ * Medians cover recorded interactive sessions only. An unrecorded one has nothing to measure,
+ * and a headless run starts with a different context.
  * Pass `top` to render nested-memory file paths relative to the repo root.
  */
 export function computeResidentContext(
@@ -165,14 +169,20 @@ export function computeResidentContext(
     };
   });
   const recordedRows = rows.filter((row) => row.recorded);
+  const interactiveRows = recordedRows.filter(
+    (row) => !isHeadlessSession(corpus, row.session),
+  );
   return {
     rows,
     recorded: recordedRows.length,
     totalSessions: rows.length,
-    medianResidentBytes: median(recordedRows.map((row) => row.residentBytes)),
-    medianEstimatedTokens: median(
-      recordedRows.map((row) => row.estimatedTokens),
+    medianResidentBytes: median(
+      interactiveRows.map((row) => row.residentBytes),
     ),
+    medianEstimatedTokens: median(
+      interactiveRows.map((row) => row.estimatedTokens),
+    ),
+    interactiveSessions: interactiveRows.length,
     medianByEntrypoint: entrypointMedians(recordedRows),
   };
 }
@@ -262,8 +272,16 @@ function compareNestedMemoryFiles(
 
 function medianLines(report: ResidentContextReport): string[] {
   const groups = report.medianByEntrypoint ?? entrypointMedians(report.rows);
+  const scope =
+    report.interactiveSessions === undefined
+      ? 'all sessions'
+      : `interactive, ${formatCount(report.interactiveSessions)} session(s)`;
   return [
-    `medians (all sessions): total ${formatCount(report.medianResidentBytes)} bytes, ~tokens ${formatCount(report.medianEstimatedTokens)}`,
+    ...(report.interactiveSessions === 0
+      ? []
+      : [
+          `medians (${scope}): total ${formatCount(report.medianResidentBytes)} bytes, ~tokens ${formatCount(report.medianEstimatedTokens)}`,
+        ]),
     ...groups.map(
       (group) =>
         `medians (${group.entrypoint}, ${formatCount(group.sessions)} session(s)): total ${formatCount(group.medianResidentBytes)} bytes, ~tokens ${formatCount(group.medianEstimatedTokens)}`,

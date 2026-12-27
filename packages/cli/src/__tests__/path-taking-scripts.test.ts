@@ -184,3 +184,52 @@ describe('passPathsDefault', () => {
     });
   });
 });
+
+describe('passPathsDefault with fix.pathTakingCommands', () => {
+  function judge(script: string, pathTakingCommands?: string[]) {
+    const ctx = makeCtx({
+      rootPkg: { name: 'x', scripts: { 'lint:md': script } },
+    });
+    const targets = [makeTarget({ fixCommands: ['lint:md'] })];
+    return passPathsDefault(ctx, targets, {
+      filterFlag: '',
+      pathTakingCommands,
+    });
+  }
+
+  it.each([
+    ['markdownlint-cli2 --fix'],
+    ['node scripts/fix-paths.mjs'],
+    [`sh -c 'eslint --fix "$@"' --`],
+  ])('rejects %s until its name is declared', (script) => {
+    expect(judge(script)).toEqual({
+      isOn: false,
+      rejectedScripts: ['lint:md'],
+    });
+    expect(judge(script, ['lint:md'])).toEqual({
+      isOn: true,
+      rejectedScripts: [],
+    });
+  });
+
+  it.each([['eslint --fix'], ['prettier --write']])(
+    'accepts %s with no key',
+    (script) => {
+      expect(judge(script)).toEqual({ isOn: true, rejectedScripts: [] });
+    },
+  );
+
+  it('changes nothing for a declared script the built-in check accepts', () => {
+    expect(judge('eslint --fix', ['lint:md'])).toEqual({
+      isOn: true,
+      rejectedScripts: [],
+    });
+  });
+
+  it('changes nothing for a declared name that is not a fix script', () => {
+    expect(judge('markdownlint-cli2 --fix', ['other'])).toEqual({
+      isOn: false,
+      rejectedScripts: ['lint:md'],
+    });
+  });
+});

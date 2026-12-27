@@ -639,12 +639,15 @@ function emit(verdict: Verdict): void {
 }
 
 /** One JSONL line for a settled hook, the shape of `HookRunRecord` in the CLI's `hook-runs-log.ts`. */
-function runLine(event: string, result: HookResult): string {
+function runLine(input: JsonObject, result: HookResult): string {
   const { outcome } = result;
+  const sessionId = input['session_id'];
   return `${JSON.stringify({
     at: new Date().toISOString(),
-    event,
+    event: eventOf(input),
+    ...(typeof sessionId === 'string' ? { sessionId } : {}),
     script: result.entry.script,
+    outcome: outcome.kind,
     exitCode: outcome.kind === 'exited' ? outcome.code : null,
     hasOutput: result.stdout !== '' || result.stderr !== '',
     durationMilliseconds: result.durationMilliseconds,
@@ -655,7 +658,11 @@ function runLine(event: string, result: HookResult): string {
  * Appends one line per result to the run log, rotating it first when it is past the cap. Every
  * failure is swallowed, since a hook must never change its verdict or print over its own bookkeeping.
  */
-function recordRuns(root: string, event: string, results: HookResult[]): void {
+function recordRuns(
+  root: string,
+  input: JsonObject,
+  results: HookResult[],
+): void {
   if (results.length === 0) return;
   try {
     const logPath = join(root, RUNS_LOG_PATH);
@@ -669,7 +676,7 @@ function recordRuns(root: string, event: string, results: HookResult[]): void {
     }
     appendFileSync(
       logPath,
-      results.map((result) => runLine(event, result)).join(''),
+      results.map((result) => runLine(input, result)).join(''),
     );
   } catch {
     // Bookkeeping only.
@@ -693,7 +700,7 @@ async function dispatch(): Promise<Verdict> {
   const results = await Promise.all(
     selected.map((entry) => runHook(root, entry, event, stdin)),
   );
-  recordRuns(root, event, results);
+  recordRuns(root, input, results);
   const eventHasBlock = entries.some((entry) => entry.onFailure === 'block');
   return verdictFor(results, event, eventHasBlock);
 }

@@ -1,15 +1,22 @@
 import { existsSync, readdirSync } from 'node:fs';
 
 import type { Corpus } from './transcript-events.js';
-import { skillFires } from './transcript-events.js';
+import { isHeadlessSession, skillFires } from './transcript-events.js';
 import { renderTable } from './render-table.js';
 
 export interface SkillAdoptionReport {
   counts: SkillCount[];
   installed: string[];
   dead: string[];
+  /**
+   * Interactive sessions with any hook fire. In a document with no {@link headlessSessions},
+   * this and {@link totalSessions} count headless runs too.
+   */
   toolsetActiveSessions: number;
+  /** Interactive sessions, the denominator for {@link toolsetActiveSessions}. */
   totalSessions: number;
+  /** Headless runs left out of both counts. Absent in a document exported before they were told apart. */
+  headlessSessions?: number;
 }
 
 interface SkillCount {
@@ -40,15 +47,19 @@ export function computeSkillAdoption(
   const dead = installed.filter((name) => !bySkill.has(name));
 
   let toolsetActiveSessions = 0;
-  for (const session of corpus.sessions.values())
-    if (session.hookFires.length > 0) toolsetActiveSessions += 1;
+  let headlessSessions = 0;
+  for (const [sessionId, session] of corpus.sessions) {
+    if (isHeadlessSession(corpus, sessionId)) headlessSessions += 1;
+    else if (session.hookFires.length > 0) toolsetActiveSessions += 1;
+  }
 
   return {
     counts,
     installed,
     dead,
     toolsetActiveSessions,
-    totalSessions: corpus.sessions.size,
+    totalSessions: corpus.sessions.size - headlessSessions,
+    headlessSessions,
   };
 }
 
@@ -74,6 +85,10 @@ export function renderSkillAdoption(report: SkillAdoptionReport): string[] {
   lines.push(
     `  toolset-active sessions: ${report.toolsetActiveSessions} of ${report.totalSessions} (any hook fire; adoption reads against these)`,
   );
+  if (report.headlessSessions)
+    lines.push(
+      `  (${report.headlessSessions} headless run(s) left out of that count. The skill table still holds their fires.)`,
+    );
   if (report.installed.length)
     lines.push(
       '',

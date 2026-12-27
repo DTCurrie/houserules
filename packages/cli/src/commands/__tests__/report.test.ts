@@ -317,13 +317,18 @@ describe('report', () => {
     const DAY_MS = 86_400_000;
     const WARNING = /cleanupPeriodDays, default 30/;
 
-    function addSession(name: string, timestamp: string): void {
+    function addSession(
+      name: string,
+      timestamp: string,
+      entrypoint?: string,
+    ): void {
       const top = runIn(root, 'git', ['rev-parse', '--show-toplevel']).trim();
       writeFileSync(
         join(cfgDir, 'projects', claudeProjectDir(top), `${name}.jsonl`),
         `${JSON.stringify({
           type: 'assistant',
           timestamp,
+          entrypoint,
           message: {
             model: 'claude-opus-4-8',
             usage: { input_tokens: 1, output_tokens: 1 },
@@ -346,7 +351,22 @@ describe('report', () => {
       const r = runCli(['report', root], { env });
 
       expect(r.status, r.stderr).toBe(0);
-      expect(r.stdout).toContain('sessions: 2, from 2026-05-01 to 2026-05-03');
+      expect(r.stdout).toContain(
+        'sessions: 2, from 2026-05-01 to 2026-05-03, 0 headless',
+      );
+    });
+
+    it('counts a headless run in the status line and leaves it out of the per-session share', () => {
+      addSession('sess-22222222', '2026-05-02T12:00:00.000Z', 'cli');
+      addSession('sess-33333333', '2026-05-03T12:00:00.000Z', 'sdk-cli');
+
+      const r = runCli(['report', root], { env });
+
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain(
+        'sessions: 3, from 2026-05-01 to 2026-05-03, 1 headless',
+      );
+      expect(r.stdout).toContain('toolset-active sessions: 0 of 2');
     });
 
     it('warns when --since predates the oldest transcript', () => {
@@ -388,6 +408,61 @@ describe('report', () => {
       const r = runCli(['report', root, '--json'], { env });
 
       expect(() => JSON.parse(r.stdout)).not.toThrow();
+    });
+  });
+
+  describe('hook run log', () => {
+    function writeRunLog(lines: object[]): void {
+      mkdirSync(join(root, '.claude/state'), { recursive: true });
+      writeFileSync(
+        join(root, '.claude/state/hook-runs.jsonl'),
+        `${lines.map((line) => JSON.stringify(line)).join('\n')}\n`,
+      );
+    }
+
+    function buildStopRun(
+      script: string | undefined,
+      durationMilliseconds: number,
+      outcome?: string,
+    ): object {
+      return {
+        at: '2026-05-01T00:00:00.000Z',
+        event: 'Stop',
+        script,
+        outcome,
+        exitCode: outcome === 'exited' ? 0 : null,
+        hasOutput: false,
+        durationMilliseconds,
+      };
+    }
+
+    it('prints one row per Stop script with runs, median, p95, and timeouts', () => {
+      writeRunLog([
+        ...[50, 10, 40, 20, 30].map((ms) =>
+          buildStopRun('a.mjs', ms, 'exited'),
+        ),
+        buildStopRun('b.mjs', 700, 'exited'),
+        buildStopRun('b.mjs', 5000, 'timeout'),
+        buildStopRun('b.mjs', 900, 'exited'),
+        buildStopRun('c.mjs', 65, 'exited'),
+      ]);
+
+      const r = runCli(['report', root], { env });
+
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/^\s+a\.mjs\s+5\s+30\s+50\s+0\s*$/m);
+      expect(r.stdout).toMatch(/^\s+b\.mjs\s+3\s+900\s+5000\s+1\s*$/m);
+      expect(r.stdout).toMatch(/^\s+c\.mjs\s+1\s+65\s+65\s+0\s*$/m);
+    });
+
+    it('skips a line with no script name and still reports the rest', () => {
+      writeRunLog([buildStopRun(undefined, 8000), buildStopRun('a.mjs', 25)]);
+
+      const r = runCli(['report', root], { env });
+
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/^\s+a\.mjs\s+1\s+25\s+25\s+-\s*$/m);
+      expect(r.stdout).not.toContain('8000');
     });
   });
 

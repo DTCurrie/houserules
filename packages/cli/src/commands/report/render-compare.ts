@@ -133,6 +133,11 @@ function unionRows(
 function tokenRows(documents: ReportDocument[]): Row[] {
   return [
     row('sessions', documents, (doc) => doc.meta.sessions),
+    optionalRow(
+      'headless sessions',
+      documents,
+      (doc) => doc.meta.headlessSessions,
+    ),
     row('turns', documents, (doc) => doc.tokens.totals.turns),
     row('fresh input', documents, (doc) => doc.tokens.totals.input),
     row('output', documents, (doc) => doc.tokens.totals.output),
@@ -233,7 +238,7 @@ function skillRows(documents: ReportDocument[]): Row[] {
       documents,
       (doc) => doc.skills.toolsetActiveSessions,
     ),
-    row('total sessions', documents, (doc) => doc.skills.totalSessions),
+    row('adoption sessions', documents, (doc) => doc.skills.totalSessions),
     ...unionRows(
       documents,
       (doc) =>
@@ -319,15 +324,15 @@ function entrypointBytes(doc: ReportDocument): Map<string, number> {
 function residentRows(documents: ReportDocument[]): Row[] {
   return [
     row('recorded sessions', documents, (doc) => doc.residentContext.recorded),
-    row(
-      'median resident bytes',
-      documents,
-      (doc) => doc.residentContext.medianResidentBytes,
+    optionalRow('median resident bytes', documents, (doc) =>
+      doc.residentContext.interactiveSessions === 0
+        ? undefined
+        : doc.residentContext.medianResidentBytes,
     ),
-    row(
-      'median ~tokens',
-      documents,
-      (doc) => doc.residentContext.medianEstimatedTokens,
+    optionalRow('median ~tokens', documents, (doc) =>
+      doc.residentContext.interactiveSessions === 0
+        ? undefined
+        : doc.residentContext.medianEstimatedTokens,
     ),
     ...unionRows(
       documents,

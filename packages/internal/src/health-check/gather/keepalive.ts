@@ -2,10 +2,10 @@ const NAME = String.raw`[A-Za-z_]\w*`;
 const SECONDS = String.raw`\d+(?:\.\d+)?`;
 const BARE_SLEEP = new RegExp(String.raw`^sleep\s+${SECONDS}$`);
 const WAIT_LOOP = new RegExp(
-  String.raw`^(?:(${NAME})=\d+\s*;\s*)?while\s+(.+?)\s*;\s*do\s+(.+?)\s*;\s*done$`,
+  String.raw`^(?:(${NAME})=(\d+)\s*;\s*)?while\s+(.+?)\s*;\s*do\s+(.+?)\s*;\s*done$`,
 );
 const COUNTER_TEST = new RegExp(
-  String.raw`^\[\s+(?:"\$(${NAME})"|\$(${NAME}))\s+-lt\s+\d+\s+\]$`,
+  String.raw`^\[\s+(?:"\$(${NAME})"|\$(${NAME}))\s+-lt\s+(\d+)\s+\]$`,
 );
 const GREP_TEST = /^grep\s+-qE?(?:\s|$)/;
 const INCREMENT = new RegExp(
@@ -49,14 +49,41 @@ export function isKeepaliveCommand(command: unknown): boolean {
   if (BARE_SLEEP.test(unwrapped)) return true;
   const loop = WAIT_LOOP.exec(unwrapped);
   if (!loop) return false;
-  const [, initialized, condition, body] = loop;
-  // Groups 2 and 3 are not optional in WAIT_LOOP, so a match always fills them.
+  const [, initialized, , condition, body] = loop;
+  // Groups 3 and 4 are not optional in WAIT_LOOP, so a match always fills them.
   const counter = conditionCounter(condition!);
   if (counter === null) return false;
   if (initialized !== undefined && counter !== '' && initialized !== counter) {
     return false;
   }
   return isWaitBody(body!, counter);
+}
+
+/**
+ * Returns the seconds of sleep a keepalive command asks for: `<n>` for a bare `sleep <n>`, and
+ * the counter's remaining turns times the sleep for a wait loop. `undefined` for a command that
+ * is not a keepalive, and for a loop that only a `grep` test ends, since its text sets no cap.
+ */
+export function computeKeepaliveCapSeconds(
+  command: unknown,
+): number | undefined {
+  if (typeof command !== 'string' || !isKeepaliveCommand(command)) {
+    return undefined;
+  }
+  const unwrapped = unwrapBounded(command);
+  const loop = WAIT_LOOP.exec(unwrapped);
+  if (!loop) return findSleepSeconds(unwrapped);
+  const [, , start, condition, body] = loop;
+  // isKeepaliveCommand accepted the loop, so its condition splits and its body holds one sleep.
+  const limit = splitAtAnd(condition!)!
+    .map((test) => COUNTER_TEST.exec(test)?.[3])
+    .find((bound) => bound !== undefined);
+  if (limit === undefined) return undefined;
+  const sleep = body!
+    .split(';')
+    .map((step) => findSleepSeconds(step.trim()))
+    .find((seconds) => seconds !== undefined);
+  return Math.max(0, Number(limit) - Number(start ?? 0)) * sleep!;
 }
 
 /**
@@ -109,6 +136,13 @@ function conditionCounter(condition: string): string | null {
     counters.length + grepCount === tests.length;
   if (!isOneOfEachAtMost) return null;
   return counters[0] ?? '';
+}
+
+/** The `<n>` of a bare `sleep <n>`, or `undefined` for any other command. */
+function findSleepSeconds(command: string): number | undefined {
+  return BARE_SLEEP.test(command)
+    ? Number(command.slice('sleep'.length))
+    : undefined;
 }
 
 /** The variable a counter test reads, or `undefined` when `test` is not a counter test. */

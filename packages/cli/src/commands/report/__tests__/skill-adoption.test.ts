@@ -267,6 +267,51 @@ describe('computeSkillAdoption', () => {
     expect(report.totalSessions).toBe(2);
   });
 
+  it('leaves headless runs out of the toolset-active share and says how many', () => {
+    const corpus = emptyCorpus(['proj']);
+    ingestTranscript(
+      corpus,
+      'a.jsonl',
+      lines(
+        {
+          type: 'attachment',
+          sessionId: 'headless',
+          entrypoint: 'sdk-cli',
+          attachment: { hookName: 'SessionStart' },
+        },
+        {
+          type: 'attachment',
+          sessionId: 'active',
+          entrypoint: 'cli',
+          attachment: { hookName: 'PreToolUse' },
+        },
+        {
+          type: 'user',
+          sessionId: 'unstamped',
+          uuid: 'u7',
+          message: {
+            role: 'user',
+            content: '<command-name>/theta</command-name>',
+          },
+        },
+      ),
+    );
+
+    const report = computeSkillAdoption(
+      corpus,
+      join(tmpdir(), 'no-such-skills-dir'),
+    );
+    const text = renderSkillAdoption(report).join('\n');
+
+    expect(report).toMatchObject({
+      toolsetActiveSessions: 1,
+      totalSessions: 2,
+      headlessSessions: 1,
+    });
+    expect(text).toContain('toolset-active sessions: 1 of 2');
+    expect(text).toContain('1 headless run(s) left out');
+  });
+
   it('lists installed skill directories and the ones with zero fires as dead', () => {
     const corpus = emptyCorpus(['proj']);
     const text = lines({

@@ -1072,7 +1072,9 @@ function assignRange(
   header: ReportHeader,
 ): void {
   const rangeMatch = body
-    .map((l) => /^sessions: (\d+), from (\S+) to (\S+)\s*$/.exec(l))
+    .map((l) =>
+      /^sessions: (\d+), from (\S+) to (\S+?)(?:, \d+ headless)?\s*$/.exec(l),
+    )
     .find((match) => match !== null);
   if (rangeMatch) {
     project.range = { from: rangeMatch[2]!, to: rangeMatch[3]! };

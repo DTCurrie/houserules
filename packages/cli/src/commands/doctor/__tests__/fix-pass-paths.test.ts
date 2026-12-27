@@ -299,4 +299,46 @@ describe('checkFixPassPaths', () => {
 
     expect(checkFixPassPaths(ctx).findings).toEqual([]);
   });
+
+  it('gives no finding for a declared markdownlint-cli2 --fix with the key on', () => {
+    const scripts = {
+      'lint:fix': 'markdownlint-cli2 --fix',
+      format: 'prettier --write',
+    };
+
+    const result = checkFixPassPaths(
+      singlePackageCtx(scripts, {
+        passPaths: true,
+        pathTakingCommands: ['lint:fix'],
+      }),
+    );
+
+    expect(result.findings).toEqual([]);
+  });
+
+  it.each([[true], [false]])(
+    'names an undeclared markdownlint-cli2 --fix and offers fix.pathTakingCommands when passPaths is %s',
+    (passPaths) => {
+      const result = checkFixPassPaths(
+        singlePackageCtx(
+          { 'lint:fix': 'markdownlint-cli2 --fix', format: 'prettier --write' },
+          { passPaths },
+        ),
+      );
+
+      expect(result.findings).toHaveLength(1);
+      expect(result.findings[0]?.level).toBe('WARN');
+      expect(result.findings[0]?.msg).toContain('"lint:fix"');
+      expect(result.findings[0]?.msg).toContain('fix.pathTakingCommands');
+    },
+  );
+
+  it('reports once, unchanged, when a declared script also passes the built-in check', () => {
+    const declared = checkFixPassPaths(
+      singlePackageCtx(PATH_TAKING, { pathTakingCommands: ['lint:fix'] }),
+    );
+
+    expect(declared.findings).toHaveLength(1);
+    expect(declared).toEqual(checkFixPassPaths(singlePackageCtx(PATH_TAKING)));
+  });
 });

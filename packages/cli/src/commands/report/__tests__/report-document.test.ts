@@ -149,6 +149,7 @@ describe('buildReportDocument hook run log', () => {
     });
 
     expect(document.hooks.runLog).toEqual({
+      stopScripts: [],
       stopPaths: [],
       guard: { runs: 1, medianMilliseconds: 40, totalSeconds: 0 },
     });

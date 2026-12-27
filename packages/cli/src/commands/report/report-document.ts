@@ -37,7 +37,12 @@ import {
   weightedInput,
   type TokenUsageReport,
 } from './token-usage.js';
-import type { Corpus, FileUsage, UsageSlice } from './transcript-events.js';
+import {
+  countHeadlessSessions,
+  type Corpus,
+  type FileUsage,
+  type UsageSlice,
+} from './transcript-events.js';
 
 const LEDGERS: [skill: string, ledgerFile: string][] = [
   ['backlog-add', 'backlog.jsonl'],
@@ -114,7 +119,10 @@ interface ReportMeta {
   label: string;
   cliVersion: string;
   claudeVersions: string[];
+  /** Every main transcript, headless runs included. */
   sessions: number;
+  /** The headless runs among {@link sessions}. Absent in a document exported before they were counted. */
+  headlessSessions?: number;
   /** ISO timestamp of the build. */
   generatedAt: string;
   /** YYYY-MM-DD of the earliest and latest timestamped record, absent when none carried one. */
@@ -159,6 +167,7 @@ export function buildReportDocument(
       cliVersion: options.cliVersion,
       claudeVersions: [...corpus.claudeVersions].sort(),
       sessions: corpus.files.length,
+      headlessSessions: countHeadlessSessions(corpus),
       ...(corpus.firstTs === undefined ? {} : { from: isoDay(corpus.firstTs) }),
       ...(corpus.lastTs === undefined ? {} : { to: isoDay(corpus.lastTs) }),
       ...(options.since === undefined ? {} : { since: options.since }),

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Classifies the tool calls in Claude Code transcripts into eight waste kinds and prints one
- * `waste-audit@7` JSON object on stdout.
+ * `waste-audit@8` JSON object on stdout.
  *
  * Usage: node waste-audit.ts [--ablate] [--sessions <sessions.txt>] [<transcript.jsonl> ...]
  *
@@ -29,6 +29,9 @@
  * The top-level `bashWall` key is built from every Bash call outside the waste kinds, by the
  * same extractor as the report's "Bash wall time" section: per-family seconds and the slowest
  * calls, a subagent's calls under its parent session. `--ablate` leaves it unchanged.
+ * Beside each raw seconds figure in it sits a discounted one: `discountedSeconds`, plus
+ * `discountedMedianSeconds` and `discountedP90Seconds` on a family. A discounted call counts no
+ * more than the limit `suspension.ts` gives it. Rows are chosen and ordered by the raw figures.
  * `--ablate` adds the `ablation` key: one `{ rule, kinds }` entry per correction rule, in the
  * order `compaction-ask`, `span-clock`, `terminal-handback`, `reread-reset`,
  * `rerun-classifier-blocked`, `rerun-keepalive`, `acceptance-claims`, and `all`, which turns
@@ -37,7 +40,7 @@
  *
  * Exit codes: 0 printed, 2 no input. Reads the named files and each subagent transcript's
  * `.meta.json` sibling only, and writes stdout only.
- * Node builtins, `packages/cli/dist/` bash-wall and model-prices, and the sibling `compaction.ts`, `entrypoint.ts`, and `keepalive.ts` only.
+ * Node builtins, `packages/cli/dist/` bash-wall and model-prices, and the sibling `compaction.ts`, `entrypoint.ts`, `keepalive.ts`, and `suspension.ts` only.
  */
 import { readFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
@@ -57,6 +60,7 @@ import {
   splitLeadingCd,
   unwrapBounded,
 } from './keepalive.ts';
+import { computeForegroundLimitSeconds } from './suspension.ts';
 
 /** The correction rules `--ablate` turns off one at a time. */
 export const RULE_IDS = [
@@ -69,7 +73,7 @@ export const RULE_IDS = [
   'acceptance-claims',
 ];
 
-const SCHEMA_VERSION = 'waste-audit@7';
+const SCHEMA_VERSION = 'waste-audit@8';
 
 const CACHE_WRITE_5M_MULTIPLE = 1.25;
 const CACHE_WRITE_1H_MULTIPLE = 2;
@@ -132,12 +136,29 @@ const TASK_OUTPUT_TARGET = /\.output\b|\/tasks\//;
 /** A command whose result can hold a wireit skip line. */
 const WIREIT_RUN_COMMAND =
   /\bpnpm\b[^|;&\n]*\b(?:check|test|build|lint)\b|\bnpm run\b|\bwireit\b|verify-changed/;
-/** A Bash command that writes a file: in-place sed or perl, a redirect, tee, mv, cp, or a python or node heredoc that writes. */
-const BASH_EDIT =
-  /\bsed\s+(?:\S+\s+)*?-\S*i|\bperl\s+-\S*i|(?<![0-9&>])>>?\s*(?!&|\/dev\/null)[^\s>&]|\btee\b|(?:^|[\s;&|(])(?:mv|cp)\s+\S|\b(?:python3?|node)\b[^\n]*<<-?\s*['"]?\w+['"]?[\s\S]*(?:\.write|write_text|writeFile|appendFile|open\([^)]*['"][wa]\+?['"])/;
+/** The start of a path whose contents the user does not keep. */
+const SCRATCH_PATH = String.raw`(?:\/(?:private\/)?tmp\/|\/dev\/|\$\{?TMPDIR\b)`;
 /** A python or node heredoc that writes, matched on the raw command. */
 const HEREDOC_WRITE =
   /\b(?:python3?|node)\b[^\n]*<<-?\s*['"]?\w+['"]?[\s\S]*(?:\.write|write_text|writeFile|appendFile|open\([^)]*['"][wa]\+?['"])/;
+const MOVE_OR_COPY = /(?:^|[\s;&|(])(?:mv|cp)\s+\S/;
+/**
+ * A Bash command that writes a file: in-place sed or perl, a redirect to a target outside the
+ * scratch paths, tee, mv, cp, or a python or node heredoc that writes. It takes the raw command,
+ * since a newline ends the search for a sed flag.
+ */
+const BASH_EDIT = new RegExp(
+  [
+    // `-i` must open one of sed's own words. A pipe, `;`, `&`, or newline ends the command.
+    String.raw`\bsed(?:(?:[ \t]|\\\n)+(?:'[^']*'|"[^"]*"|[^\s;&|'"])+)*?(?:[ \t]|\\\n)+(?:-[Enrszplaw0-9]*i|--in-place)`,
+    String.raw`\bperl\s+-\S*i`,
+    // The lookbehind drops `2>`, `&>`, and the arrows `=>` and `->`.
+    String.raw`(?<![0-9&>=-])>>?\s*(?!&|["']?${SCRATCH_PATH})[^\s>&]`,
+    String.raw`\btee\b`,
+    MOVE_OR_COPY.source,
+    HEREDOC_WRITE.source,
+  ].join('|'),
+);
 /** A heredoc and its body. The first capture is the tag, the second the rest of the opening line. */
 const HEREDOC_BODY =
   /(?<!<)<<(?!<)-?\s*['"]?(\w+)['"]?([^\n]*)\n[\s\S]*?(?:\n\s*\1(?=\n|$)|$)/g;
@@ -150,8 +171,7 @@ const IN_PLACE_EDIT =
   /(?:^|[\s;&|(])(?:sed|perl)(?:\s+-[^\s;&|]+)*?\s+(?:-[Enrszplaw0-9]*i|--in-place)/;
 const REDIRECT_TARGET = /(?<![0-9&>=-])>>?\|?\s*(?!&)([^\s;&|<>()]+)/g;
 const TEE_TARGET = /(?:^|[\s;&|(])tee(?:\s+-\S+)*\s+([^\s;&|<>()]+)/g;
-const MOVE_OR_COPY = /(?:^|[\s;&|(])(?:mv|cp)\s+\S/;
-const SCRATCH_TARGET = /^(?:\/(?:private\/)?tmp\/|\/dev\/|\$\{?TMPDIR\b)/;
+const SCRATCH_TARGET = new RegExp(`^${SCRATCH_PATH}`);
 const CHECK_COMMAND =
   /(?:^|[\s&;|(])(?:pnpm|npx|vitest|tsc|eslint|prettier)(?:\s|$)|\bnpm run\b|\bnode --test\b|plan-lint|prose-lint/;
 const MUTATING_BASH =
@@ -167,7 +187,7 @@ const TASK_OUTPUT_PATH = /\/tasks\/[^/]+\.output$/;
 
 const KIND_RULES = {
   'rerun-unchanged':
-    "A Bash check command whose directory and normalized text both equal an earlier one's in the same transcript, with a node run-bounded.mjs [flags] -- '<command>' launch, also behind a cd <dir> &&, read as the command it wraps. The text drops a leading cd <dir> &&. The directory is that <dir>, resolved against the record's cwd when relative, or the cwd when there is no cd. The repeat has no Write, Edit, or NotebookEdit call and no non-check Bash call that edits a file (sed -i, perl -i, a > or >> redirect, tee, mv, cp, or a python3 or node heredoc that writes) between them. A call whose result opens with the auto mode classifier's no-verdict text never ran and counts as neither run, and a keepalive launched with run_in_background never counts.",
+    "A Bash check command whose directory and normalized text both equal an earlier one's in the same transcript, with a node run-bounded.mjs [flags] -- '<command>' launch, also behind a cd <dir> &&, read as the command it wraps. The text drops a leading cd <dir> &&. The directory is that <dir>, resolved against the record's cwd when relative, or the cwd when there is no cd. The repeat has no Write, Edit, or NotebookEdit call and no non-check Bash call that edits a file (sed with -i among its own words, perl -i, a > or >> redirect to a target outside /tmp, /private/tmp, /dev, and $TMPDIR, tee, mv, cp, or a python3 or node heredoc that writes) between them. A call whose result opens with the auto mode classifier's no-verdict text never ran and counts as neither run, and a keepalive launched with run_in_background never counts.",
   'reread-unchanged':
     'A Read of a file_path already Read with the same offset and limit, with no Write, Edit, or NotebookEdit to that path between them. A compaction boundary clears the Read history, and a path matching /tasks/*.output never counts, since a background task rewrites it.',
   'ask-to-act-gap': `In a main transcript, the calls between a user text message that asks for a change and the first Write, Edit, Bash call that edits a file (sed or perl with -i among its leading flags, a > or >> redirect or a tee to a target outside /tmp, /private/tmp, /dev, and $TMPDIR, mv, cp, or a python3 or node heredoc that writes, with heredoc bodies and quoted text not read as commands), git commit or push, or gh pr or issue create, edit, or comment after it, when there are at least ${ASK_TO_ACT_MIN_CALLS} of them and no other user text message or compaction arrives first. A compaction summary or continuation message is not an ask. A transcript whose entrypoint is ${HEADLESS_ENTRYPOINT} has no episode, since a script wrote its prompt.`,
@@ -210,17 +230,34 @@ const finders: Record<KindName, (context: FindContext) => Episode[]> = {
 const USAGE =
   'Usage: node waste-audit.ts [--ablate] [--sessions <sessions.txt>] [<transcript.jsonl> ...]';
 
-/** The `waste-audit@7` document. */
+/** The `waste-audit@8` document. */
 export interface WasteAuditDocument {
   schema: string;
   sessions: number;
   totals: Totals;
   unpricedModels: string[];
   entrypoints: EntrypointRow[];
-  bashWall: BashWallReport;
+  bashWall: DiscountedBashWall;
   kinds: KindSummary[];
   ablation?: AblationEntry[];
 }
+
+/** A Bash call with its seconds capped at the limit a suspended host would overrun. */
+type DiscountedBashCall = SessionBashCall & {
+  discountedSeconds: number | null;
+};
+
+/** `bashWall` with a discounted figure beside each raw one. */
+type DiscountedBashWall = Omit<BashWallReport, 'families' | 'slowest'> & {
+  families: (BashWallReport['families'][number] & {
+    discountedSeconds: number;
+    discountedMedianSeconds: number;
+    discountedP90Seconds: number;
+  })[];
+  slowest: (BashWallReport['slowest'][number] & {
+    discountedSeconds: number;
+  })[];
+};
 
 type JsonObject = Record<string, unknown>;
 type NumericField = 'wallSeconds' | 'inputTokens' | 'outputTokens' | 'cost';
@@ -262,6 +299,8 @@ interface Call {
   input: JsonObject;
   /** The record's own working directory, absent from some records. */
   workingDirectory: string | undefined;
+  /** The result record's `toolUseResult`, absent until the result arrives. */
+  toolUseResult?: unknown;
   request: ModelRequest;
   cost: number;
   inputTokens: number;
@@ -360,7 +399,7 @@ interface FileResult {
   totals: Totals;
   kinds: Record<KindName, EpisodeFigures[]>;
   unpriced: string[];
-  bashCalls: SessionBashCall[];
+  bashCalls: DiscountedBashCall[];
 }
 
 /** One element of the document's `entrypoints` list. */
@@ -435,9 +474,10 @@ export function classify(
   const bashCollector = createBashCallCollector({ isSubagent });
   const parsed = parseTranscript(text, off, bashCollector);
   const session = parentSessionId(fileName, isSubagent);
-  const bashCalls = bashCollector
-    .finish()
-    .map((bashCall) => ({ ...bashCall, session }));
+  const bashCalls = discountBashCalls(
+    bashCollector.finish().map((bashCall) => ({ ...bashCall, session })),
+    parsed.calls,
+  );
   attribute(parsed, unpriced);
   const found = findKinds({ parsed, fileName, agentType, off });
   const kinds = byKind((kind) =>
@@ -454,7 +494,7 @@ export function classify(
 }
 
 /**
- * Folds per-file classifications into the `waste-audit@7` document. The `small-agent` kind
+ * Folds per-file classifications into the `waste-audit@8` document. The `small-agent` kind
  * entry, and no other, carries `agentTypes`, one `{ agentType, count, calls, wallSeconds,
  * costUsd }` per distinct agent type with `null` as its own element, sorted by cost descending.
  */
@@ -482,10 +522,73 @@ export function summarize(
     },
     unpricedModels: [...unpriced].sort(),
     entrypoints: collectEntrypointRows(fileResults),
-    bashWall: summarizeBashWall(
+    bashWall: summarizeDiscountedBashWall(
       fileResults.flatMap((result) => result.bashCalls),
     ),
     kinds: KIND_NAMES.map((kind) => kindEntry(kind, accumulators[kind])),
+  };
+}
+
+/** Sets each timed call's `discountedSeconds` from what its `tool_use` and result record. */
+function discountBashCalls(
+  bashCalls: readonly SessionBashCall[],
+  calls: readonly Call[],
+): DiscountedBashCall[] {
+  const callById = new Map(calls.map((call) => [call.id, call]));
+  return bashCalls.map((bashCall) => {
+    const call = callById.get(bashCall.id);
+    const limit = computeForegroundLimitSeconds({
+      command: bashCall.command,
+      timeout: call?.input.timeout,
+      toolUseResult: call?.toolUseResult,
+    });
+    const { seconds } = bashCall;
+    return {
+      ...bashCall,
+      discountedSeconds:
+        seconds === null ? null : Math.min(seconds, limit ?? seconds),
+    };
+  });
+}
+
+/**
+ * `summarizeBashWall` over the raw seconds, which picks and orders the rows, with each row's
+ * discounted figures added.
+ */
+function summarizeDiscountedBashWall(
+  calls: readonly DiscountedBashCall[],
+): DiscountedBashWall {
+  // A slow row carries no call id, so its session slot holds the call's index until the join.
+  const raw = summarizeBashWall(
+    calls.map((call, index) => ({ ...call, session: String(index) })),
+  );
+  const discounted = summarizeBashWall(
+    calls.map((call) => ({ ...call, seconds: call.discountedSeconds })),
+    { families: calls.length },
+  );
+  const discountedFamilies = new Map(
+    discounted.families.map((row) => [row.family, row]),
+  );
+  return {
+    ...raw,
+    families: raw.families.map((row) => {
+      // Both summaries time the same calls, so every raw family has a discounted row.
+      const match = discountedFamilies.get(row.family)!;
+      return {
+        ...row,
+        discountedSeconds: match.seconds,
+        discountedMedianSeconds: match.medianSeconds,
+        discountedP90Seconds: match.p90Seconds,
+      };
+    }),
+    slowest: raw.slowest.map((row) => {
+      const call = calls[Number(row.session)]!;
+      return {
+        ...row,
+        session: call.session,
+        discountedSeconds: call.discountedSeconds!,
+      };
+    }),
   };
 }
 
@@ -781,6 +884,7 @@ function recordToolUses(
 function recordToolResult(
   state: ParseState,
   block: JsonObject,
+  toolUseResult: unknown,
   lineNumber: number,
   timestampMilliseconds: number,
 ): void {
@@ -789,6 +893,7 @@ function recordToolResult(
       ? state.callById.get(block.tool_use_id)
       : undefined;
   if (!call) return;
+  call.toolUseResult = toolUseResult;
   if (Number.isFinite(timestampMilliseconds))
     call.request.endTimestampMilliseconds = Math.max(
       call.request.endTimestampMilliseconds ?? timestampMilliseconds,
@@ -815,7 +920,13 @@ function recordUser(
   for (const block of asArray(content)) {
     if (!isObject(block)) continue;
     if (block.type === 'tool_result')
-      recordToolResult(state, block, lineNumber, timestampMilliseconds);
+      recordToolResult(
+        state,
+        block,
+        record.toolUseResult,
+        lineNumber,
+        timestampMilliseconds,
+      );
     else if (block.type === 'text' && typeof block.text === 'string')
       texts.push(block.text);
   }
@@ -955,7 +1066,8 @@ function findRerunUnchanged({
     if (command === undefined) continue;
     const check = unwrapBounded(command);
     if (!CHECK_COMMAND.test(check)) {
-      if (BASH_EDIT.test(check)) firstRunOf.clear();
+      if (BASH_EDIT.test(unwrapBounded(String(call.input.command))))
+        firstRunOf.clear();
       continue;
     }
     if (isKeepaliveSkipOn && isKeepaliveLaunch(call)) continue;
@@ -999,7 +1111,7 @@ function findRereadUnchanged({
 
 /**
  * Whether a Bash command writes a file the user keeps. `rerun-unchanged` uses the looser
- * `BASH_EDIT`, which also counts scratch redirects and text inside quotes.
+ * `BASH_EDIT`, which also counts a scratch `tee` and most text inside quotes.
  */
 function editsFile(command: string): boolean {
   if (HEREDOC_WRITE.test(command)) return true;

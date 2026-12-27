@@ -142,6 +142,14 @@ const HouseConfigSchema = z.strictObject({
         .describe(
           'Run each fix command at Stop on only the paths the turn changed, appended after `--` and filtered by commandExtensions. Package-relative per target, root-relative for a root command. Off by default, and the Stop hook then runs nothing, since a whole-tree fix outlasts a Stop. `init` turns it on for a new install when every detected fix script takes paths. Turn it on only with fix scripts that take paths: a script such as `eslint . --fix` widens or errors on trailing paths.',
         ),
+      // Read by `init` and `doctor`, whose built-in check knows only bare eslint and
+      // prettier commands.
+      pathTakingCommands: z
+        .array(z.string().min(1))
+        .optional()
+        .describe(
+          "Names of fix scripts, from `commands` or a target's `fixCommands`, that take file paths after `--`. `doctor` and `init` accept each as taking paths whatever its script text is. Name a script here when it takes paths and is not a bare `eslint` or `prettier` command.",
+        ),
     })
     .optional(),
   verify: runnerBlock

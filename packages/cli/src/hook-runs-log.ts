@@ -15,8 +15,12 @@ export interface HookRunRecord {
   at: string;
   /** The hook event the dispatcher ran it for, such as `Stop` or `PreToolUse`. */
   event: string;
+  /** The Claude Code session the event came from. Absent on a line written before it was recorded. */
+  sessionId?: string;
   /** The script's basename under `.claude/scripts/`, such as `guard-bash.mjs`. */
   script: string;
+  /** How the run ended. Absent on a line written before it was recorded. */
+  outcome?: 'exited' | 'signal' | 'timeout' | 'spawn-error' | 'missing';
   /** The script's exit code, or `null` when it was killed by a signal or its timeout. */
   exitCode: number | null;
   /** Whether the script wrote anything to stdout or stderr. */
