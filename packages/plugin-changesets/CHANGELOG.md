@@ -1,5 +1,11 @@
 # @houserules/plugin-changesets
 
+## 0.7.0
+
+### Minor Changes
+
+- 9996e5a: Ledger entries are recorded before their commit and take their hash from git history.
+
 ## 0.6.3
 
 ### Patch Changes
