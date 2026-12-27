@@ -136,9 +136,6 @@ held back the `finished` notice for 85 seconds after the report.
    - `Destinations: <Destinations>`
    - `Brief: <Domain>/research/BRIEF.md`
 3. Wait for its report as in "Waiting", with the keepalive testing the `Synthesis:` path.
-   If the synthesizer hands back the report text inline, carry that text in your own hand-back
-   under `Report`, between the same two marker lines it used. Never write it to a file yourself,
-   because the harness refuses report-named writes, and the caller installs it.
 
 ## Handing back
 
@@ -177,7 +174,7 @@ Synthesis
 <Domain>/research/SYNTHESIS.md
 
 Report
-<Domain>/research/REPORT.md, or the inline report text between the synthesizer's marker lines
+<Domain>/research/REPORT.md
 ```
 
 Pick the status by what your caller has to do next. `DONE` means the rounds ran, the source check

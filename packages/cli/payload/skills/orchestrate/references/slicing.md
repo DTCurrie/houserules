@@ -235,15 +235,6 @@ every worker pays a cold acceptance boot.
   Start a fresh session, or spawn `general-purpose` told to read and follow the edited agent file
   as its role. This matters most when a phase acceptance asks for a rendered probe of the edited
   agent.
-- **A refused report-file `Write`.** The harness refuses a subagent's `Write` of a report-named
-  file, such as `REPORT.md`, at every depth and in every directory. When a worker reports that
-  refusal, its standing rules in `agents/task-worker.md` have it hand back a draft under a name
-  that is not a report name, with the draft's path and sha256. When that write is refused too, the
-  draft comes back as text between two marker lines. Review the draft as the slice's deliverable,
-  not as `BLOCKED`. One layer down, pass the path and sha256, or the marked text, up under
-  `Requests`. The layer the user watches asks the user, then installs the draft byte for byte. It
-  copies the file and checks the sha256, or extracts the marked text with a script, and never
-  retypes it. Nobody retries the refused path through `Bash` or through a renamed final path.
 - **A rule that needs an MCP tool the worker lacks.** Add the full callable name,
   `mcp__<server>__<tool>`, or the `mcp__<server>` pattern to `orchestrate.workerTools` in
   `.claude/houserules.config.json`, then run `npx houserules update`. `doctor` reports the same gap.

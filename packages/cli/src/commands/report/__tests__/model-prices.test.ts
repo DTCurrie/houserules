@@ -13,6 +13,11 @@ function weighByInput(s: UsageSlice) {
 
 describe('lookupModelPrice', () => {
   it.each([
+    { id: 'claude-opus-5-6', price: { input: 4, output: 20, cacheRead: 0.2 } },
+    {
+      id: 'claude-sonnet-5-6',
+      price: { input: 2, output: 10, cacheRead: 0.1 },
+    },
     { id: 'claude-opus-5-5', price: { input: 4, output: 20, cacheRead: 0.2 } },
     { id: 'claude-opus-5', price: { input: 5, output: 25, cacheRead: 0.5 } },
     {
@@ -35,7 +40,7 @@ describe('lookupModelPrice', () => {
     expect(lookupModelPrice(id)).toEqual(price);
   });
 
-  it.each(['claude-opus-5-6', 'claude-opus-5-5-preview', 'claude-3-opus', ''])(
+  it.each(['claude-opus-5-7', 'claude-opus-5-5-preview', 'claude-3-opus', ''])(
     'returns undefined for %j rather than a neighboring row',
     (id) => {
       expect(lookupModelPrice(id)).toBeUndefined();

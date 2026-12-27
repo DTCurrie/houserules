@@ -18,28 +18,36 @@ const EMPTY_COMMAND = '(empty)';
 const REASON_REDACTED = '(reason redacted)';
 const READ_GUARD_PREFIX = 'houserules read guard: ';
 const READ_GUARD_DENYLISTED = 'matches a generated/denylisted pattern';
+const READ_GUARD_WHY_PATTERN = `(${escapeRegExp(READ_GUARD_DENYLISTED)} \\(.+?\\)|is large \\(\\d+ KB > \\d+ KB\\))`;
 const READ_GUARD_REASON = new RegExp(
-  `^${escapeRegExp(READ_GUARD_PREFIX)}(.+?) (${escapeRegExp(READ_GUARD_DENYLISTED)} \\(.+?\\)|is large \\(\\d+ KB > \\d+ KB\\))${escapeRegExp(formatReadGuardAdvice('\u0000')).replace('\u0000', '(.+?)')}$`,
+  `^${escapeRegExp(READ_GUARD_PREFIX)}.+? ${READ_GUARD_WHY_PATTERN}${escapeRegExp(formatReadGuardAdvice('\u0000')).replace('\u0000', '.+?')}$`,
+);
+// An image's advice names no path, so it is kept as printed. Only its size limit varies.
+const IMAGE_ADVICE_PATTERN = [
+  'save a downscaled copy(?: under \\d+ KB)? in the scratchpad, then Read that copy\\.',
+  'read what generates it instead\\. If you need to see it, save a copy(?: under \\d+ KB)? in the scratchpad, under a name the pattern does not match, then Read that copy\\.',
+].join('|');
+const IMAGE_READ_GUARD_REASON = new RegExp(
+  `^${escapeRegExp(READ_GUARD_PREFIX)}.+? ${READ_GUARD_WHY_PATTERN}(\\. Don't read it whole — (?:${IMAGE_ADVICE_PATTERN}))$`,
 );
 const LEDGER_GATE_REASON =
   /^(Blocked by houserules subagent write gate: a subagent may not run ledger command )`.+`(\. Describe the issue and let the caller act on it\.)$/;
-// The Bash guard's zsh glob block, as the current guard prints it and as CLI 0.22.0 did. The
-// flag word and its quoted form are masked, so an export counts glob blocks without the glob.
-const GLOB_BLOCK_TEMPLATES = [
-  {
-    prefix: 'Blocked by houserules guard: `',
-    body: '` has an unquoted glob, and zsh drops the command with `no matches found`. Outside a pipe, zsh abandons the rest of the list and exits 1. When this command feeds a pipe, the pipeline exits 0 and the list goes on. Quote the value: `',
-  },
-  {
-    prefix: '`',
-    body: '` has an unquoted glob, and zsh drops the whole command with `no matches found` and exit 0. Quote the value: `',
-  },
+// The Bash guard's zsh glob block, as the current guard prints it and as CLI 0.22.0 did. A
+// stored reason has no guard notice prefix. The flag word and its quoted form are masked.
+const GLOB_BLOCK_BODIES = [
+  '` has an unquoted glob, and zsh drops the command with `no matches found`. Outside a pipe, zsh abandons the rest of the list and exits 1. When this command feeds a pipe, the pipeline exits 0 and the list goes on. Quote the value: `',
+  '` has an unquoted glob, and zsh drops the whole command with `no matches found` and exit 0. Quote the value: `',
 ] as const;
-const GLOB_BLOCK_REASONS: readonly RegExp[] = GLOB_BLOCK_TEMPLATES.map(
-  ({ prefix, body }) =>
-    new RegExp(
-      `^(${escapeRegExp(prefix)})[^\`]+(${escapeRegExp(body)})[^\`]+(\`\\.)$`,
-    ),
+const GLOB_BLOCK_REASONS: readonly RegExp[] = GLOB_BLOCK_BODIES.map(
+  (body) => new RegExp(`^\`[^\`]+(${escapeRegExp(body)})[^\`]+\`\\.$`),
+);
+// The Bash guard's block of a subagent's background command with no deadline. The reason quotes
+// the wrapper path and the command, and a multi-line command cuts it off inside the command.
+const DEADLINE_BLOCK_TEXT =
+  "a subagent's background command runs with no deadline, so a hung command outlives the worker. Run it through run-bounded.mjs, which kills it at its deadline: ";
+const DEADLINE_BLOCK_CLOSING = "'`. The tag comes from your brief.";
+const DEADLINE_BLOCK_REASON = new RegExp(
+  `^${escapeRegExp(`${DEADLINE_BLOCK_TEXT}\`node `)}.*?${escapeRegExp("run-bounded.mjs --tag <tag> -- '")}(.*)$`,
 );
 const FIXED_REASONS: ReadonlySet<string> = new Set([
   "git commit is the user's to run. Describe what's staged and stop.",
@@ -145,28 +153,47 @@ function escapeRegExp(text: string): string {
 }
 
 /** The read guard's message with the blocked path and the matched glob masked. Sizes are kept. */
-function redactReadGuardReason(why: string): string {
+function redactReadGuardReason(why: string, advice: string): string {
   const maskedWhy = why.startsWith(READ_GUARD_DENYLISTED)
     ? `${READ_GUARD_DENYLISTED} (<pattern>)`
     : why;
-  return `${READ_GUARD_PREFIX}<path> ${maskedWhy}${formatReadGuardAdvice('<path>')}`;
+  return `${READ_GUARD_PREFIX}<path> ${maskedWhy}${advice}`;
+}
+
+// A closing text with anything after it is extra text, not a cut-off command.
+function isDeadlineBlock(reason: string): boolean {
+  const command = DEADLINE_BLOCK_REASON.exec(reason)?.[1];
+  if (command === undefined) return false;
+  return (
+    !command.includes(DEADLINE_BLOCK_CLOSING) ||
+    command.endsWith(DEADLINE_BLOCK_CLOSING)
+  );
 }
 
 /**
  * Masks the interpolated parts of a guard reason: paths and globs from the read guard, the
- * ledger subcommand from the write gate, the pattern of a config rule. Messages that interpolate
+ * ledger subcommand from the write gate, the wrapper path and command from the background
+ * deadline block, the pattern of a config rule. Messages that interpolate
  * nothing pass through. A reason matching no known message shape becomes a placeholder, since an
  * unknown string may carry private input.
  */
 function redactReason(reason: string): string {
   const read = READ_GUARD_REASON.exec(reason);
-  if (read) return redactReadGuardReason(read[2] ?? '');
+  if (read)
+    return redactReadGuardReason(
+      read[1] ?? '',
+      formatReadGuardAdvice('<path>'),
+    );
+  const image = IMAGE_READ_GUARD_REASON.exec(reason);
+  if (image) return redactReadGuardReason(image[1] ?? '', image[2] ?? '');
   const ledger = LEDGER_GATE_REASON.exec(reason);
   if (ledger) return `${ledger[1]}\`<subcommand>\`${ledger[2]}`;
   for (const pattern of GLOB_BLOCK_REASONS) {
     const glob = pattern.exec(reason);
-    if (glob) return `${glob[1]}<flag>${glob[2]}<quoted flag>${glob[3]}`;
+    if (glob) return `\`<flag>${glob[1]}<quoted flag>\`.`;
   }
+  if (isDeadlineBlock(reason))
+    return `${DEADLINE_BLOCK_TEXT}\`node <wrapper> --tag <tag> -- '<command>${DEADLINE_BLOCK_CLOSING}`;
   if (FIXED_REASONS.has(reason)) return reason;
   return REASON_REDACTED;
 }

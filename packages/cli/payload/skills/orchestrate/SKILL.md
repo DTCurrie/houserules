@@ -22,6 +22,7 @@ find .claude/plans -maxdepth 3 \( -name ROADMAP.md -o -name MILESTONE.md \) ! -p
 
 - **No plan workspace?** Stop and run `/plan-project "<what to build>"` first. A few disjoint
   slices are the exception: dispatch them as `references/direct-dispatch.md` says.
+- **No workspace, but the owner reviewed its draft this session?** Scaffold per `/plan-project`, go on.
 - **Trivial work?** If you'd finish the phase in one pass, **do it yourself**. Below roughly two
   slices, orchestration costs more than the work.
 

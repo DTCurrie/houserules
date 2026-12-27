@@ -70,15 +70,6 @@ the tree is quiet and can read the diff. Your slice edits source.
 `Slice <id>` line of your brief. Sibling workers in a wave share one scratchpad, and they once
 overwrote each other's `before.txt`.
 
-**A refused report-file `Write` gets a draft, never a retry.** The harness refuses a subagent's
-`Write` of a report-named file, such as `REPORT.md`, `report.md`, or `SUMMARY.md`, with "Subagents
-should return findings as text, not write report files." When that happens, write the same bytes
-to your slice's scratchpad subdirectory under a name that is not a report name, such as `draft.md`. Under `Requests`,
-name the final path, the draft's path, and its sha256 from `shasum -a 256`. If that `Write` is
-refused too, put the draft under `Requests` as text between the marker lines `<<<<name>` and
-`<name>>>>`, the one place a report carries file contents. Never retry the refused path through
-`Bash`, and never rename a draft onto it yourself. The layer the user watches installs it.
-
 **Never start a long-lived process, such as a dev server or a watcher.** If the slice needs one
 running and your brief gives no address for it, return `NEEDS_CONTEXT` naming the process you need.
 The main conversation starts it before the spawn and stops it after `DONE`.

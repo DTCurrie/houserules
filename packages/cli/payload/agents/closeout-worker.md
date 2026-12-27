@@ -20,10 +20,7 @@ You write these files:
 - `closeout/closes.md`
 - `closeout/pr-description.md`
 - `closeout/close-comments.md`, only when a comment is needed
-- `<workspace>/draft.md`, only when the plan has a report
-
-The plan's report goes up as `draft.md` for the dispatcher to install, never as a file named
-`REPORT.md`, because the harness refuses that name to a subagent.
+- `<workspace>/REPORT.md`, only when the plan has a report
 
 ## Report format
 
@@ -31,9 +28,7 @@ Reply with these sections, in this order, and nothing else:
 
 1. `Files`, one line per file you wrote.
 2. `Checks`, the `closeout.mjs` exit code for each subcommand you ran and any finding it printed.
-3. `Report draft`, the draft's path and sha256. When the `Write` of `draft.md` was refused, the
-   report text between the marker lines the template names instead. "none" when the plan has no
-   report.
+3. `Report`, the path of the written report, or "none" when the plan has no report.
 4. `Decide candidates`, one line each, or "none".
 5. `Backlog rows`, one line each, or "none".
 6. `Deviations` and `Out of scope`, as `task-worker` defines them.

@@ -82,6 +82,50 @@ describe('readGuardRefusalFor', () => {
   });
 });
 
+describe('readGuardRefusalFor, given an image', () => {
+  const sizeConfig = {
+    enabled: true,
+    maxBytes: 500000,
+    denyGlobs: ['snapshots/**'],
+  };
+
+  function refuse(filePath: string, size: number): string | null {
+    return readGuardRefusalFor(
+      filePath,
+      undefined,
+      undefined,
+      '/repo',
+      size,
+      sizeConfig,
+    );
+  }
+
+  it.each(['shot.png', 'shot.JPG', 'shot.jpeg', 'shot.Gif', 'shot.webp'])(
+    'tells an oversized %s to be read as a downscaled copy',
+    (name) => {
+      expect(refuse(`/repo/${name}`, 600000)).toBe(
+        `houserules read guard: ${name} is large (586 KB > 488 KB). Don't read it whole — ` +
+          'save a downscaled copy under 488 KB in the scratchpad, then Read that copy.\n',
+      );
+    },
+  );
+
+  it('points a denylisted image at its source or a copy the pattern misses', () => {
+    expect(refuse('/repo/snapshots/home.png', 10)).toBe(
+      "houserules read guard: snapshots/home.png matches a generated/denylisted pattern (snapshots/**). Don't read it whole — " +
+        'read what generates it instead. If you need to see it, save a copy under 488 KB in the scratchpad, under a name the pattern does not match, then Read that copy.\n',
+    );
+  });
+
+  it('keeps the grep advice for an oversized svg, since it is text', () => {
+    expect(refuse('/repo/icon.svg', 600000)).toBe(
+      "houserules read guard: icon.svg is large (586 KB > 488 KB). Don't read it whole — " +
+        "grep for what you need (`grep -n '<pattern>' icon.svg`) then Read with offset+limit, " +
+        'or re-run this Read with an explicit limit if you truly need a window.\n',
+    );
+  });
+});
+
 describe('guard-read.mjs', () => {
   const GUARD = '.claude/scripts/guard-read.mjs';
   let root: string;

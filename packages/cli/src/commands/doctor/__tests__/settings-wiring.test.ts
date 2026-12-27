@@ -472,6 +472,67 @@ describe('checkSettingsWiring, given an install whose settings.json runs the hoo
   });
 });
 
+describe('checkSettingsWiring, given a plugin module that wires a hook', () => {
+  const pluginHooks = [
+    {
+      moduleId: 'changesets/changesets',
+      scriptName: 'changeset-check.mjs',
+      sibling: 'changeset-gate.mjs',
+    },
+    {
+      moduleId: 'changesets/changesets',
+      scriptName: 'changeset-gate.mjs',
+      sibling: 'changeset-check.mjs',
+    },
+    {
+      moduleId: 'github/projects',
+      scriptName: 'projects-sync-hook.mjs',
+      sibling: undefined,
+    },
+    {
+      moduleId: 'cs/changesets',
+      scriptName: 'changeset-gate.mjs',
+      sibling: 'changeset-check.mjs',
+    },
+  ];
+
+  it.each(pluginHooks)(
+    'warns when $moduleId does not wire $scriptName',
+    ({ moduleId, scriptName, sibling }) => {
+      const ctx = installedCtx({
+        modules: [moduleId],
+        claude: {
+          settings: wiring(...(sibling ? [`node ${sibling}`] : [])),
+        },
+      });
+
+      expect(checkSettingsWiring('/repo', ctx).findings).toEqual([
+        {
+          level: 'WARN',
+          msg: `module "${moduleId}": hook script ${scriptName} not wired in .claude/settings.json`,
+        },
+      ]);
+    },
+  );
+
+  it.each(pluginHooks)(
+    'reports nothing when $moduleId wires $scriptName and its siblings',
+    ({ moduleId, scriptName, sibling }) => {
+      const ctx = installedCtx({
+        modules: [moduleId],
+        claude: {
+          settings: wiring(
+            `node ${scriptName}`,
+            ...(sibling ? [`node ${sibling}`] : []),
+          ),
+        },
+      });
+
+      expect(checkSettingsWiring('/repo', ctx).findings).toEqual([]);
+    },
+  );
+});
+
 describe('KIT_HOOK_SCRIPT_RE', () => {
   it.each(Array.from(new Set(Object.values(HOOK_SCRIPTS).flat())))(
     'matches %s',
